@@ -1,0 +1,126 @@
+"""题库与出题流程测试"""
+
+import pytest
+
+
+@pytest.mark.asyncio
+async def test_create_question(auth_client):
+    """创建题目"""
+    resp = await auth_client.post(
+        "/api/questions",
+        json={
+            "question_type": "single_choice",
+            "stem": "测试题目：1+1等于几？",
+            "answer": '{"selected_keys": ["A"]}',
+            "analysis": "1+1=2",
+            "difficulty": 0.2,
+            "cognitive_level": "remember",
+            "score": 2.0,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["stem"] == "测试题目：1+1等于几？"
+    assert data["status"] == "draft"
+
+
+@pytest.mark.asyncio
+async def test_list_questions(auth_client):
+    """列出题目"""
+    # 先创建
+    await auth_client.post(
+        "/api/questions",
+        json={
+            "question_type": "true_false",
+            "stem": "地球是圆的",
+            "answer": '{"value": true}',
+            "analysis": "地球近似球体",
+            "difficulty": 0.1,
+        },
+    )
+    resp = await auth_client.get("/api/questions")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["total"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_submit_for_review(auth_client):
+    """提交审核"""
+    create = await auth_client.post(
+        "/api/questions",
+        json={
+            "question_type": "single_choice",
+            "stem": "审核测试题",
+            "answer": '{"selected_keys": ["B"]}',
+            "analysis": "测试",
+            "difficulty": 0.5,
+        },
+    )
+    qid = create.json()["data"]["id"]
+
+    resp = await auth_client.post(f"/api/questions/{qid}/submit-review")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["status"] == "pending_review"
+
+
+@pytest.mark.asyncio
+async def test_approve_question(auth_client):
+    """审核通过"""
+    create = await auth_client.post(
+        "/api/questions",
+        json={
+            "question_type": "single_choice",
+            "stem": "审核通过测试",
+            "answer": '{"selected_keys": ["A"]}',
+            "analysis": "测试",
+            "difficulty": 0.5,
+        },
+    )
+    qid = create.json()["data"]["id"]
+    await auth_client.post(f"/api/questions/{qid}/submit-review")
+    resp = await auth_client.post(
+        f"/api/questions/{qid}/approve",
+        json={"decision": "approved", "comment": "通过"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["status"] == "published"
+
+
+@pytest.mark.asyncio
+async def test_ai_generation_task(auth_client):
+    """AI 出题任务"""
+    resp = await auth_client.post(
+        "/api/question-generation-tasks",
+        json={
+            "question_type": "single_choice",
+            "count": 3,
+            "difficulty_min": 0.3,
+            "difficulty_max": 0.7,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["status"] == "succeeded"
+    assert data["accepted_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_publish_question(auth_client):
+    """发布题目"""
+    create = await auth_client.post(
+        "/api/questions",
+        json={
+            "question_type": "true_false",
+            "stem": "发布测试",
+            "answer": '{"value": true}',
+            "analysis": "测试",
+            "difficulty": 0.3,
+        },
+    )
+    qid = create.json()["data"]["id"]
+    await auth_client.post(f"/api/questions/{qid}/submit-review")
+    await auth_client.post(f"/api/questions/{qid}/approve", json={"decision": "approved", "comment": "ok"})
+    resp = await auth_client.post(f"/api/questions/{qid}/publish")
+    assert resp.status_code == 200
+    assert resp.json()["data"]["status"] == "published"
