@@ -1,0 +1,122 @@
+"""Identity Schema - 认证、用户、组织"""
+
+import json
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, field_validator
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class WechatLoginRequest(BaseModel):
+    code: str
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
+
+
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    display_name: str
+    email: str | None = None
+    phone: str | None = None
+    user_type: str = "student"
+    role_code: str | None = None
+    organization_id: str | None = None
+
+
+class UserUpdate(BaseModel):
+    display_name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    avatar: str | None = None
+    status: str | None = None
+
+
+def _parse_json_list(v: Any) -> list[str]:
+    if isinstance(v, list):
+        return v
+    if isinstance(v, str):
+        try:
+            parsed = json.loads(v)
+            return parsed if isinstance(parsed, list) else []
+        except (json.JSONDecodeError, TypeError):
+            return []
+    return []
+
+
+class UserOut(BaseModel):
+    id: str
+    username: str | None
+    display_name: str
+    email: str | None
+    phone: str | None
+    avatar: str | None
+    status: str
+    user_type: str
+    role_code: str | None
+    is_super_admin: bool
+    tenant_id: str
+    organization_id: str | None
+    permissions: list[str] = []
+    created_at: datetime | None = None
+
+    @field_validator("permissions", mode="before")
+    @classmethod
+    def parse_permissions(cls, v):
+        return _parse_json_list(v)
+
+    model_config = {"from_attributes": True}
+
+
+class TenantOut(BaseModel):
+    id: str
+    name: str
+    code: str
+    status: str
+    model_config = {"from_attributes": True}
+
+
+class OrganizationOut(BaseModel):
+    id: str
+    parent_id: str | None
+    name: str
+    code: str
+    path: str
+    org_type: str
+    status: str
+    model_config = {"from_attributes": True}
+
+
+class ClassOut(BaseModel):
+    id: str
+    organization_id: str
+    name: str
+    code: str
+    course_name: str | None
+    teacher_id: str | None
+    status: str
+    student_count: int
+    model_config = {"from_attributes": True}
+
+
+class RoleOut(BaseModel):
+    id: str
+    name: str
+    code: str
+    description: str | None
+    permissions: list[str] = []
+    is_system: bool
+
+    @field_validator("permissions", mode="before")
+    @classmethod
+    def parse_permissions(cls, v):
+        return _parse_json_list(v)
+
+    model_config = {"from_attributes": True}
