@@ -1,0 +1,89 @@
+"""应用配置 - 使用 pydantic-settings 管理环境变量"""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # 应用
+    APP_ENV: str = "dev"
+    APP_NAME: str = "smart-exam-platform"
+    APP_HOST: str = "0.0.0.0"
+    APP_PORT: int = 8000
+    APP_DEBUG: bool = True
+    APP_SECRET_KEY: str = "change-me-in-production"
+
+    # 数据库
+    DATABASE_URL: str = "postgresql+psycopg://smartexam:smartexam@localhost:5432/smartexam"
+    DATABASE_POOL_SIZE: int = 10
+    DATABASE_MAX_OVERFLOW: int = 20
+
+    # Redis
+    REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_BROKER_URL: str = "redis://localhost:6379/1"
+    CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
+
+    # MinIO
+    MINIO_ENDPOINT: str = "localhost:9000"
+    MINIO_ACCESS_KEY: str = "minioadmin"
+    MINIO_SECRET_KEY: str = "minioadmin"
+    MINIO_BUCKET: str = "smart-exam"
+    MINIO_SECURE: bool = False
+
+    # JWT
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+
+    # 微信
+    WECHAT_APP_ID: str = ""
+    WECHAT_APP_SECRET: str = ""
+
+    # AI 模型网关
+    MODEL_GATEWAY_URL: str = ""
+    MODEL_GATEWAY_TOKEN: str = ""
+    DEFAULT_CHAT_MODEL: str = "mock-gpt-4"
+    DEFAULT_EMBEDDING_MODEL: str = "mock-embedding"
+    AI_BUDGET_DAILY: float = 100.0
+    AI_REQUEST_TIMEOUT: int = 60
+
+    # 文件
+    FILE_MAX_SIZE_MB: int = 100
+
+    # 考试
+    EXAM_SAVE_INTERVAL_SECONDS: int = 5
+
+    # 审计
+    AUDIT_RETENTION_DAYS: int = 365
+
+    # 初始管理员
+    ADMIN_USERNAME: str = "admin"
+    ADMIN_PASSWORD: str = "admin123456"
+    ADMIN_EMAIL: str = "admin@smart-exam.local"
+
+    # 监控
+    SENTRY_DSN: str = ""
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
+
+    @property
+    def is_mock_ai(self) -> bool:
+        return not self.MODEL_GATEWAY_URL
+
+    @property
+    def is_dev(self) -> bool:
+        return self.APP_ENV == "dev"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()
