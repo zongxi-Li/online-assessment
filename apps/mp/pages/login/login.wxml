@@ -1,0 +1,20 @@
+<view class="login-page">
+  <view class="logo">
+    <text class="logo-title">智能出题与测评</text>
+    <text class="logo-subtitle">学生端</text>
+  </view>
+
+  <view class="form">
+    <view class="form-item">
+      <input class="input" placeholder="请输入用户名" value="{{username}}" bindinput="onUsernameInput" />
+    </view>
+    <view class="form-item">
+      <input class="input" placeholder="请输入密码" password="true" value="{{password}}" bindinput="onPasswordInput" />
+    </view>
+    <button class="btn-primary" bindtap="handleLogin" loading="{{loading}}" disabled="{{loading}}">登 录</button>
+  </view>
+
+  <view class="tips">
+    <text>演示账号: student / student123</text>
+  </view>
+</view>

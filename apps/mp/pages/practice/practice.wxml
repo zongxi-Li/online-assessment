@@ -1,0 +1,52 @@
+<view class="container">
+  <!-- 模式切换 -->
+  <view class="mode-tabs">
+    <view class="mode-tab {{mode === 'random' ? 'active' : ''}}" bindtap="changeMode" data-mode="random">随机练习</view>
+    <view class="mode-tab {{mode === 'wrong' ? 'active' : ''}}" bindtap="changeMode" data-mode="wrong">错题练习</view>
+  </view>
+
+  <view wx:if="{{loading}}" class="loading">加载中...</view>
+
+  <view wx:elif="{{questions.length === 0}}" class="empty">暂无练习题</view>
+
+  <!-- 题目卡片 -->
+  <view wx:else class="question-card">
+    <view class="question-header">
+      <text class="tag tag-blue">
+        {{questions[currentIndex].question_type === 'single_choice' ? '单选题' : 
+         questions[currentIndex].question_type === 'multiple_choice' ? '多选题' :
+         questions[currentIndex].question_type === 'true_false' ? '判断题' : '主观题'}}
+      </text>
+      <text class="progress">{{currentIndex + 1}}/{{questions.length}}</text>
+    </view>
+
+    <view class="question-stem">{{questions[currentIndex].stem}}</view>
+
+    <!-- 选项 -->
+    <view wx:if="{{questions[currentIndex].options}}">
+      <view 
+        wx:for="{{questions[currentIndex].options}}"
+        wx:key="key"
+        class="option-item {{answers[currentIndex] && answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}} {{showAnswer && questions[currentIndex].answer && JSON.parse(questions[currentIndex].answer).selected_keys && JSON.parse(questions[currentIndex].answer).selected_keys.indexOf(item.key) > -1 ? 'correct' : ''}}"
+        bindtap="onSelectOption"
+        data-question-index="{{currentIndex}}"
+        data-option-key="{{item.key}}"
+      >
+        <text class="option-key">{{item.key}}</text>
+        <text class="option-text">{{item.text}}</text>
+      </view>
+    </view>
+
+    <!-- 答案解析 -->
+    <view wx:if="{{showAnswer}}" class="analysis-card">
+      <view class="analysis-title">答案解析</view>
+      <view class="analysis-content">{{questions[currentIndex].analysis || '暂无解析'}}</view>
+    </view>
+
+    <!-- 操作按钮 -->
+    <view class="actions">
+      <button wx:if="{{!showAnswer && questions[currentIndex].question_type === 'multiple_choice'}}" class="btn-check" bindtap="checkAnswer">提交答案</button>
+      <button wx:if="{{showAnswer}}" class="btn-next" bindtap="nextQuestion">下一题</button>
+    </view>
+  </view>
+</view>
