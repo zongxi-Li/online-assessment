@@ -1,0 +1,285 @@
+"""System 路由 - 健康检查、审计、AI 任务、通知"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import CurrentUser, require_permission
+from app.database import get_db
+from app.models.aiops import AICall, AITask
+from app.models.platform import AuditLog, Notification, SystemConfig
+from app.schemas.common import paginate, success
+
+router = APIRouter(tags=["系统管理"])
+
+
+@router.get("/system/health")
+async def health_check():
+    """健康检查 - 无需认证"""
+    from app.config import settings
+    return success({
+        "status": "healthy",
+        "env": settings.APP_ENV,
+        "ai_mode": "mock" if settings.is_mock_ai else "real",
+        "version": "1.0.0-rc.1",
+    })
+
+
+@router.get("/audit-logs")
+async def list_audit_logs(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    resource_type: str | None = None,
+    action: str | None = None,
+    _: Annotated[CurrentUser, Depends(require_permission("audit.read"))] = None,
+):
+    query = select(AuditLog).where(AuditLog.tenant_id == user.tenant_id)
+    if resource_type:
+        query = query.where(AuditLog.resource_type == resource_type)
+    if action:
+        query = query.where(AuditLog.action == action)
+    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
+    total = total_result.scalar()
+    result = await db.execute(
+        query.order_by(AuditLog.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+    )
+    logs = result.scalars().all()
+    return success(paginate(
+        [{
+            "id": l.id,
+            "user_id": l.user_id,
+            "user_name": l.user_name,
+            "action": l.action,
+            "resource_type": l.resource_type,
+            "resource_id": l.resource_id,
+            "ip_address": l.ip_address,
+            "reason": l.reason,
+            "created_at": l.created_at.isoformat() if l.created_at else None,
+        } for l in logs],
+        total, page, page_size
+    ))
+
+
+@router.get("/ai/tasks")
+async def list_ai_tasks(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status: str | None = None,
+    _: Annotated[CurrentUser, Depends(require_permission("aiops.read"))] = None,
+):
+    query = select(AITask).where(AITask.tenant_id == user.tenant_id)
+    if status:
+        query = query.where(AITask.status == status)
+    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
+    total = total_result.scalar()
+    result = await db.execute(query.order_by(AITask.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
+    tasks = result.scalars().all()
+    return success(paginate(
+        [{
+            "id": t.id,
+            "task_type": t.task_type,
+            "status": t.status,
+            "progress": t.progress,
+            "stage": t.stage,
+            "model_used": t.model_used,
+            "tokens_input": t.tokens_input,
+            "tokens_output": t.tokens_output,
+            "cost": t.cost,
+            "latency_ms": t.latency_ms,
+            "error_message": t.error_message,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+        } for t in tasks],
+        total, page, page_size
+    ))
+
+
+@router.get("/ai/calls")
+async def list_ai_calls(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    _: Annotated[CurrentUser, Depends(require_permission("aiops.read"))] = None,
+):
+    query = select(AICall).where(AICall.tenant_id == user.tenant_id)
+    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
+    total = total_result.scalar()
+    result = await db.execute(query.order_by(AICall.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
+    calls = result.scalars().all()
+    # 汇总统计
+    stats_result = await db.execute(
+        select(
+            func.sum(AICall.cost).label("total_cost"),
+            func.sum(AICall.tokens_input + AICall.tokens_output).label("total_tokens"),
+            func.count().label("total_calls"),
+        ).where(AICall.tenant_id == user.tenant_id)
+    )
+    stats = stats_result.one()
+    return success({
+        "items": [{
+            "id": c.id,
+            "model": c.model,
+            "task_type": c.task_type,
+            "tokens_input": c.tokens_input,
+            "tokens_output": c.tokens_output,
+            "cost": c.cost,
+            "latency_ms": c.latency_ms,
+            "status": c.status,
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+        } for c in calls],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "summary": {
+            "total_cost": float(stats.total_cost or 0),
+            "total_tokens": int(stats.total_tokens or 0),
+            "total_calls": int(stats.total_calls or 0),
+        },
+    })
+
+
+@router.get("/notifications")
+async def list_notifications(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    is_read: bool | None = None,
+):
+    query = select(Notification).where(Notification.user_id == user.id)
+    if is_read is not None:
+        query = query.where(Notification.is_read == is_read)
+    result = await db.execute(query.order_by(Notification.created_at.desc()).limit(50))
+    notifications = result.scalars().all()
+    return success([{
+        "id": n.id,
+        "title": n.title,
+        "content": n.content,
+        "notification_type": n.notification_type,
+        "is_read": n.is_read,
+        "link": n.link,
+        "created_at": n.created_at.isoformat() if n.created_at else None,
+    } for n in notifications])
+
+
+@router.post("/notifications/{notification_id}/read")
+async def mark_notification_read(
+    notification_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    from datetime import datetime, timezone
+    result = await db.execute(
+        select(Notification).where(Notification.id == notification_id, Notification.user_id == user.id)
+    )
+    n = result.scalar_one_or_none()
+    if n is None:
+        raise HTTPException(status_code=404, detail="通知不存在")
+    n.is_read = True
+    n.read_at = datetime.now(timezone.utc)
+    await db.flush()
+    return success({"id": notification_id, "is_read": True})
+
+
+@router.get("/system/configs")
+async def list_configs(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("system.read"))] = None,
+):
+    result = await db.execute(select(SystemConfig))
+    configs = result.scalars().all()
+    return success([{
+        "id": c.id,
+        "key": c.key,
+        "value": c.value,
+        "value_type": c.value_type,
+        "description": c.description,
+        "category": c.category,
+    } for c in configs])
+
+
+# ===== 工作台 =====
+@router.get("/dashboard")
+async def dashboard(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """管理后台工作台 - 统计概览"""
+    from app.models.content import Document, KnowledgePoint
+    from app.models.exam import Exam
+    from app.models.identity import User as UserModel
+    from app.models.question import Question, QuestionGenerationTask
+
+    # 题目统计
+    q_count = (await db.execute(
+        select(func.count()).select_from(
+            select(Question).where(Question.tenant_id == user.tenant_id).subquery()
+        )
+    )).scalar()
+    q_published = (await db.execute(
+        select(func.count()).select_from(
+            select(Question).where(Question.tenant_id == user.tenant_id, Question.status == "published").subquery()
+        )
+    )).scalar()
+    q_pending = (await db.execute(
+        select(func.count()).select_from(
+            select(Question).where(Question.tenant_id == user.tenant_id, Question.status == "pending_review").subquery()
+        )
+    )).scalar()
+
+    # 考试统计
+    exam_count = (await db.execute(
+        select(func.count()).select_from(
+            select(Exam).where(Exam.tenant_id == user.tenant_id).subquery()
+        )
+    )).scalar()
+    exam_active = (await db.execute(
+        select(func.count()).select_from(
+            select(Exam).where(Exam.tenant_id == user.tenant_id, Exam.status.in_(["published", "in_progress"])).subquery()
+        )
+    )).scalar()
+
+    # 文档统计
+    doc_count = (await db.execute(
+        select(func.count()).select_from(
+            select(Document).where(Document.tenant_id == user.tenant_id).subquery()
+        )
+    )).scalar()
+
+    # 知识点统计
+    kp_count = (await db.execute(
+        select(func.count()).select_from(
+            select(KnowledgePoint).where(KnowledgePoint.tenant_id == user.tenant_id).subquery()
+        )
+    )).scalar()
+
+    # 用户统计
+    user_count = (await db.execute(
+        select(func.count()).select_from(
+            select(UserModel).where(UserModel.tenant_id == user.tenant_id).subquery()
+        )
+    )).scalar()
+
+    # AI 任务统计
+    ai_running = (await db.execute(
+        select(func.count()).select_from(
+            select(QuestionGenerationTask).where(
+                QuestionGenerationTask.tenant_id == user.tenant_id,
+                QuestionGenerationTask.status.in_(["queued", "running"]),
+            ).subquery()
+        )
+    )).scalar()
+
+    return success({
+        "questions": {"total": q_count, "published": q_published, "pending_review": q_pending},
+        "exams": {"total": exam_count, "active": exam_active},
+        "documents": doc_count,
+        "knowledge_points": kp_count,
+        "users": user_count,
+        "ai_tasks_running": ai_running,
+    })
