@@ -1,0 +1,433 @@
+"""Question 路由 - 题库、出题、审核"""
+
+import json
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import CurrentUser, require_permission
+from app.database import get_db
+from app.models.question import (
+    Question,
+    QuestionGenerationTask,
+    QuestionReview,
+    QuestionVersion,
+    StyleProfile,
+    StyleProfileVersion,
+)
+from app.schemas.business import (
+    QuestionCreate,
+    QuestionGenerationTaskCreate,
+    QuestionGenerationTaskOut,
+    QuestionOut,
+    QuestionUpdate,
+    ReviewRequest,
+)
+from app.schemas.common import paginate, success
+
+router = APIRouter(tags=["题库与出题"])
+
+
+# ===== 题库 =====
+@router.get("/questions")
+async def list_questions(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    question_type: str | None = None,
+    status: str | None = None,
+    course_id: str | None = None,
+    keyword: str | None = None,
+    difficulty_min: float | None = None,
+    difficulty_max: float | None = None,
+):
+    query = select(Question).where(Question.tenant_id == user.tenant_id)
+    if question_type:
+        query = query.where(Question.question_type == question_type)
+    if status:
+        query = query.where(Question.status == status)
+    if course_id:
+        query = query.where(Question.course_id == course_id)
+    if keyword:
+        query = query.where(Question.stem.ilike(f"%{keyword}%"))
+    if difficulty_min is not None:
+        query = query.where(Question.difficulty >= difficulty_min)
+    if difficulty_max is not None:
+        query = query.where(Question.difficulty <= difficulty_max)
+    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
+    total = total_result.scalar()
+    result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
+    questions = result.scalars().all()
+    items = []
+    for q in questions:
+        d = QuestionOut.model_validate(q).model_dump()
+        try:
+            d["knowledge_point_ids"] = json.loads(q.knowledge_point_ids or "[]")
+            d["tags"] = json.loads(q.tags or "[]")
+        except Exception:
+            pass
+        items.append(d)
+    return success(paginate(items, total, page, page_size))
+
+
+@router.post("/questions")
+async def create_question(
+    data: QuestionCreate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.create"))],
+):
+    q = Question(
+        tenant_id=user.tenant_id,
+        course_id=data.course_id,
+        question_type=data.question_type,
+        stem=data.stem,
+        answer=data.answer,
+        analysis=data.analysis,
+        difficulty=data.difficulty,
+        cognitive_level=data.cognitive_level,
+        score=data.score,
+        knowledge_point_ids=json.dumps(data.knowledge_point_ids),
+        tags=json.dumps(data.tags),
+        source="manual",
+        created_by=user.id,
+    )
+    db.add(q)
+    await db.flush()
+    # 创建初始版本
+    version = QuestionVersion(
+        tenant_id=user.tenant_id,
+        question_id=q.id,
+        version_number=1,
+        question_type=data.question_type,
+        stem=data.stem,
+        answer=data.answer,
+        analysis=data.analysis,
+        difficulty=data.difficulty,
+        cognitive_level=data.cognitive_level,
+        score=data.score,
+    )
+    db.add(version)
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+@router.get("/questions/{question_id}")
+async def get_question(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    d = QuestionOut.model_validate(q).model_dump()
+    try:
+        d["knowledge_point_ids"] = json.loads(q.knowledge_point_ids or "[]")
+        d["tags"] = json.loads(q.tags or "[]")
+    except Exception:
+        pass
+    return success(d)
+
+
+@router.patch("/questions/{question_id}")
+async def update_question(
+    question_id: str,
+    data: QuestionUpdate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.edit"))],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    # 创建新版本
+    q.current_version += 1
+    new_version = QuestionVersion(
+        tenant_id=user.tenant_id,
+        question_id=question_id,
+        version_number=q.current_version,
+        question_type=q.question_type,
+        stem=data.stem or q.stem,
+        answer=data.answer or q.answer,
+        analysis=data.analysis or q.analysis,
+        difficulty=data.difficulty if data.difficulty is not None else q.difficulty,
+        cognitive_level=data.cognitive_level or q.cognitive_level,
+        score=data.score if data.score is not None else q.score,
+    )
+    db.add(new_version)
+    # 更新题目
+    if data.stem is not None:
+        q.stem = data.stem
+    if data.answer is not None:
+        q.answer = data.answer
+    if data.analysis is not None:
+        q.analysis = data.analysis
+    if data.difficulty is not None:
+        q.difficulty = data.difficulty
+    if data.cognitive_level is not None:
+        q.cognitive_level = data.cognitive_level
+    if data.score is not None:
+        q.score = data.score
+    if data.knowledge_point_ids is not None:
+        q.knowledge_point_ids = json.dumps(data.knowledge_point_ids)
+    if data.tags is not None:
+        q.tags = json.dumps(data.tags)
+    await db.flush()
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+@router.post("/questions/{question_id}/submit-review")
+async def submit_review(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.submit"))],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    if q.status not in ("draft", "changes_requested"):
+        raise HTTPException(status_code=400, detail=f"当前状态 {q.status} 不允许提交审核")
+    q.status = "pending_review"
+    await db.flush()
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+@router.post("/questions/{question_id}/approve")
+async def approve_question(
+    question_id: str,
+    req: ReviewRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    if q.status != "pending_review":
+        raise HTTPException(status_code=400, detail="题目不在待审核状态")
+    review = QuestionReview(
+        tenant_id=user.tenant_id,
+        question_id=question_id,
+        question_version_id=q.current_version,
+        reviewer_id=user.id,
+        decision="approved",
+        comment=req.comment,
+    )
+    db.add(review)
+    q.status = "published"
+    q.quality_score = 0.85  # Mock 质量评分
+    await db.flush()
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+@router.post("/questions/{question_id}/reject")
+async def reject_question(
+    question_id: str,
+    req: ReviewRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    if q.status != "pending_review":
+        raise HTTPException(status_code=400, detail="题目不在待审核状态")
+    review = QuestionReview(
+        tenant_id=user.tenant_id,
+        question_id=question_id,
+        question_version_id=q.current_version,
+        reviewer_id=user.id,
+        decision="rejected",
+        comment=req.comment,
+    )
+    db.add(review)
+    q.status = "draft"
+    await db.flush()
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+@router.post("/questions/{question_id}/publish")
+async def publish_question(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.publish"))],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    q.status = "published"
+    await db.flush()
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+@router.post("/questions/{question_id}/disable")
+async def disable_question(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.disable"))],
+):
+    result = await db.execute(select(Question).where(Question.id == question_id))
+    q = result.scalar_one_or_none()
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    q.status = "disabled"
+    await db.flush()
+    return success(QuestionOut.model_validate(q).model_dump())
+
+
+# ===== AI 出题 =====
+@router.post("/question-generation-tasks")
+async def create_generation_task(
+    data: QuestionGenerationTaskCreate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = QuestionGenerationTask(
+        tenant_id=user.tenant_id,
+        course_id=data.course_id,
+        status="queued",
+        config=json.dumps({
+            "difficulty_min": data.difficulty_min,
+            "difficulty_max": data.difficulty_max,
+            "style_profile_id": data.style_profile_id,
+        }),
+        knowledge_point_ids=json.dumps(data.knowledge_point_ids),
+        question_type=data.question_type,
+        count=data.count,
+        difficulty_min=data.difficulty_min,
+        difficulty_max=data.difficulty_max,
+        style_profile_id=data.style_profile_id,
+        idempotency_key=f"gen-{user.tenant_id}-{data.question_type}-{data.count}",
+    )
+    db.add(task)
+    await db.flush()
+    # 同步执行 Mock 生成
+    from app.services.question_service import run_generation_task_sync
+    await run_generation_task_sync(db, task.id, user.tenant_id, user.id)
+    return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
+
+
+@router.get("/question-generation-tasks/{task_id}")
+async def get_generation_task(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    result = await db.execute(select(QuestionGenerationTask).where(QuestionGenerationTask.id == task_id))
+    task = result.scalar_one_or_none()
+    if task is None:
+        raise HTTPException(status_code=404, detail="出题任务不存在")
+    return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
+
+
+@router.post("/question-generation-tasks/{task_id}/retry")
+async def retry_generation_task(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    result = await db.execute(select(QuestionGenerationTask).where(QuestionGenerationTask.id == task_id))
+    task = result.scalar_one_or_none()
+    if task is None:
+        raise HTTPException(status_code=404, detail="出题任务不存在")
+    task.status = "queued"
+    task.retry_count += 1
+    await db.flush()
+    from app.services.question_service import run_generation_task_sync
+    await run_generation_task_sync(db, task.id, user.tenant_id, user.id)
+    return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
+
+
+# ===== 风格校准 =====
+@router.get("/style-profiles")
+async def list_style_profiles(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    result = await db.execute(select(StyleProfile).where(StyleProfile.tenant_id == user.tenant_id))
+    profiles = result.scalars().all()
+    return success([{
+        "id": p.id,
+        "name": p.name,
+        "description": p.description,
+        "status": p.status,
+        "active_version": p.active_version,
+        "sample_count": p.sample_count,
+    } for p in profiles])
+
+
+@router.post("/style-profiles")
+async def create_style_profile(
+    data: dict,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("style.create"))],
+):
+    profile = StyleProfile(
+        tenant_id=user.tenant_id,
+        name=data["name"],
+        description=data.get("description"),
+        course_id=data.get("course_id"),
+    )
+    db.add(profile)
+    await db.flush()
+    return success({"id": profile.id, "name": profile.name, "status": profile.status})
+
+
+@router.post("/style-profiles/{profile_id}/calibrate")
+async def calibrate_style(
+    profile_id: str,
+    data: dict,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("style.calibrate"))],
+):
+    # Mock: 生成风格特征
+    features = {
+        "language_style": "formal",
+        "difficulty_tendency": "medium",
+        "option_pattern": "balanced",
+        "stem_length": "medium",
+    }
+    version = StyleProfileVersion(
+        tenant_id=user.tenant_id,
+        style_profile_id=profile_id,
+        version_number=1,
+        features=json.dumps(features),
+        prompt_text=f"请按照{features['language_style']}风格出题...",
+        model_used="mock-gpt-4",
+    )
+    db.add(version)
+    await db.flush()
+    return success({"version_id": version.id, "features": features})
+
+
+@router.post("/style-profile-versions/{version_id}/activate")
+async def activate_style_version(
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("style.activate"))],
+):
+    result = await db.execute(select(StyleProfileVersion).where(StyleProfileVersion.id == version_id))
+    version = result.scalar_one_or_none()
+    if version is None:
+        raise HTTPException(status_code=404, detail="风格版本不存在")
+    version.is_active = True
+    await db.flush()
+    return success({"version_id": version_id, "is_active": True})
