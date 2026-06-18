@@ -156,7 +156,7 @@ make docker-down
 
 | 角色 | 用户名 | 密码 | 说明 |
 |------|--------|------|------|
-| 管理员 | admin | admin123 | 全部权限 |
+| 管理员 | admin | admin123456 | 全部权限 |
 | 教师 | teacher | teacher123 | 出题、组卷、阅卷 |
 | 学生 | student | student123 | 考试、练习 |
 
