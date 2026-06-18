@@ -27,7 +27,7 @@
       <view 
         wx:for="{{questions[currentIndex].options}}"
         wx:key="key"
-        class="option-item {{answers[currentIndex] && answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}} {{showAnswer && questions[currentIndex].answer && JSON.parse(questions[currentIndex].answer).selected_keys && JSON.parse(questions[currentIndex].answer).selected_keys.indexOf(item.key) > -1 ? 'correct' : ''}}"
+        class="option-item {{answers[currentIndex] && answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}} {{showAnswer && correctKeys.indexOf(item.key) > -1 ? 'correct' : ''}}"
         bindtap="onSelectOption"
         data-question-index="{{currentIndex}}"
         data-option-key="{{item.key}}"

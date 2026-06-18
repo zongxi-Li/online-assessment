@@ -71,7 +71,7 @@ Page({
       success: async (res) => {
         if (res.confirm) {
           try {
-            await api.post(`/me/wrong-questions/${id}/master`)
+            await api.post(`/me/wrong-questions/${id}/mastered`)
             wx.showToast({ title: '已标记', icon: 'success' })
             this.setData({ page: 1, hasMore: true, wrongQuestions: [] })
             this.loadData()

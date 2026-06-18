@@ -5,6 +5,7 @@ Page({
     questions: [],
     currentIndex: 0,
     answers: {},
+    correctKeys: [],
     showAnswer: false,
     loading: false,
     mode: 'random',
@@ -27,7 +28,7 @@ Page({
       if (questions.length === 0) {
         wx.showToast({ title: '暂无练习题', icon: 'none' })
       }
-      this.setData({ questions, currentIndex: 0, answers: {}, showAnswer: false })
+      this.setData({ questions, currentIndex: 0, answers: {}, correctKeys: [], showAnswer: false })
     } catch (e) {
       // 演示数据
       this.setData({
@@ -58,7 +59,8 @@ Page({
     const { questionIndex, optionKey } = e.currentTarget.dataset
     const question = this.data.questions[questionIndex]
     if (question.question_type === 'single_choice') {
-      this.setData({ [`answers.${questionIndex}`]: { selected_keys: [optionKey] }, showAnswer: true })
+      this.setData({ [`answers.${questionIndex}`]: { selected_keys: [optionKey] } })
+      this.submitCurrentAnswer()
     } else if (question.question_type === 'multiple_choice') {
       const current = this.data.answers[questionIndex] || { selected_keys: [] }
       let keys = current.selected_keys || []
@@ -71,13 +73,34 @@ Page({
     }
   },
 
+  async submitCurrentAnswer() {
+    const question = this.data.questions[this.data.currentIndex]
+    const answer = this.data.answers[this.data.currentIndex]
+    if (!question || !answer) return
+    try {
+      const res = await api.post('/me/practice/submit', {
+        question_id: question.id,
+        answer,
+        request_explanation: false,
+      })
+      let correctKeys = []
+      try {
+        const correct = JSON.parse(res.data.correct_answer || '{}')
+        correctKeys = correct.selected_keys || []
+      } catch (e) {}
+      this.setData({ correctKeys, showAnswer: true })
+    } catch (e) {
+      this.setData({ showAnswer: true })
+    }
+  },
+
   checkAnswer() {
-    this.setData({ showAnswer: true })
+    this.submitCurrentAnswer()
   },
 
   nextQuestion() {
     if (this.data.currentIndex < this.data.questions.length - 1) {
-      this.setData({ currentIndex: this.data.currentIndex + 1, showAnswer: false })
+      this.setData({ currentIndex: this.data.currentIndex + 1, correctKeys: [], showAnswer: false })
     } else {
       wx.showToast({ title: '已完成所有题目', icon: 'success' })
       this.loadQuestions()

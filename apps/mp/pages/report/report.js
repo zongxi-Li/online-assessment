@@ -22,12 +22,27 @@ Page({
     this.setData({ loading: true })
     try {
       const [reportRes, recRes] = await Promise.all([
-        api.get('/me/learning-reports', { page: 1, page_size: 10 }),
+        api.get('/me/learning-report'),
         api.get('/me/recommendations', { page: 1, page_size: 5 }),
       ])
+      const report = reportRes.data || {}
       this.setData({
-        reports: reportRes.data.items || reportRes.data || [],
+        reports: [{
+          id: 'current',
+          title: '个人学习报告',
+          period_start: '-',
+          period_end: '-',
+          total_questions: report.total_practice || 0,
+          correct_rate: report.practice_correct_rate || 0,
+          summary: report.summary,
+        }],
         recommendations: recRes.data.items || recRes.data || [],
+        stats: {
+          totalQuestions: report.total_practice || 0,
+          correctRate: report.practice_correct_rate || 0,
+          studyDays: 0,
+          masteredCount: 0,
+        },
       })
     } catch (e) {
       // 演示数据
