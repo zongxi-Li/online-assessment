@@ -4,10 +4,12 @@ Revision ID: 0001
 Revises:
 Create Date: 2026-06-17
 """
+
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision: str = "0001"
 down_revision: Union[str, None] = None
@@ -862,18 +864,49 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     tables = [
-        "system_configs", "file_records", "audit_logs", "notifications",
-        "model_routes", "prompt_templates", "ai_calls", "ai_tasks",
-        "recommendations", "learning_reports", "knowledge_mastery", "learning_events",
-        "favorite_questions", "wrong_questions",
-        "appeals", "submissions", "grading_tasks",
-        "exam_events", "exam_answers", "exam_attempts", "exams",
-        "paper_items", "papers", "paper_blueprints",
-        "style_profile_versions", "style_profiles",
-        "question_generation_tasks", "question_reviews", "question_versions", "questions",
-        "knowledge_chunks", "knowledge_points", "chapters",
-        "parse_jobs", "document_versions", "documents", "courses",
-        "class_members", "classes", "users", "roles", "organizations", "tenants",
+        "system_configs",
+        "file_records",
+        "audit_logs",
+        "notifications",
+        "model_routes",
+        "prompt_templates",
+        "ai_calls",
+        "ai_tasks",
+        "recommendations",
+        "learning_reports",
+        "knowledge_mastery",
+        "learning_events",
+        "favorite_questions",
+        "wrong_questions",
+        "appeals",
+        "submissions",
+        "grading_tasks",
+        "exam_events",
+        "exam_answers",
+        "exam_attempts",
+        "exams",
+        "paper_items",
+        "papers",
+        "paper_blueprints",
+        "style_profile_versions",
+        "style_profiles",
+        "question_generation_tasks",
+        "question_reviews",
+        "question_versions",
+        "questions",
+        "knowledge_chunks",
+        "knowledge_points",
+        "chapters",
+        "parse_jobs",
+        "document_versions",
+        "documents",
+        "courses",
+        "class_members",
+        "classes",
+        "users",
+        "roles",
+        "organizations",
+        "tenants",
     ]
     for t in tables:
         op.drop_table(t)
