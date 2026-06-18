@@ -255,23 +255,48 @@ class MockAIProvider:
 class RealAIProvider:
     """真实 AI 提供者 - 通过 OpenAI-Compatible 接口调用"""
 
+    BIGMODEL_MODEL_ALIASES = {"v4flash": "glm-4.7-flash"}
+
     def __init__(self):
-        self.base_url = settings.MODEL_GATEWAY_URL
+        self.base_url = settings.MODEL_GATEWAY_URL.rstrip("/")
         self.token = settings.MODEL_GATEWAY_TOKEN
         self.timeout = settings.AI_REQUEST_TIMEOUT
+        self.reasoning_effort = settings.MODEL_REASONING_EFFORT.strip()
+        self.thinking_type = settings.MODEL_THINKING_TYPE.strip()
+
+    @property
+    def chat_completions_url(self) -> str:
+        if self.base_url.endswith("/chat/completions"):
+            return self.base_url
+        if self.base_url.endswith(("/v1", "/v4")):
+            return f"{self.base_url}/chat/completions"
+        return f"{self.base_url}/v1/chat/completions"
+
+    def resolve_model(self, model: str | None = None) -> str:
+        model_name = model or settings.DEFAULT_CHAT_MODEL
+        if "bigmodel.cn" in self.base_url or "z.ai" in self.base_url:
+            return self.BIGMODEL_MODEL_ALIASES.get(model_name, model_name)
+        return model_name
 
     async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> AIResponse:
         start = time.time()
         trace_id = str(uuid.uuid4())
+        model_name = self.resolve_model(model)
+        payload: dict[str, Any] = {
+            "model": model_name,
+            "messages": messages,
+            "temperature": 0.7,
+        }
+        if self.thinking_type:
+            payload["thinking"] = {"type": self.thinking_type}
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await client.post(
-                f"{self.base_url}/v1/chat/completions",
+                self.chat_completions_url,
                 headers={"Authorization": f"Bearer {self.token}"},
-                json={
-                    "model": model or settings.DEFAULT_CHAT_MODEL,
-                    "messages": messages,
-                    "temperature": 0.7,
-                },
+                json=payload,
             )
             resp.raise_for_status()
             data = resp.json()
@@ -279,7 +304,7 @@ class RealAIProvider:
             usage = data.get("usage", {})
             return AIResponse(
                 content=data["choices"][0]["message"]["content"],
-                model=data.get("model", model or settings.DEFAULT_CHAT_MODEL),
+                model=data.get("model", model_name),
                 tokens_input=usage.get("prompt_tokens", 0),
                 tokens_output=usage.get("completion_tokens", 0),
                 latency_ms=latency,

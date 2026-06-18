@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     MODEL_GATEWAY_URL: str = ""
     MODEL_GATEWAY_TOKEN: str = ""
     DEFAULT_CHAT_MODEL: str = "mock-gpt-4"
+    MODEL_REASONING_EFFORT: str = ""
+    MODEL_THINKING_TYPE: str = ""
     DEFAULT_EMBEDDING_MODEL: str = "mock-embedding"
     AI_BUDGET_DAILY: float = 100.0
     AI_REQUEST_TIMEOUT: int = 60
