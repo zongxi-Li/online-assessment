@@ -99,4 +99,22 @@ async function handleLogin() {
 .demo-tips p {
   margin: 4px 0;
 }
+
+@media (max-width: 768px) {
+  .login-container {
+    align-items: stretch;
+    padding: 24px 12px;
+  }
+
+  .login-card {
+    align-self: center;
+    width: 100%;
+    max-width: 420px;
+  }
+
+  .login-header h2 {
+    font-size: 20px;
+    line-height: 1.35;
+  }
+}
 </style>

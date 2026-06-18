@@ -74,7 +74,6 @@ const router = createRouter({
   routes,
 })
 
-// 路由守卫
 router.beforeEach((to, from, next) => {
   const userStore = useUserStore()
   if (to.meta.public) {
@@ -83,12 +82,13 @@ router.beforeEach((to, from, next) => {
     } else {
       next()
     }
+    return
+  }
+
+  if (!userStore.isLoggedIn) {
+    next('/login')
   } else {
-    if (!userStore.isLoggedIn) {
-      next('/login')
-    } else {
-      next()
-    }
+    next()
   }
 })
 

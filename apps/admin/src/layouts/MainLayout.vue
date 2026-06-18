@@ -1,6 +1,6 @@
 <template>
-  <el-container class="main-layout">
-    <el-aside :width="isCollapse ? '64px' : '220px'" class="sidebar">
+  <el-container class="main-layout" :class="{ 'is-mobile': isMobile }">
+    <el-aside v-if="!isMobile" :width="isCollapse ? '64px' : '220px'" class="sidebar">
       <div class="logo">
         <span v-if="!isCollapse">智能出题测评</span>
         <span v-else>智</span>
@@ -8,31 +8,56 @@
       <el-menu
         :default-active="route.path"
         :collapse="isCollapse"
-        router
         background-color="#304156"
         text-color="#bfcbd9"
         active-text-color="#409EFF"
+        @select="handleMenuSelect"
       >
         <template v-for="item in menuItems" :key="item.path">
           <el-menu-item :index="item.path">
             <el-icon><component :is="item.icon" /></el-icon>
-            <template #title>{{ item.title }}</template>
+            <span>{{ item.title }}</span>
           </el-menu-item>
         </template>
       </el-menu>
     </el-aside>
 
+    <el-drawer
+      v-model="mobileMenuVisible"
+      direction="ltr"
+      size="260px"
+      :with-header="false"
+      class="mobile-nav-drawer"
+    >
+      <div class="logo">智能出题测评</div>
+      <el-menu
+        :default-active="route.path"
+        background-color="#304156"
+        text-color="#bfcbd9"
+        active-text-color="#409EFF"
+        @select="handleMenuSelect"
+      >
+        <template v-for="item in menuItems" :key="item.path">
+          <el-menu-item :index="item.path">
+            <el-icon><component :is="item.icon" /></el-icon>
+            <span>{{ item.title }}</span>
+          </el-menu-item>
+        </template>
+      </el-menu>
+    </el-drawer>
+
     <el-container>
       <el-header class="header">
         <div class="header-left">
-          <el-icon class="collapse-btn" @click="isCollapse = !isCollapse">
-            <Fold v-if="!isCollapse" />
-            <Expand v-else />
+          <el-icon class="collapse-btn" @click="toggleNavigation">
+            <Expand v-if="isMobile || isCollapse" />
+            <Fold v-else />
           </el-icon>
-          <el-breadcrumb separator="/">
+          <el-breadcrumb v-if="!isMobile" separator="/">
             <el-breadcrumb-item :to="{ path: '/dashboard' }">首页</el-breadcrumb-item>
             <el-breadcrumb-item>{{ route.meta.title }}</el-breadcrumb-item>
           </el-breadcrumb>
+          <div v-else class="mobile-title">{{ route.meta.title }}</div>
         </div>
         <div class="header-right">
           <el-dropdown @command="handleCommand">
@@ -63,7 +88,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ElMessageBox, ElMessage } from 'element-plus'
@@ -72,11 +97,43 @@ const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const isCollapse = ref(false)
+const isMobile = ref(false)
+const mobileMenuVisible = ref(false)
 
 const menuItems = computed(() => {
   const mainRoute = router.options.routes.find(r => r.path === '/')
-  return mainRoute?.children?.filter(c => !c.meta?.hidden) || []
+  return (mainRoute?.children || [])
+    .filter(c => !c.meta?.hidden)
+    .map(c => ({
+      path: c.path.startsWith('/') ? c.path : `/${c.path}`,
+      title: c.meta?.title || c.name,
+      icon: c.meta?.icon,
+    }))
 })
+
+function syncViewportState() {
+  isMobile.value = window.innerWidth <= 768
+  if (!isMobile.value) {
+    mobileMenuVisible.value = false
+  }
+}
+
+function toggleNavigation() {
+  if (isMobile.value) {
+    mobileMenuVisible.value = true
+    return
+  }
+  isCollapse.value = !isCollapse.value
+}
+
+function handleMenuSelect(index) {
+  if (index && route.path !== index) {
+    router.push(index)
+  }
+  if (isMobile.value) {
+    mobileMenuVisible.value = false
+  }
+}
 
 async function handleCommand(command) {
   if (command === 'logout') {
@@ -88,17 +145,41 @@ async function handleCommand(command) {
     router.push('/login')
   }
 }
+
+watch(
+  () => route.path,
+  () => {
+    if (isMobile.value) {
+      mobileMenuVisible.value = false
+    }
+  },
+)
+
+onMounted(() => {
+  syncViewportState()
+  window.addEventListener('resize', syncViewportState)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncViewportState)
+})
 </script>
 
 <style scoped>
 .main-layout {
   height: 100vh;
 }
+
+.main-layout.is-mobile {
+  min-width: 0;
+}
+
 .sidebar {
   background-color: #304156;
   transition: width 0.3s;
   overflow: hidden;
 }
+
 .logo {
   height: 60px;
   line-height: 60px;
@@ -108,6 +189,7 @@ async function handleCommand(command) {
   font-weight: bold;
   background-color: #2b3a4d;
 }
+
 .header {
   background-color: #fff;
   border-bottom: 1px solid #e6e6e6;
@@ -115,40 +197,94 @@ async function handleCommand(command) {
   align-items: center;
   justify-content: space-between;
   padding: 0 20px;
+  flex-shrink: 0;
 }
+
 .header-left {
   display: flex;
   align-items: center;
   gap: 16px;
+  min-width: 0;
 }
+
 .collapse-btn {
+  flex-shrink: 0;
   font-size: 20px;
   cursor: pointer;
 }
+
+.mobile-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #303133;
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .header-right {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
 }
+
 .user-info {
   display: flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
 }
+
 .username {
   font-size: 14px;
 }
+
 .main-content {
   background-color: #f0f2f5;
   padding: 20px;
   overflow-y: auto;
 }
+
+:global(.mobile-nav-drawer) {
+  background-color: #304156;
+}
+
+:global(.mobile-nav-drawer .el-drawer__body) {
+  padding: 0;
+  background-color: #304156;
+}
+
+:global(.mobile-nav-drawer .el-menu) {
+  border-right: none;
+}
+
 .fade-enter-active,
 .fade-leave-active {
   transition: opacity 0.2s;
 }
+
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+@media (max-width: 768px) {
+  .header {
+    height: 56px;
+    padding: 0 12px;
+  }
+
+  .header-left {
+    gap: 10px;
+  }
+
+  .username {
+    display: none;
+  }
+
+  .main-content {
+    padding: 0;
+  }
 }
 </style>
