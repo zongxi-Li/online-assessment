@@ -256,6 +256,10 @@ class RealAIProvider:
     """真实 AI 提供者 - 通过 OpenAI-Compatible 接口调用"""
 
     BIGMODEL_MODEL_ALIASES = {"v4flash": "glm-4.7-flash"}
+    DEEPSEEK_MODEL_ALIASES = {
+        "v4flash": "deepseek-v4-flash",
+        "v4pro": "deepseek-v4-pro",
+    }
 
     def __init__(self):
         self.base_url = settings.MODEL_GATEWAY_URL.rstrip("/")
@@ -265,17 +269,29 @@ class RealAIProvider:
         self.thinking_type = settings.MODEL_THINKING_TYPE.strip()
 
     @property
+    def is_bigmodel_gateway(self) -> bool:
+        return "bigmodel.cn" in self.base_url or "z.ai" in self.base_url
+
+    @property
+    def is_deepseek_gateway(self) -> bool:
+        return "deepseek.com" in self.base_url
+
+    @property
     def chat_completions_url(self) -> str:
         if self.base_url.endswith("/chat/completions"):
             return self.base_url
+        if self.is_deepseek_gateway:
+            return f"{self.base_url}/chat/completions"
         if self.base_url.endswith(("/v1", "/v4")):
             return f"{self.base_url}/chat/completions"
         return f"{self.base_url}/v1/chat/completions"
 
     def resolve_model(self, model: str | None = None) -> str:
         model_name = model or settings.DEFAULT_CHAT_MODEL
-        if "bigmodel.cn" in self.base_url or "z.ai" in self.base_url:
+        if self.is_bigmodel_gateway:
             return self.BIGMODEL_MODEL_ALIASES.get(model_name, model_name)
+        if self.is_deepseek_gateway:
+            return self.DEEPSEEK_MODEL_ALIASES.get(model_name, model_name)
         return model_name
 
     async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> AIResponse:
