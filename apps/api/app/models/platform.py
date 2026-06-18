@@ -11,6 +11,7 @@ from app.models.base import TenantMixin, TimestampMixin, gen_uuid
 
 class Notification(TimestampMixin, TenantMixin, Base):
     """通知"""
+
     __tablename__ = "notifications"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -26,6 +27,7 @@ class Notification(TimestampMixin, TenantMixin, Base):
 
 class AuditLog(TimestampMixin, TenantMixin, Base):
     """审计日志"""
+
     __tablename__ = "audit_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -44,6 +46,7 @@ class AuditLog(TimestampMixin, TenantMixin, Base):
 
 class FileRecord(TimestampMixin, TenantMixin, Base):
     """文件记录"""
+
     __tablename__ = "file_records"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -60,6 +63,7 @@ class FileRecord(TimestampMixin, TenantMixin, Base):
 
 class SystemConfig(TimestampMixin, Base):
     """系统配置"""
+
     __tablename__ = "system_configs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)

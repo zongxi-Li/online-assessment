@@ -81,9 +81,7 @@ async def list_classes(
     total = total_result.scalar()
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
     classes = result.scalars().all()
-    return success(paginate(
-        [ClassOut.model_validate(c).model_dump() for c in classes], total, page, page_size
-    ))
+    return success(paginate([ClassOut.model_validate(c).model_dump() for c in classes], total, page, page_size))
 
 
 @router.post("/classes/{class_id}/members/import")
@@ -144,7 +142,14 @@ async def create_user(
     role_perms = {
         "admin": ["*"],
         "teacher": ["exam.create", "exam.publish", "class.read", "class.manage", "question.read", "report.class"],
-        "question_writer": ["content.create", "content.parse", "question.generate", "question.create", "question.edit", "paper.create"],
+        "question_writer": [
+            "content.create",
+            "content.parse",
+            "question.generate",
+            "question.create",
+            "question.edit",
+            "paper.create",
+        ],
         "reviewer": ["question.review", "style.evaluate", "paper.review", "grading.review"],
         "student": ["exam.participate", "learning.read", "learning.update"],
     }

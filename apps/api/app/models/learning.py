@@ -11,6 +11,7 @@ from app.models.base import TenantMixin, TimestampMixin, gen_uuid
 
 class WrongQuestion(TimestampMixin, TenantMixin, Base):
     """错题本"""
+
     __tablename__ = "wrong_questions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -30,6 +31,7 @@ class WrongQuestion(TimestampMixin, TenantMixin, Base):
 
 class FavoriteQuestion(TimestampMixin, TenantMixin, Base):
     """收藏题目"""
+
     __tablename__ = "favorite_questions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -40,6 +42,7 @@ class FavoriteQuestion(TimestampMixin, TenantMixin, Base):
 
 class LearningEvent(TimestampMixin, TenantMixin, Base):
     """学习事件"""
+
     __tablename__ = "learning_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -56,6 +59,7 @@ class LearningEvent(TimestampMixin, TenantMixin, Base):
 
 class KnowledgeMastery(TimestampMixin, TenantMixin, Base):
     """知识点掌握度"""
+
     __tablename__ = "knowledge_mastery"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -70,6 +74,7 @@ class KnowledgeMastery(TimestampMixin, TenantMixin, Base):
 
 class LearningReport(TimestampMixin, TenantMixin, Base):
     """学习报告"""
+
     __tablename__ = "learning_reports"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -91,6 +96,7 @@ class LearningReport(TimestampMixin, TenantMixin, Base):
 
 class Recommendation(TimestampMixin, TenantMixin, Base):
     """推荐练习"""
+
     __tablename__ = "recommendations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)

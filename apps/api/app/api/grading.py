@@ -31,9 +31,7 @@ async def list_grading_tasks(
     total = total_result.scalar()
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
     tasks = result.scalars().all()
-    return success(paginate(
-        [GradingTaskOut.model_validate(t).model_dump() for t in tasks], total, page, page_size
-    ))
+    return success(paginate([GradingTaskOut.model_validate(t).model_dump() for t in tasks], total, page, page_size))
 
 
 @router.post("/grading-tasks/{task_id}/run-ai")
@@ -48,6 +46,7 @@ async def run_ai_grading(
     if task is None:
         raise HTTPException(status_code=404, detail="阅卷任务不存在")
     from app.services.grading_service import run_ai_grade_sync
+
     await run_ai_grade_sync(db, task_id, user.tenant_id)
     return success(GradingTaskOut.model_validate(task).model_dump())
 
@@ -71,18 +70,15 @@ async def review_grade(
     task.review_comment = data.comment
     task.status = "completed"
     from datetime import datetime, timezone
+
     task.reviewed_at = datetime.now(timezone.utc)
     await db.flush()
     # 更新提交总分
-    submission_result = await db.execute(
-        select(Submission).where(Submission.attempt_id == task.attempt_id)
-    )
+    submission_result = await db.execute(select(Submission).where(Submission.attempt_id == task.attempt_id))
     submission = submission_result.scalar_one_or_none()
     if submission:
         # 重新计算总分
-        all_tasks = await db.execute(
-            select(GradingTask).where(GradingTask.attempt_id == task.attempt_id)
-        )
+        all_tasks = await db.execute(select(GradingTask).where(GradingTask.attempt_id == task.attempt_id))
         all_t = all_tasks.scalars().all()
         total = sum(t.score or 0 for t in all_t)
         submission.total_score = total
@@ -102,17 +98,20 @@ async def publish_grade(
     if submission is None:
         raise HTTPException(status_code=404, detail="提交记录不存在")
     from datetime import datetime, timezone
+
     submission.status = "published"
     submission.published_at = datetime.now(timezone.utc)
     if submission.total_score is not None:
         submission.is_passed = submission.total_score >= 60.0
     await db.flush()
-    return success({
-        "id": submission.id,
-        "status": submission.status,
-        "total_score": submission.total_score,
-        "is_passed": submission.is_passed,
-    })
+    return success(
+        {
+            "id": submission.id,
+            "status": submission.status,
+            "total_score": submission.total_score,
+            "is_passed": submission.is_passed,
+        }
+    )
 
 
 @router.post("/submissions/{submission_id}/appeals")
@@ -150,13 +149,18 @@ async def my_submissions(
         select(Submission).where(Submission.user_id == user.id).order_by(Submission.created_at.desc())
     )
     submissions = result.scalars().all()
-    return success([{
-        "id": s.id,
-        "exam_id": s.exam_id,
-        "attempt_id": s.attempt_id,
-        "status": s.status,
-        "total_score": s.total_score,
-        "max_score": s.max_score,
-        "is_passed": s.is_passed,
-        "published_at": s.published_at.isoformat() if s.published_at else None,
-    } for s in submissions])
+    return success(
+        [
+            {
+                "id": s.id,
+                "exam_id": s.exam_id,
+                "attempt_id": s.attempt_id,
+                "status": s.status,
+                "total_score": s.total_score,
+                "max_score": s.max_score,
+                "is_passed": s.is_passed,
+                "published_at": s.published_at.isoformat() if s.published_at else None,
+            }
+            for s in submissions
+        ]
+    )

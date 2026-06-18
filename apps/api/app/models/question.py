@@ -9,6 +9,7 @@ from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
 
 class Question(TimestampMixin, TenantMixin, AuditMixin, Base):
     """题目"""
+
     __tablename__ = "questions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -36,6 +37,7 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class QuestionVersion(TimestampMixin, TenantMixin, Base):
     """题目版本 - 每次修改创建新版本"""
+
     __tablename__ = "question_versions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -57,6 +59,7 @@ class QuestionVersion(TimestampMixin, TenantMixin, Base):
 
 class QuestionReview(TimestampMixin, TenantMixin, Base):
     """题目审核记录"""
+
     __tablename__ = "question_reviews"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -72,6 +75,7 @@ class QuestionReview(TimestampMixin, TenantMixin, Base):
 
 class QuestionGenerationTask(TimestampMixin, TenantMixin, Base):
     """AI 出题任务"""
+
     __tablename__ = "question_generation_tasks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -102,6 +106,7 @@ class QuestionGenerationTask(TimestampMixin, TenantMixin, Base):
 
 class StyleProfile(TimestampMixin, TenantMixin, Base):
     """机构命题风格"""
+
     __tablename__ = "style_profiles"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -116,6 +121,7 @@ class StyleProfile(TimestampMixin, TenantMixin, Base):
 
 class StyleProfileVersion(TimestampMixin, TenantMixin, Base):
     """风格版本"""
+
     __tablename__ = "style_profile_versions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)

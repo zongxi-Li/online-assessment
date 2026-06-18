@@ -24,12 +24,14 @@ async def login(req: LoginRequest, db: Annotated[AsyncSession, Depends(get_db)])
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
     access = create_access_token(user.id, {"tenant": user.tenant_id, "role": user.role_code})
     refresh = create_refresh_token(user.id)
-    return success({
-        "access_token": access,
-        "refresh_token": refresh,
-        "token_type": "bearer",
-        "user": UserOut.model_validate(user).model_dump(),
-    })
+    return success(
+        {
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "bearer",
+            "user": UserOut.model_validate(user).model_dump(),
+        }
+    )
 
 
 @router.post("/wechat/login")
@@ -41,6 +43,7 @@ async def wechat_login(req: WechatLoginRequest, db: Annotated[AsyncSession, Depe
     if settings.WECHAT_APP_ID and settings.WECHAT_APP_SECRET:
         # 真实模式：调用微信 API 获取 openid
         import httpx
+
         async with httpx.AsyncClient() as client:
             resp = await client.get(
                 "https://api.weixin.qq.com/sns/jscode2session",
@@ -72,12 +75,14 @@ async def wechat_login(req: WechatLoginRequest, db: Annotated[AsyncSession, Depe
 
     access = create_access_token(user.id, {"tenant": user.tenant_id, "role": user.role_code})
     refresh = create_refresh_token(user.id)
-    return success({
-        "access_token": access,
-        "refresh_token": refresh,
-        "token_type": "bearer",
-        "user": UserOut.model_validate(user).model_dump(),
-    })
+    return success(
+        {
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "bearer",
+            "user": UserOut.model_validate(user).model_dump(),
+        }
+    )
 
 
 @router.post("/refresh")

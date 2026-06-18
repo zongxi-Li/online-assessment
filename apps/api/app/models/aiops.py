@@ -11,6 +11,7 @@ from app.models.base import TenantMixin, TimestampMixin, gen_uuid
 
 class AITask(TimestampMixin, TenantMixin, Base):
     """AI 任务"""
+
     __tablename__ = "ai_tasks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -43,6 +44,7 @@ class AITask(TimestampMixin, TenantMixin, Base):
 
 class AICall(TimestampMixin, TenantMixin, Base):
     """AI 调用记录 - 成本与质量追踪"""
+
     __tablename__ = "ai_calls"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -63,6 +65,7 @@ class AICall(TimestampMixin, TenantMixin, Base):
 
 class PromptTemplate(TimestampMixin, TenantMixin, Base):
     """Prompt 模板 - 版本化管理"""
+
     __tablename__ = "prompt_templates"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -81,6 +84,7 @@ class PromptTemplate(TimestampMixin, TenantMixin, Base):
 
 class ModelRoute(TimestampMixin, TenantMixin, Base):
     """模型路由配置"""
+
     __tablename__ = "model_routes"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)

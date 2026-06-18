@@ -11,6 +11,7 @@ from app.models.base import TenantMixin, TimestampMixin, gen_uuid
 
 class GradingTask(TimestampMixin, TenantMixin, Base):
     """阅卷任务"""
+
     __tablename__ = "grading_tasks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -40,6 +41,7 @@ class GradingTask(TimestampMixin, TenantMixin, Base):
 
 class Submission(TimestampMixin, TenantMixin, Base):
     """提交记录 - 成绩汇总"""
+
     __tablename__ = "submissions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -60,6 +62,7 @@ class Submission(TimestampMixin, TenantMixin, Base):
 
 class Appeal(TimestampMixin, TenantMixin, Base):
     """成绩申诉"""
+
     __tablename__ = "appeals"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)

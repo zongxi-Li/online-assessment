@@ -9,6 +9,7 @@ from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
 
 class PaperBlueprint(TimestampMixin, TenantMixin, AuditMixin, Base):
     """试卷蓝图 - 组卷约束"""
+
     __tablename__ = "paper_blueprints"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -34,6 +35,7 @@ class PaperBlueprint(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class Paper(TimestampMixin, TenantMixin, AuditMixin, Base):
     """试卷"""
+
     __tablename__ = "papers"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -52,6 +54,7 @@ class Paper(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class PaperItem(TimestampMixin, TenantMixin, Base):
     """试卷题目编排"""
+
     __tablename__ = "paper_items"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)

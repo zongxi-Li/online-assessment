@@ -77,9 +77,7 @@ async def list_documents(
     total = total_result.scalar()
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
     docs = result.scalars().all()
-    return success(paginate(
-        [DocumentOut.model_validate(d).model_dump() for d in docs], total, page, page_size
-    ))
+    return success(paginate([DocumentOut.model_validate(d).model_dump() for d in docs], total, page, page_size))
 
 
 @router.post("/documents")
@@ -148,6 +146,7 @@ async def parse_document(
     doc.status = "parsing"
     # 异步执行解析（Mock 模式同步执行）
     from app.services.content_service import run_parse_job_sync
+
     await run_parse_job_sync(db, job.id, user.tenant_id)
     return success(ParseJobOut.model_validate(job).model_dump())
 

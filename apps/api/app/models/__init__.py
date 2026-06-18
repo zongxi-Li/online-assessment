@@ -34,23 +34,55 @@ from app.models.question import (
 
 __all__ = [
     # identity
-    "Tenant", "Organization", "Class", "ClassMember", "Role", "User",
+    "Tenant",
+    "Organization",
+    "Class",
+    "ClassMember",
+    "Role",
+    "User",
     # content
-    "Course", "Document", "DocumentVersion", "ParseJob", "Chapter", "KnowledgePoint", "KnowledgeChunk",
+    "Course",
+    "Document",
+    "DocumentVersion",
+    "ParseJob",
+    "Chapter",
+    "KnowledgePoint",
+    "KnowledgeChunk",
     # question
-    "Question", "QuestionVersion", "QuestionReview", "QuestionGenerationTask",
-    "StyleProfile", "StyleProfileVersion",
+    "Question",
+    "QuestionVersion",
+    "QuestionReview",
+    "QuestionGenerationTask",
+    "StyleProfile",
+    "StyleProfileVersion",
     # paper
-    "Paper", "PaperBlueprint", "PaperItem",
+    "Paper",
+    "PaperBlueprint",
+    "PaperItem",
     # exam
-    "Exam", "ExamAttempt", "ExamAnswer", "ExamEvent",
+    "Exam",
+    "ExamAttempt",
+    "ExamAnswer",
+    "ExamEvent",
     # grading
-    "GradingTask", "Submission", "Appeal",
+    "GradingTask",
+    "Submission",
+    "Appeal",
     # learning
-    "WrongQuestion", "FavoriteQuestion", "LearningEvent", "KnowledgeMastery",
-    "LearningReport", "Recommendation",
+    "WrongQuestion",
+    "FavoriteQuestion",
+    "LearningEvent",
+    "KnowledgeMastery",
+    "LearningReport",
+    "Recommendation",
     # aiops
-    "AITask", "AICall", "PromptTemplate", "ModelRoute",
+    "AITask",
+    "AICall",
+    "PromptTemplate",
+    "ModelRoute",
     # platform
-    "Notification", "AuditLog", "FileRecord", "SystemConfig",
+    "Notification",
+    "AuditLog",
+    "FileRecord",
+    "SystemConfig",
 ]

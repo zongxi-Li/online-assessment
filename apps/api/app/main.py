@@ -22,7 +22,9 @@ from app.config import settings
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 启动
-    print(f"[{settings.APP_NAME}] 启动中... 环境: {settings.APP_ENV}, AI 模式: {'Mock' if settings.is_mock_ai else 'Real'}")
+    print(
+        f"[{settings.APP_NAME}] 启动中... 环境: {settings.APP_ENV}, AI 模式: {'Mock' if settings.is_mock_ai else 'Real'}"
+    )
     yield
     # 关闭
     print(f"[{settings.APP_NAME}] 已关闭")

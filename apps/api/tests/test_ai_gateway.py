@@ -1,7 +1,5 @@
 """AI 网关测试"""
 
-import pytest
-
 from app.ai.gateway import gateway
 
 
@@ -44,20 +42,24 @@ def test_mock_extract_knowledge():
 
 def test_mock_explain():
     """Mock 题目讲解"""
-    result = gateway.explain_question({
-        "question_type": "single_choice",
-        "stem": "测试题",
-        "answer": {"selected_keys": ["A"]},
-    })
+    result = gateway.explain_question(
+        {
+            "question_type": "single_choice",
+            "stem": "测试题",
+            "answer": {"selected_keys": ["A"]},
+        }
+    )
     assert isinstance(result, str)
     assert len(result) > 0
 
 
 def test_mock_report_summary():
     """Mock 报告摘要"""
-    result = gateway.generate_report_summary({
-        "avg_score": 85.5,
-        "total_exams": 5,
-        "weak_points": ["数据结构"],
-    })
+    result = gateway.generate_report_summary(
+        {
+            "avg_score": 85.5,
+            "total_exams": 5,
+            "weak_points": ["数据结构"],
+        }
+    )
     assert isinstance(result, str)

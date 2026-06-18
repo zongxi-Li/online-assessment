@@ -11,6 +11,13 @@ from app.api.question import router as question_router
 from app.api.system import router as system_router
 
 __all__ = [
-    "auth_router", "identity_router", "content_router", "question_router",
-    "paper_router", "exam_router", "grading_router", "learning_router", "system_router",
+    "auth_router",
+    "identity_router",
+    "content_router",
+    "question_router",
+    "paper_router",
+    "exam_router",
+    "grading_router",
+    "learning_router",
+    "system_router",
 ]

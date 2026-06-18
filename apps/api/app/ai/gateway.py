@@ -164,8 +164,10 @@ class MockAIProvider:
             "score": score,
             "confidence": round(confidence, 2),
             "feedback": f"答案长度{answer_length}字，覆盖了部分要点。建议补充更多细节。",
-            "evidence": [{"criterion": "内容完整度", "score": score * 0.6, "max": max_score * 0.6},
-                         {"criterion": "逻辑表达", "score": score * 0.4, "max": max_score * 0.4}],
+            "evidence": [
+                {"criterion": "内容完整度", "score": score * 0.6, "max": max_score * 0.6},
+                {"criterion": "逻辑表达", "score": score * 0.4, "max": max_score * 0.4},
+            ],
         }
 
     def explain_question(self, question: dict[str, Any]) -> str:
@@ -195,24 +197,28 @@ class MockAIProvider:
             if line and (line.startswith("#") or len(line) < 30) and len(line) > 2:
                 name = line.lstrip("#").strip()
                 if name:
-                    points.append({
-                        "name": name,
-                        "description": f"关于{name}的知识内容",
-                        "importance": random.randint(2, 5),
-                        "cognitive_levels": ["remember", "understand"],
-                        "source_ref": {"page": 1, "line": i},
-                    })
+                    points.append(
+                        {
+                            "name": name,
+                            "description": f"关于{name}的知识内容",
+                            "importance": random.randint(2, 5),
+                            "cognitive_levels": ["remember", "understand"],
+                            "source_ref": {"page": 1, "line": i},
+                        }
+                    )
         # 如果没有提取到，生成一些默认知识点
         if not points:
             default_names = ["基本概念", "核心原理", "应用方法", "注意事项", "常见问题"]
             for name in default_names[:3]:
-                points.append({
-                    "name": name,
-                    "description": f"关于{name}的知识内容",
-                    "importance": 3,
-                    "cognitive_levels": ["remember", "understand"],
-                    "source_ref": {"page": 1, "line": 0},
-                })
+                points.append(
+                    {
+                        "name": name,
+                        "description": f"关于{name}的知识内容",
+                        "importance": 3,
+                        "cognitive_levels": ["remember", "understand"],
+                        "source_ref": {"page": 1, "line": 0},
+                    }
+                )
         return points
 
     def generate_report_summary(self, stats: dict[str, Any]) -> str:

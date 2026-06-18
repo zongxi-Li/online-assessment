@@ -15,12 +15,12 @@ os.environ["APP_SECRET_KEY"] = "test-secret-key"
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+import pytest  # noqa: E402
+import pytest_asyncio  # noqa: E402
+from httpx import ASGITransport, AsyncClient  # noqa: E402
 
-from app.database import Base, async_session_factory, engine
-from app.main import app
+from app.database import Base, async_session_factory, engine  # noqa: E402
+from app.main import app  # noqa: E402
 
 
 @pytest.fixture(scope="session")

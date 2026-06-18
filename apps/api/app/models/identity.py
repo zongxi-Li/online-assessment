@@ -11,6 +11,7 @@ from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
 
 class Tenant(TimestampMixin, AuditMixin, Base):
     """租户 - 机构或客户"""
+
     __tablename__ = "tenants"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -24,6 +25,7 @@ class Tenant(TimestampMixin, AuditMixin, Base):
 
 class Organization(TimestampMixin, TenantMixin, AuditMixin, Base):
     """组织 - 树形结构（校区/部门/学院）"""
+
     __tablename__ = "organizations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -41,6 +43,7 @@ class Organization(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class Class(TimestampMixin, TenantMixin, AuditMixin, Base):
     """班级 / 培训组"""
+
     __tablename__ = "classes"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -55,6 +58,7 @@ class Class(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class ClassMember(TimestampMixin, Base):
     """班级成员关联"""
+
     __tablename__ = "class_members"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -65,6 +69,7 @@ class ClassMember(TimestampMixin, Base):
 
 class Role(TimestampMixin, TenantMixin, Base):
     """角色"""
+
     __tablename__ = "roles"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -78,6 +83,7 @@ class Role(TimestampMixin, TenantMixin, Base):
 
 class User(TimestampMixin, TenantMixin, AuditMixin, Base):
     """用户 - 统一账号主体"""
+
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -111,6 +117,7 @@ class User(TimestampMixin, TenantMixin, AuditMixin, Base):
     @property
     def permission_list(self) -> list[str]:
         import json
+
         try:
             return json.loads(self.permissions or "[]")
         except Exception:

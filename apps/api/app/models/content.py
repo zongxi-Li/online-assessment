@@ -11,6 +11,7 @@ from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
 
 class Course(TimestampMixin, TenantMixin, AuditMixin, Base):
     """课程"""
+
     __tablename__ = "courses"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -22,6 +23,7 @@ class Course(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class Document(TimestampMixin, TenantMixin, AuditMixin, Base):
     """文档"""
+
     __tablename__ = "documents"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -39,6 +41,7 @@ class Document(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class DocumentVersion(TimestampMixin, TenantMixin, Base):
     """文档版本"""
+
     __tablename__ = "document_versions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -53,6 +56,7 @@ class DocumentVersion(TimestampMixin, TenantMixin, Base):
 
 class ParseJob(TimestampMixin, TenantMixin, Base):
     """解析任务"""
+
     __tablename__ = "parse_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -60,7 +64,9 @@ class ParseJob(TimestampMixin, TenantMixin, Base):
     document_version_id: Mapped[str] = mapped_column(String(36), ForeignKey("document_versions.id"), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="queued")  # queued/running/succeeded/failed/cancelled
     progress: Mapped[int] = mapped_column(Integer, default=0)
-    stage: Mapped[str] = mapped_column(String(50), default="ingest")  # ingest/extract/ocr/structure/knowledge/chunk/embed/index
+    stage: Mapped[str] = mapped_column(
+        String(50), default="ingest"
+    )  # ingest/extract/ocr/structure/knowledge/chunk/embed/index
     message: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -74,11 +80,14 @@ class ParseJob(TimestampMixin, TenantMixin, Base):
 
 class Chapter(TimestampMixin, TenantMixin, Base):
     """章节"""
+
     __tablename__ = "chapters"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     course_id: Mapped[str] = mapped_column(String(36), ForeignKey("courses.id"), nullable=False)
-    document_version_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("document_versions.id"), nullable=True)
+    document_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_versions.id"), nullable=True
+    )
     parent_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("chapters.id"), nullable=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     level: Mapped[int] = mapped_column(Integer, default=1)
@@ -90,6 +99,7 @@ class Chapter(TimestampMixin, TenantMixin, Base):
 
 class KnowledgePoint(TimestampMixin, TenantMixin, Base):
     """知识点"""
+
     __tablename__ = "knowledge_points"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -101,7 +111,9 @@ class KnowledgePoint(TimestampMixin, TenantMixin, Base):
     importance: Mapped[int] = mapped_column(Integer, default=3)  # 1-5
     cognitive_levels: Mapped[str] = mapped_column(Text, default="[]")  # JSON: remember/understand/apply/...
     prerequisites: Mapped[str] = mapped_column(Text, default="[]")  # JSON: knowledge_point_id list
-    source_refs: Mapped[str] = mapped_column(Text, default="[]")  # JSON: [{document_version_id, page, start_offset, end_offset}]
+    source_refs: Mapped[str] = mapped_column(
+        Text, default="[]"
+    )  # JSON: [{document_version_id, page, start_offset, end_offset}]
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft/confirmed/deprecated
     version: Mapped[int] = mapped_column(Integer, default=1)
     tags: Mapped[str] = mapped_column(Text, default="[]")  # JSON
@@ -109,11 +121,14 @@ class KnowledgePoint(TimestampMixin, TenantMixin, Base):
 
 class KnowledgeChunk(TimestampMixin, TenantMixin, Base):
     """知识切块 - 用于 RAG 检索"""
+
     __tablename__ = "knowledge_chunks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     knowledge_point_id: Mapped[str] = mapped_column(String(36), ForeignKey("knowledge_points.id"), nullable=False)
-    document_version_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("document_versions.id"), nullable=True)
+    document_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_versions.id"), nullable=True
+    )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, default=0)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)

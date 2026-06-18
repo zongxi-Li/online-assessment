@@ -31,9 +31,7 @@ async def run_parse_job_sync(db: AsyncSession, job_id: str, tenant_id: str):
     await db.flush()
 
     # 获取文档版本
-    ver_result = await db.execute(
-        select(DocumentVersion).where(DocumentVersion.id == job.document_version_id)
-    )
+    ver_result = await db.execute(select(DocumentVersion).where(DocumentVersion.id == job.document_version_id))
     version = ver_result.scalar_one_or_none()
     if version is None:
         job.status = "failed"

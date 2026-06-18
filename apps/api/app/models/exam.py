@@ -11,6 +11,7 @@ from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
 
 class Exam(TimestampMixin, TenantMixin, AuditMixin, Base):
     """考试"""
+
     __tablename__ = "exams"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -39,6 +40,7 @@ class Exam(TimestampMixin, TenantMixin, AuditMixin, Base):
 
 class ExamAttempt(TimestampMixin, TenantMixin, Base):
     """考试尝试"""
+
     __tablename__ = "exam_attempts"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -62,6 +64,7 @@ class ExamAttempt(TimestampMixin, TenantMixin, Base):
 
 class ExamAnswer(TimestampMixin, Base):
     """考试答题记录"""
+
     __tablename__ = "exam_answers"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
@@ -80,6 +83,7 @@ class ExamAnswer(TimestampMixin, Base):
 
 class ExamEvent(TimestampMixin, Base):
     """考试异常事件"""
+
     __tablename__ = "exam_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
