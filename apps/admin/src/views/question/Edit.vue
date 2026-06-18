@@ -238,4 +238,21 @@ onMounted(async () => {
   align-items: center;
   margin-bottom: 8px;
 }
+
+@media (max-width: 768px) {
+  .option-row {
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .option-row :deep(.el-input:first-of-type) {
+    width: 64px !important;
+  }
+
+  .option-row :deep(.el-input:nth-of-type(2)) {
+    flex: 1 1 calc(100% - 112px) !important;
+    margin: 0 !important;
+  }
+}
 </style>

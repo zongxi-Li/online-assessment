@@ -1,13 +1,13 @@
 <template>
   <div class="page-container">
     <el-row :gutter="20">
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card>
           <template #header><span>错题统计</span></template>
           <v-chart class="chart" :option="wrongOption" autoresize />
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card>
           <template #header><span>知识点掌握度</span></template>
           <v-chart class="chart" :option="radarOption" autoresize />
@@ -126,5 +126,11 @@ onMounted(() => {
 <style scoped>
 .chart {
   height: 300px;
+}
+
+@media (max-width: 768px) {
+  .chart {
+    height: 260px;
+  }
 }
 </style>

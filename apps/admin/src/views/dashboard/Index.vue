@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-row :gutter="20" class="stat-cards">
-      <el-col :span="6" v-for="card in statCards" :key="card.title">
+      <el-col :xs="24" :sm="12" :md="6" v-for="card in statCards" :key="card.title">
         <el-card shadow="hover">
           <div class="stat-card">
             <el-icon :size="40" :color="card.color">
@@ -17,7 +17,7 @@
     </el-row>
 
     <el-row :gutter="20" style="margin-top: 20px">
-      <el-col :span="16">
+      <el-col :xs="24" :lg="16">
         <el-card>
           <template #header>
             <div class="card-header">
@@ -27,7 +27,7 @@
           <v-chart class="chart" :option="trendOption" autoresize />
         </el-card>
       </el-col>
-      <el-col :span="8">
+      <el-col :xs="24" :lg="8">
         <el-card>
           <template #header>
             <div class="card-header">
@@ -40,7 +40,7 @@
     </el-row>
 
     <el-row :gutter="20" style="margin-top: 20px">
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card>
           <template #header>
             <div class="card-header">
@@ -56,7 +56,7 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :xs="24" :md="12">
         <el-card>
           <template #header>
             <div class="card-header">
@@ -196,5 +196,23 @@ onMounted(async () => {
 }
 .todo-item:last-child {
   border-bottom: none;
+}
+
+@media (max-width: 768px) {
+  .stat-cards {
+    row-gap: 12px;
+  }
+
+  .stat-card {
+    gap: 12px;
+  }
+
+  .stat-value {
+    font-size: 24px;
+  }
+
+  .chart {
+    height: 260px;
+  }
 }
 </style>

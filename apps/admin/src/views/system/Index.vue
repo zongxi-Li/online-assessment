@@ -1,7 +1,7 @@
 <template>
   <div class="page-container">
     <el-row :gutter="20">
-      <el-col :span="8">
+      <el-col :xs="24" :lg="8">
         <el-card>
           <template #header><span>系统健康</span></template>
           <el-descriptions :column="1" border>
@@ -16,7 +16,7 @@
           </el-descriptions>
         </el-card>
       </el-col>
-      <el-col :span="16">
+      <el-col :xs="24" :lg="16">
         <el-card>
           <template #header><span>AI 任务监控</span></template>
           <el-table v-loading="loading" :data="aiTasks" stripe size="small">
