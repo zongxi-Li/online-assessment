@@ -11,6 +11,10 @@ async def test_create_question(auth_client):
         json={
             "question_type": "single_choice",
             "stem": "测试题目：1+1等于几？",
+            "options": [
+                {"key": "A", "text": "2"},
+                {"key": "B", "text": "3"},
+            ],
             "answer": '{"selected_keys": ["A"]}',
             "analysis": "1+1=2",
             "difficulty": 0.2,
@@ -22,6 +26,11 @@ async def test_create_question(auth_client):
     data = resp.json()["data"]
     assert data["stem"] == "测试题目：1+1等于几？"
     assert data["status"] == "draft"
+    assert data["options"][0]["text"] == "2"
+
+    detail = await auth_client.get(f"/api/questions/{data['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["data"]["options"][1]["key"] == "B"
 
 
 @pytest.mark.asyncio
@@ -72,6 +81,7 @@ async def test_approve_question(auth_client):
         json={
             "question_type": "single_choice",
             "stem": "审核通过测试",
+            "options": [{"key": "A", "text": "通过"}],
             "answer": '{"selected_keys": ["A"]}',
             "analysis": "测试",
             "difficulty": 0.5,

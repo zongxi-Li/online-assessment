@@ -26,8 +26,21 @@ from app.schemas.business import (
     ReviewRequest,
 )
 from app.schemas.common import paginate, success
+from app.services.question_service import (
+    get_current_question_version,
+    get_question_options,
+    parse_json_value,
+)
 
 router = APIRouter(tags=["题库与出题"])
+
+
+async def question_to_out(db: AsyncSession, q: Question) -> dict:
+    d = QuestionOut.model_validate(q).model_dump()
+    d["knowledge_point_ids"] = parse_json_value(q.knowledge_point_ids, [])
+    d["tags"] = parse_json_value(q.tags, [])
+    d["options"] = await get_question_options(db, q)
+    return d
 
 
 # ===== 题库 =====
@@ -63,13 +76,7 @@ async def list_questions(
     questions = result.scalars().all()
     items = []
     for q in questions:
-        d = QuestionOut.model_validate(q).model_dump()
-        try:
-            d["knowledge_point_ids"] = json.loads(q.knowledge_point_ids or "[]")
-            d["tags"] = json.loads(q.tags or "[]")
-        except Exception:
-            pass
-        items.append(d)
+        items.append(await question_to_out(db, q))
     return success(paginate(items, total, page, page_size))
 
 
@@ -104,6 +111,7 @@ async def create_question(
         version_number=1,
         question_type=data.question_type,
         stem=data.stem,
+        options=json.dumps(data.options),
         answer=data.answer,
         analysis=data.analysis,
         difficulty=data.difficulty,
@@ -111,7 +119,8 @@ async def create_question(
         score=data.score,
     )
     db.add(version)
-    return success(QuestionOut.model_validate(q).model_dump())
+    await db.flush()
+    return success(await question_to_out(db, q))
 
 
 @router.get("/questions/{question_id}")
@@ -124,13 +133,7 @@ async def get_question(
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
-    d = QuestionOut.model_validate(q).model_dump()
-    try:
-        d["knowledge_point_ids"] = json.loads(q.knowledge_point_ids or "[]")
-        d["tags"] = json.loads(q.tags or "[]")
-    except Exception:
-        pass
-    return success(d)
+    return success(await question_to_out(db, q))
 
 
 @router.patch("/questions/{question_id}")
@@ -145,6 +148,7 @@ async def update_question(
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    existing_options = await get_question_options(db, q)
     # 创建新版本
     q.current_version += 1
     new_version = QuestionVersion(
@@ -153,6 +157,7 @@ async def update_question(
         version_number=q.current_version,
         question_type=q.question_type,
         stem=data.stem or q.stem,
+        options=json.dumps(data.options if data.options is not None else existing_options),
         answer=data.answer or q.answer,
         analysis=data.analysis or q.analysis,
         difficulty=data.difficulty if data.difficulty is not None else q.difficulty,
@@ -178,7 +183,7 @@ async def update_question(
     if data.tags is not None:
         q.tags = json.dumps(data.tags)
     await db.flush()
-    return success(QuestionOut.model_validate(q).model_dump())
+    return success(await question_to_out(db, q))
 
 
 @router.post("/questions/{question_id}/submit-review")
@@ -196,7 +201,7 @@ async def submit_review(
         raise HTTPException(status_code=400, detail=f"当前状态 {q.status} 不允许提交审核")
     q.status = "pending_review"
     await db.flush()
-    return success(QuestionOut.model_validate(q).model_dump())
+    return success(await question_to_out(db, q))
 
 
 @router.post("/questions/{question_id}/approve")
@@ -213,10 +218,13 @@ async def approve_question(
         raise HTTPException(status_code=404, detail="题目不存在")
     if q.status != "pending_review":
         raise HTTPException(status_code=400, detail="题目不在待审核状态")
+    version = await get_current_question_version(db, q)
+    if version is None:
+        raise HTTPException(status_code=400, detail="题目版本不存在")
     review = QuestionReview(
         tenant_id=user.tenant_id,
         question_id=question_id,
-        question_version_id=q.current_version,
+        question_version_id=version.id,
         reviewer_id=user.id,
         decision="approved",
         comment=req.comment,
@@ -225,7 +233,7 @@ async def approve_question(
     q.status = "published"
     q.quality_score = 0.85  # Mock 质量评分
     await db.flush()
-    return success(QuestionOut.model_validate(q).model_dump())
+    return success(await question_to_out(db, q))
 
 
 @router.post("/questions/{question_id}/reject")
@@ -242,10 +250,13 @@ async def reject_question(
         raise HTTPException(status_code=404, detail="题目不存在")
     if q.status != "pending_review":
         raise HTTPException(status_code=400, detail="题目不在待审核状态")
+    version = await get_current_question_version(db, q)
+    if version is None:
+        raise HTTPException(status_code=400, detail="题目版本不存在")
     review = QuestionReview(
         tenant_id=user.tenant_id,
         question_id=question_id,
-        question_version_id=q.current_version,
+        question_version_id=version.id,
         reviewer_id=user.id,
         decision="rejected",
         comment=req.comment,
@@ -253,7 +264,7 @@ async def reject_question(
     db.add(review)
     q.status = "draft"
     await db.flush()
-    return success(QuestionOut.model_validate(q).model_dump())
+    return success(await question_to_out(db, q))
 
 
 @router.post("/questions/{question_id}/publish")
@@ -269,7 +280,7 @@ async def publish_question(
         raise HTTPException(status_code=404, detail="题目不存在")
     q.status = "published"
     await db.flush()
-    return success(QuestionOut.model_validate(q).model_dump())
+    return success(await question_to_out(db, q))
 
 
 @router.post("/questions/{question_id}/disable")
@@ -285,7 +296,7 @@ async def disable_question(
         raise HTTPException(status_code=404, detail="题目不存在")
     q.status = "disabled"
     await db.flush()
-    return success(QuestionOut.model_validate(q).model_dump())
+    return success(await question_to_out(db, q))
 
 
 # ===== AI 出题 =====
@@ -300,11 +311,13 @@ async def create_generation_task(
         tenant_id=user.tenant_id,
         course_id=data.course_id,
         status="queued",
-        config=json.dumps({
-            "difficulty_min": data.difficulty_min,
-            "difficulty_max": data.difficulty_max,
-            "style_profile_id": data.style_profile_id,
-        }),
+        config=json.dumps(
+            {
+                "difficulty_min": data.difficulty_min,
+                "difficulty_max": data.difficulty_max,
+                "style_profile_id": data.style_profile_id,
+            }
+        ),
         knowledge_point_ids=json.dumps(data.knowledge_point_ids),
         question_type=data.question_type,
         count=data.count,
@@ -317,6 +330,7 @@ async def create_generation_task(
     await db.flush()
     # 同步执行 Mock 生成
     from app.services.question_service import run_generation_task_sync
+
     await run_generation_task_sync(db, task.id, user.tenant_id, user.id)
     return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
 
@@ -349,6 +363,7 @@ async def retry_generation_task(
     task.retry_count += 1
     await db.flush()
     from app.services.question_service import run_generation_task_sync
+
     await run_generation_task_sync(db, task.id, user.tenant_id, user.id)
     return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
 
@@ -361,14 +376,19 @@ async def list_style_profiles(
 ):
     result = await db.execute(select(StyleProfile).where(StyleProfile.tenant_id == user.tenant_id))
     profiles = result.scalars().all()
-    return success([{
-        "id": p.id,
-        "name": p.name,
-        "description": p.description,
-        "status": p.status,
-        "active_version": p.active_version,
-        "sample_count": p.sample_count,
-    } for p in profiles])
+    return success(
+        [
+            {
+                "id": p.id,
+                "name": p.name,
+                "description": p.description,
+                "status": p.status,
+                "active_version": p.active_version,
+                "sample_count": p.sample_count,
+            }
+            for p in profiles
+        ]
+    )
 
 
 @router.post("/style-profiles")

@@ -14,7 +14,11 @@ async def _setup_exam(auth_client):
             "/api/questions",
             json={
                 "question_type": "single_choice",
-                "stem": f"考试测试题 {i+1}",
+                "stem": f"考试测试题 {i + 1}",
+                "options": [
+                    {"key": "A", "text": "正确选项"},
+                    {"key": "B", "text": "干扰项"},
+                ],
                 "answer": json.dumps({"selected_keys": ["A"]}),
                 "analysis": "分析",
                 "difficulty": 0.3,
@@ -33,11 +37,7 @@ async def _setup_exam(auth_client):
             "name": "测试蓝图",
             "total_score": 10.0,
             "duration_minutes": 60,
-            "config": {
-                "sections": [
-                    {"name": "单选", "question_type": "single_choice", "count": 5, "score_per": 2}
-                ]
-            },
+            "config": {"sections": [{"name": "单选", "question_type": "single_choice", "count": 5, "score_per": 2}]},
         },
     )
     bp_id = bp_resp.json()["data"]["id"]
@@ -95,6 +95,7 @@ async def test_exam_flow(auth_client):
     assert resp.status_code == 200
     attempt_data = resp.json()["data"]
     assert len(attempt_data["questions"]) == 5
+    assert attempt_data["questions"][0]["question"]["options"][0]["key"] == "A"
 
     # 保存答案
     for q in attempt_data["questions"]:

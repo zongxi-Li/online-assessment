@@ -43,7 +43,9 @@ def require_permission(*permissions: str):
         # 超级管理员拥有所有权限
         if user.is_super_admin:
             return user
-        user_perms = set(user.permissions or [])
+        user_perms = set(user.permission_list)
+        if "*" in user_perms:
+            return user
         for perm in permissions:
             if perm not in user_perms:
                 raise HTTPException(

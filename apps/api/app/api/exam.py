@@ -12,6 +12,7 @@ from app.core.deps import CurrentUser, require_permission
 from app.database import get_db
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
 from app.models.paper import Paper, PaperItem
+from app.models.question import Question
 from app.schemas.business import (
     AnswerSave,
     ExamAttemptOut,
@@ -21,6 +22,7 @@ from app.schemas.business import (
     SubmitExam,
 )
 from app.schemas.common import paginate, success
+from app.services.question_service import get_question_options
 
 router = APIRouter(tags=["考试管理"])
 
@@ -105,9 +107,7 @@ async def list_exams(
     total = total_result.scalar()
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
     exams = result.scalars().all()
-    return success(paginate(
-        [ExamOut.model_validate(e).model_dump() for e in exams], total, page, page_size
-    ))
+    return success(paginate([ExamOut.model_validate(e).model_dump() for e in exams], total, page, page_size))
 
 
 @router.get("/me/exams")
@@ -125,16 +125,21 @@ async def my_exams(
     items = []
     for exam in exams:
         attempt_result = await db.execute(
-            select(ExamAttempt).where(
+            select(ExamAttempt)
+            .where(
                 ExamAttempt.exam_id == exam.id,
                 ExamAttempt.user_id == user.id,
-            ).order_by(ExamAttempt.attempt_number.desc()).limit(1)
+            )
+            .order_by(ExamAttempt.attempt_number.desc())
+            .limit(1)
         )
         attempt = attempt_result.scalar_one_or_none()
-        items.append({
-            "exam": ExamOut.model_validate(exam).model_dump(),
-            "attempt": ExamAttemptOut.model_validate(attempt).model_dump() if attempt else None,
-        })
+        items.append(
+            {
+                "exam": ExamOut.model_validate(exam).model_dump(),
+                "attempt": ExamAttemptOut.model_validate(attempt).model_dump() if attempt else None,
+            }
+        )
     return success(items)
 
 
@@ -164,10 +169,12 @@ async def create_attempt(
     # 检查尝试次数
     count_result = await db.execute(
         select(func.count()).select_from(
-            select(ExamAttempt).where(
+            select(ExamAttempt)
+            .where(
                 ExamAttempt.exam_id == exam_id,
                 ExamAttempt.user_id == user.id,
-            ).subquery()
+            )
+            .subquery()
         )
     )
     attempt_count = count_result.scalar()
@@ -189,8 +196,6 @@ async def create_attempt(
     await db.flush()
     # 初始化答题记录
     try:
-        snapshot = json.loads(exam.exam_snapshot or "{}")
-        items = snapshot.get("items", [])
         paper_items_result = await db.execute(
             select(PaperItem).where(PaperItem.paper_id == exam.paper_id).order_by(PaperItem.sort_order)
         )
@@ -230,15 +235,8 @@ async def get_attempt(
     paper = paper_result.scalar_one_or_none()
     exam_total_score = paper.total_score if paper else 100.0
     # 获取题目和答案
-    answers_result = await db.execute(
-        select(ExamAnswer).where(ExamAnswer.attempt_id == attempt_id)
-    )
+    answers_result = await db.execute(select(ExamAnswer).where(ExamAnswer.attempt_id == attempt_id))
     answers = answers_result.scalars().all()
-    try:
-        snapshot = json.loads(exam.exam_snapshot or "{}")
-        items = snapshot.get("items", [])
-    except Exception:
-        items = []
     # 合并题目和答案
     answer_map = {a.paper_item_id: a for a in answers}
     paper_items_result = await db.execute(
@@ -252,43 +250,53 @@ async def get_attempt(
             q_snapshot = json.loads(pi.question_snapshot or "{}")
         except Exception:
             q_snapshot = {}
+        if "options" not in q_snapshot and q_snapshot.get("question_type") in ("single_choice", "multiple_choice"):
+            q_result = await db.execute(select(Question).where(Question.id == pi.question_id))
+            question = q_result.scalar_one_or_none()
+            q_snapshot["options"] = await get_question_options(db, question) if question else []
         # 正式考试不返回答案和解析
         if exam.exam_type == "formal" and attempt.status == "in_progress":
             q_snapshot.pop("answer", None)
             q_snapshot.pop("analysis", None)
-        question_list.append({
-            "item_id": pi.id,
-            "question_id": pi.question_id,
-            "section_name": pi.section_name,
-            "sort_order": pi.sort_order,
-            "score": pi.score,
-            "question": q_snapshot,
-            "answer": ans.answer if ans else "",
-            "is_marked": ans.is_marked if ans else False,
-            "saved_at": ans.saved_at.isoformat() if ans and ans.saved_at else None,
-        })
+        question_list.append(
+            {
+                "item_id": pi.id,
+                "question_id": pi.question_id,
+                "section_name": pi.section_name,
+                "sort_order": pi.sort_order,
+                "score": pi.score,
+                "question": q_snapshot,
+                "answer": ans.answer if ans else "",
+                "is_marked": ans.is_marked if ans else False,
+                "saved_at": ans.saved_at.isoformat() if ans and ans.saved_at else None,
+            }
+        )
     # 计算剩余时间
     remaining_seconds = None
     if attempt.deadline:
-        deadline = attempt.deadline.replace(tzinfo=timezone.utc) if attempt.deadline.tzinfo is None else attempt.deadline
+        deadline = (
+            attempt.deadline.replace(tzinfo=timezone.utc) if attempt.deadline.tzinfo is None else attempt.deadline
+        )
         remaining_seconds = max(0, int((deadline - datetime.now(timezone.utc)).total_seconds()))
 
-    return success({
-        "attempt": ExamAttemptOut.model_validate(attempt).model_dump(),
-        "exam": {
-            "id": exam.id,
-            "name": exam.name,
-            "exam_type": exam.exam_type,
-            "duration_minutes": exam.duration_minutes,
-            "total_score": exam_total_score,
-            "passing_score": exam.passing_score,
-            "is_timed": exam.is_timed,
-            "show_result_immediately": exam.show_result_immediately,
-            "allow_review": exam.allow_review,
-        },
-        "questions": question_list,
-        "remaining_seconds": remaining_seconds,
-    })
+    return success(
+        {
+            "attempt": ExamAttemptOut.model_validate(attempt).model_dump(),
+            "exam": {
+                "id": exam.id,
+                "name": exam.name,
+                "exam_type": exam.exam_type,
+                "duration_minutes": exam.duration_minutes,
+                "total_score": exam_total_score,
+                "passing_score": exam.passing_score,
+                "is_timed": exam.is_timed,
+                "show_result_immediately": exam.show_result_immediately,
+                "allow_review": exam.allow_review,
+            },
+            "questions": question_list,
+            "remaining_seconds": remaining_seconds,
+        }
+    )
 
 
 @router.put("/attempts/{attempt_id}/answers/{item_id}")
@@ -323,7 +331,6 @@ async def save_answer(
     answer.is_marked = data.marked
     answer.client_seq = data.client_seq
     answer.base_version = data.base_version
-    answer.spent_seconds = data.spent_seconds
     answer.sync_status = "synced"
     answer.saved_at = datetime.now(timezone.utc)
     attempt.spent_seconds = data.spent_seconds
@@ -380,9 +387,12 @@ async def submit_exam(
     await db.flush()
     # 触发阅卷
     from app.services.grading_service import grade_submission_sync
+
     await grade_submission_sync(db, attempt.id, user.tenant_id)
-    return success({
-        "submission_id": attempt.id,
-        "status": attempt.status,
-        "grading_status": attempt.grading_status,
-    })
+    return success(
+        {
+            "submission_id": attempt.id,
+            "status": attempt.status,
+            "grading_status": attempt.grading_status,
+        }
+    )

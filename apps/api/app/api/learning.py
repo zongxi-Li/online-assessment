@@ -17,6 +17,7 @@ from app.models.learning import (
 from app.models.question import Question
 from app.schemas.business import RecommendationOut, WrongQuestionOut
 from app.schemas.common import paginate, success
+from app.services.question_service import get_question_options
 
 router = APIRouter(tags=["学习分析"])
 
@@ -46,13 +47,18 @@ async def my_wrong_questions(
         # 获取题目信息
         q_result = await db.execute(select(Question).where(Question.id == w.question_id))
         q = q_result.scalar_one_or_none()
-        d["question"] = {
-            "id": q.id,
-            "question_type": q.question_type,
-            "stem": q.stem,
-            "answer": q.answer,
-            "analysis": q.analysis,
-        } if q else None
+        d["question"] = (
+            {
+                "id": q.id,
+                "question_type": q.question_type,
+                "stem": q.stem,
+                "options": await get_question_options(db, q),
+                "answer": q.answer,
+                "analysis": q.analysis,
+            }
+            if q
+            else None
+        )
         items.append(d)
     return success(paginate(items, total, page, page_size))
 
@@ -64,7 +70,10 @@ async def mark_mastered(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     from datetime import datetime, timezone
-    result = await db.execute(select(WrongQuestion).where(WrongQuestion.id == wrong_id, WrongQuestion.user_id == user.id))
+
+    result = await db.execute(
+        select(WrongQuestion).where(WrongQuestion.id == wrong_id, WrongQuestion.user_id == user.id)
+    )
     wq = result.scalar_one_or_none()
     if wq is None:
         raise HTTPException(status_code=404, detail="错题不存在")
@@ -91,7 +100,7 @@ async def toggle_favorite(
         await db.delete(fav)
         return success({"favorited": False})
     else:
-        fav = FavoriteQuestion(user_id=user.id, question_id=question_id)
+        fav = FavoriteQuestion(tenant_id=user.tenant_id, user_id=user.id, question_id=question_id)
         db.add(fav)
         await db.flush()
         return success({"favorited": True})
@@ -104,6 +113,7 @@ async def my_learning_report(
 ):
     """个人学习报告"""
     from app.services.learning_service import generate_report_sync
+
     report = await generate_report_sync(db, user.id, user.tenant_id)
     return success(report)
 
@@ -117,6 +127,7 @@ async def class_report(
 ):
     """班级学习报告"""
     from app.services.learning_service import generate_class_report_sync
+
     report = await generate_class_report_sync(db, class_id, user.tenant_id)
     return success(report)
 
@@ -128,6 +139,7 @@ async def generate_recommendations(
 ):
     """生成推荐练习"""
     from app.services.learning_service import generate_recommendations_sync
+
     recs = await generate_recommendations_sync(db, user.id, user.tenant_id)
     return success(recs)
 
@@ -138,10 +150,12 @@ async def my_recommendations(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     result = await db.execute(
-        select(Recommendation).where(
+        select(Recommendation)
+        .where(
             Recommendation.user_id == user.id,
-            Recommendation.is_completed == False,
-        ).order_by(Recommendation.priority.desc())
+            Recommendation.is_completed.is_(False),
+        )
+        .order_by(Recommendation.priority.desc())
     )
     recs = result.scalars().all()
     items = []
@@ -175,10 +189,12 @@ async def practice_questions(
     if mode == "wrong":
         # 从错题本获取
         wrong_result = await db.execute(
-            select(WrongQuestion).where(
+            select(WrongQuestion)
+            .where(
                 WrongQuestion.user_id == user.id,
-                WrongQuestion.is_mastered == False,
-            ).limit(count)
+                WrongQuestion.is_mastered.is_(False),
+            )
+            .limit(count)
         )
         wrongs = wrong_result.scalars().all()
         question_ids = [w.question_id for w in wrongs]
@@ -192,6 +208,7 @@ async def practice_questions(
             "id": q.id,
             "question_type": q.question_type,
             "stem": q.stem,
+            "options": await get_question_options(db, q),
             "answer": q.answer,  # 练习模式可返回答案
             "analysis": q.analysis,
             "difficulty": q.difficulty,
@@ -213,5 +230,6 @@ async def submit_practice(
 ):
     """提交练习 - 即时判题"""
     from app.services.grading_service import grade_practice_sync
+
     result = await grade_practice_sync(db, data, user.id, user.tenant_id)
     return success(result)

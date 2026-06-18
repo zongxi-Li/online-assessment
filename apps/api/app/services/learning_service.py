@@ -43,20 +43,24 @@ async def generate_report_sync(db: AsyncSession, user_id: str, tenant_id: str) -
     # 错题统计
     wrong_result = await db.execute(
         select(func.count()).select_from(
-            select(WrongQuestion).where(
+            select(WrongQuestion)
+            .where(
                 WrongQuestion.user_id == user_id,
-                WrongQuestion.is_mastered == False,
-            ).subquery()
+                WrongQuestion.is_mastered.is_(False),
+            )
+            .subquery()
         )
     )
     wrong_count = wrong_result.scalar()
 
     # 薄弱知识点
     wrong_questions = await db.execute(
-        select(WrongQuestion).where(
+        select(WrongQuestion)
+        .where(
             WrongQuestion.user_id == user_id,
-            WrongQuestion.is_mastered == False,
-        ).limit(10)
+            WrongQuestion.is_mastered.is_(False),
+        )
+        .limit(10)
     )
     wrongs = wrong_questions.scalars().all()
     weak_kp_ids = set()
@@ -69,18 +73,18 @@ async def generate_report_sync(db: AsyncSession, user_id: str, tenant_id: str) -
 
     weak_points = []
     if weak_kp_ids:
-        kp_result = await db.execute(
-            select(KnowledgePoint).where(KnowledgePoint.id.in_(list(weak_kp_ids)))
-        )
+        kp_result = await db.execute(select(KnowledgePoint).where(KnowledgePoint.id.in_(list(weak_kp_ids))))
         for kp in kp_result.scalars().all():
             weak_points.append({"id": kp.id, "name": kp.name})
 
     # AI 生成报告摘要
-    report_summary = gateway.generate_report_summary({
-        "avg_score": avg_score,
-        "total_exams": total_exams,
-        "weak_points": [p["name"] for p in weak_points],
-    })
+    report_summary = gateway.generate_report_summary(
+        {
+            "avg_score": avg_score,
+            "total_exams": total_exams,
+            "weak_points": [p["name"] for p in weak_points],
+        }
+    )
 
     report_data = {
         "total_exams": total_exams,
@@ -121,6 +125,7 @@ async def generate_report_sync(db: AsyncSession, user_id: str, tenant_id: str) -
 async def generate_class_report_sync(db: AsyncSession, class_id: str, tenant_id: str) -> dict:
     """生成班级报告"""
     from app.models.identity import ClassMember
+
     members = await db.execute(
         select(ClassMember).where(ClassMember.class_id == class_id, ClassMember.role == "student")
     )
@@ -136,11 +141,13 @@ async def generate_class_report_sync(db: AsyncSession, class_id: str, tenant_id:
         scores = [sub.total_score for sub in student_subs if sub.total_score is not None]
         avg = sum(scores) / len(scores) if scores else 0
         all_scores.extend(scores)
-        student_reports.append({
-            "user_id": s.user_id,
-            "exam_count": len(student_subs),
-            "avg_score": round(avg, 1),
-        })
+        student_reports.append(
+            {
+                "user_id": s.user_id,
+                "exam_count": len(student_subs),
+                "avg_score": round(avg, 1),
+            }
+        )
 
     class_avg = sum(all_scores) / len(all_scores) if all_scores else 0
     return {
@@ -155,10 +162,12 @@ async def generate_recommendations_sync(db: AsyncSession, user_id: str, tenant_i
     """生成推荐练习"""
     # 获取错题中的知识点
     wrong_result = await db.execute(
-        select(WrongQuestion).where(
+        select(WrongQuestion)
+        .where(
             WrongQuestion.user_id == user_id,
-            WrongQuestion.is_mastered == False,
-        ).limit(20)
+            WrongQuestion.is_mastered.is_(False),
+        )
+        .limit(20)
     )
     wrongs = wrong_result.scalars().all()
 
@@ -187,12 +196,14 @@ async def generate_recommendations_sync(db: AsyncSession, user_id: str, tenant_i
             priority=10,
         )
         db.add(rec)
-        recommendations.append({
-            "type": "wrong_review",
-            "question_ids": wrong_question_ids[:10],
-            "reason": "您有未掌握的错题，建议优先复习",
-            "priority": 10,
-        })
+        recommendations.append(
+            {
+                "type": "wrong_review",
+                "question_ids": wrong_question_ids[:10],
+                "reason": "您有未掌握的错题，建议优先复习",
+                "priority": 10,
+            }
+        )
 
     # 推荐二：薄弱知识点专项
     if kp_wrong_count:
@@ -201,10 +212,12 @@ async def generate_recommendations_sync(db: AsyncSession, user_id: str, tenant_i
         # 找相关题目
         for kp_id in top_kp_ids:
             q_result = await db.execute(
-                select(Question).where(
+                select(Question)
+                .where(
                     Question.tenant_id == tenant_id,
                     Question.status == "published",
-                ).limit(5)
+                )
+                .limit(5)
             )
             qs = q_result.scalars().all()
             q_ids = [q.id for q in qs]
@@ -219,13 +232,15 @@ async def generate_recommendations_sync(db: AsyncSession, user_id: str, tenant_i
                     priority=8,
                 )
                 db.add(rec)
-                recommendations.append({
-                    "type": "weak_point",
-                    "knowledge_point_id": kp_id,
-                    "question_ids": q_ids,
-                    "reason": "针对薄弱知识点的专项练习",
-                    "priority": 8,
-                })
+                recommendations.append(
+                    {
+                        "type": "weak_point",
+                        "knowledge_point_id": kp_id,
+                        "question_ids": q_ids,
+                        "reason": "针对薄弱知识点的专项练习",
+                        "priority": 8,
+                    }
+                )
 
     await db.flush()
     return recommendations

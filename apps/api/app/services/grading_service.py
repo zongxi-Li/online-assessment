@@ -49,7 +49,8 @@ def grade_objective(question_type: str, correct_answer: str, student_answer: str
         if len(correct_blanks) == 0:
             return False, 0.0
         correct_count = sum(
-            1 for i, cb in enumerate(correct_blanks)
+            1
+            for i, cb in enumerate(correct_blanks)
             if i < len(student_blanks) and student_blanks[i].strip().lower() == cb.strip().lower()
         )
         ratio = correct_count / len(correct_blanks)
@@ -72,15 +73,11 @@ async def grade_submission_sync(db: AsyncSession, attempt_id: str, tenant_id: st
     await db.flush()
 
     # 获取所有答题
-    answers_result = await db.execute(
-        select(ExamAnswer).where(ExamAnswer.attempt_id == attempt_id)
-    )
+    answers_result = await db.execute(select(ExamAnswer).where(ExamAnswer.attempt_id == attempt_id))
     answers = answers_result.scalars().all()
 
     # 获取试卷题目
-    items_result = await db.execute(
-        select(PaperItem).where(PaperItem.paper_id == exam.paper_id)
-    )
+    items_result = await db.execute(select(PaperItem).where(PaperItem.paper_id == exam.paper_id))
     items = {i.id: i for i in items_result.scalars().all()}
 
     objective_score = 0.0
@@ -175,10 +172,12 @@ async def grade_submission_sync(db: AsyncSession, attempt_id: str, tenant_id: st
         objective_score=objective_score,
         subjective_score=subjective_score,
         is_passed=attempt.total_score >= exam.passing_score if attempt.total_score else None,
-        grading_summary=json.dumps({
-            "objective": {"score": objective_score, "max": max_objective},
-            "subjective": {"score": subjective_score, "max": max_subjective},
-        }),
+        grading_summary=json.dumps(
+            {
+                "objective": {"score": objective_score, "max": max_objective},
+                "subjective": {"score": subjective_score, "max": max_subjective},
+            }
+        ),
     )
     db.add(submission)
     await db.flush()
@@ -226,7 +225,7 @@ async def run_ai_grade_sync(db: AsyncSession, task_id: str, tenant_id: str):
 async def update_wrong_questions(db: AsyncSession, attempt_id: str, user_id: str, tenant_id: str):
     """更新错题本"""
     answers_result = await db.execute(
-        select(ExamAnswer).where(ExamAnswer.attempt_id == attempt_id, ExamAnswer.is_correct == False)
+        select(ExamAnswer).where(ExamAnswer.attempt_id == attempt_id, ExamAnswer.is_correct.is_(False))
     )
     wrong_answers = answers_result.scalars().all()
 
@@ -235,7 +234,8 @@ async def update_wrong_questions(db: AsyncSession, attempt_id: str, user_id: str
         existing = await db.execute(
             select(__import__("app.models.learning", fromlist=["WrongQuestion"]).WrongQuestion).where(
                 __import__("app.models.learning", fromlist=["WrongQuestion"]).WrongQuestion.user_id == user_id,
-                __import__("app.models.learning", fromlist=["WrongQuestion"]).WrongQuestion.question_id == ans.question_id,
+                __import__("app.models.learning", fromlist=["WrongQuestion"]).WrongQuestion.question_id
+                == ans.question_id,
             )
         )
         wq = existing.scalar_one_or_none()
@@ -245,6 +245,7 @@ async def update_wrong_questions(db: AsyncSession, attempt_id: str, user_id: str
             wq.is_mastered = False
         else:
             from app.models.learning import WrongQuestion
+
             wq = WrongQuestion(
                 tenant_id=tenant_id,
                 user_id=user_id,
@@ -269,10 +270,13 @@ async def grade_practice_sync(db: AsyncSession, data: dict, user_id: str, tenant
     if q is None:
         return {"error": "题目不存在"}
 
-    is_correct, ratio = grade_objective(q.question_type, q.answer, json.dumps(answer) if isinstance(answer, dict) else answer)
+    is_correct, ratio = grade_objective(
+        q.question_type, q.answer, json.dumps(answer) if isinstance(answer, dict) else answer
+    )
 
     # 记录学习事件
     from app.models.learning import LearningEvent
+
     event = LearningEvent(
         tenant_id=tenant_id,
         user_id=user_id,
@@ -287,6 +291,7 @@ async def grade_practice_sync(db: AsyncSession, data: dict, user_id: str, tenant
     # 错题加入错题本
     if not is_correct:
         from app.models.learning import WrongQuestion
+
         existing = await db.execute(
             select(WrongQuestion).where(
                 WrongQuestion.user_id == user_id,

@@ -1,5 +1,7 @@
 """认证与基础 API 测试"""
 
+import json
+
 import pytest
 
 
@@ -41,8 +43,12 @@ async def test_login_wrong_password(client):
         session.add(tenant)
         await session.flush()
         user = User(
-            id="u1", tenant_id="t1", username="user1", display_name="U1",
-            hashed_password=hash_password("pass123"), status="active",
+            id="u1",
+            tenant_id="t1",
+            username="user1",
+            display_name="U1",
+            hashed_password=hash_password("pass123"),
+            status="active",
         )
         session.add(user)
         await session.commit()
@@ -72,3 +78,39 @@ async def test_dashboard(auth_client):
     data = resp.json()["data"]
     assert "questions" in data
     assert "exams" in data
+
+
+@pytest.mark.asyncio
+async def test_permission_json_string_is_parsed(client):
+    """权限字段为 JSON 字符串时可以正确校验"""
+    from app.core.security import hash_password
+    from app.database import async_session_factory
+    from app.models.identity import Tenant, User
+
+    async with async_session_factory() as session:
+        tenant = Tenant(id="perm-tenant", name="权限测试机构", code="perm", status="active")
+        session.add(tenant)
+        await session.flush()
+        teacher = User(
+            id="perm-teacher",
+            tenant_id="perm-tenant",
+            username="perm_teacher",
+            display_name="权限教师",
+            hashed_password=hash_password("teacher123"),
+            user_type="teacher",
+            role_code="teacher",
+            permissions=json.dumps(["exam.create"]),
+            status="active",
+        )
+        session.add(teacher)
+        await session.commit()
+
+    login = await client.post(
+        "/api/auth/login",
+        json={"username": "perm_teacher", "password": "teacher123"},
+    )
+    token = login.json()["data"]["access_token"]
+    client.headers["Authorization"] = f"Bearer {token}"
+
+    resp = await client.post("/api/exams", json={"paper_id": "missing", "name": "权限检查"})
+    assert resp.status_code == 404, resp.text

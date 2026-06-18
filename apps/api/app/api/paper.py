@@ -19,6 +19,7 @@ from app.schemas.business import (
     PaperOut,
 )
 from app.schemas.common import paginate, success
+from app.services.question_service import build_question_snapshot, get_question_options
 
 router = APIRouter(tags=["试卷管理"])
 
@@ -80,11 +81,14 @@ async def generate_paper(
     except Exception:
         config = {}
 
-    sections = config.get("sections", [
-        {"name": "单选题", "question_type": "single_choice", "count": 10, "score_per": 2},
-        {"name": "多选题", "question_type": "multiple_choice", "count": 5, "score_per": 4},
-        {"name": "判断题", "question_type": "true_false", "count": 10, "score_per": 2},
-    ])
+    sections = config.get(
+        "sections",
+        [
+            {"name": "单选题", "question_type": "single_choice", "count": 10, "score_per": 2},
+            {"name": "多选题", "question_type": "multiple_choice", "count": 5, "score_per": 4},
+            {"name": "判断题", "question_type": "true_false", "count": 10, "score_per": 2},
+        ],
+    )
 
     papers = []
     for paper_idx in range(data.count):
@@ -117,6 +121,7 @@ async def generate_paper(
             all_questions = q_result.scalars().all()
             selected = random.sample(all_questions, min(count, len(all_questions))) if all_questions else []
             for q in selected:
+                snapshot = await build_question_snapshot(db, q)
                 item = PaperItem(
                     tenant_id=user.tenant_id,
                     paper_id=paper.id,
@@ -124,14 +129,7 @@ async def generate_paper(
                     section_name=section.get("name", ""),
                     sort_order=sort_order,
                     score=score_per,
-                    question_snapshot=json.dumps({
-                        "id": q.id,
-                        "question_type": q.question_type,
-                        "stem": q.stem,
-                        "answer": q.answer,
-                        "analysis": q.analysis,
-                        "difficulty": q.difficulty,
-                    }),
+                    question_snapshot=json.dumps(snapshot),
                 )
                 db.add(item)
                 sort_order += 1
@@ -151,9 +149,7 @@ async def list_papers(
     total = total_result.scalar()
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
     papers = result.scalars().all()
-    return success(paginate(
-        [PaperOut.model_validate(p).model_dump() for p in papers], total, page, page_size
-    ))
+    return success(paginate([PaperOut.model_validate(p).model_dump() for p in papers], total, page, page_size))
 
 
 @router.get("/papers/{paper_id}/preview")
@@ -179,18 +175,26 @@ async def preview_paper(
             snapshot = json.loads(item.question_snapshot or "{}")
         except Exception:
             snapshot = {}
-        sections[section_name].append({
-            "item_id": item.id,
-            "question_id": item.question_id,
-            "score": item.score,
-            "sort_order": item.sort_order,
-            "question": snapshot,
-        })
-    return success({
-        "paper": PaperOut.model_validate(paper).model_dump(),
-        "sections": sections,
-        "total_items": len(items),
-    })
+        if "options" not in snapshot and snapshot.get("question_type") in ("single_choice", "multiple_choice"):
+            q_result = await db.execute(select(Question).where(Question.id == item.question_id))
+            question = q_result.scalar_one_or_none()
+            snapshot["options"] = await get_question_options(db, question) if question else []
+        sections[section_name].append(
+            {
+                "item_id": item.id,
+                "question_id": item.question_id,
+                "score": item.score,
+                "sort_order": item.sort_order,
+                "question": snapshot,
+            }
+        )
+    return success(
+        {
+            "paper": PaperOut.model_validate(paper).model_dump(),
+            "sections": sections,
+            "total_items": len(items),
+        }
+    )
 
 
 @router.post("/papers/{paper_id}/publish")

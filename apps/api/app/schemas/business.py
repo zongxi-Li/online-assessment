@@ -28,6 +28,7 @@ class QuestionCreate(BaseModel):
     course_id: str | None = None
     question_type: str
     stem: str
+    options: list[dict[str, Any]] = []
     answer: str
     analysis: str | None = None
     difficulty: float = 0.5
@@ -39,6 +40,7 @@ class QuestionCreate(BaseModel):
 
 class QuestionUpdate(BaseModel):
     stem: str | None = None
+    options: list[dict[str, Any]] | None = None
     answer: str | None = None
     analysis: str | None = None
     difficulty: float | None = None
@@ -53,6 +55,7 @@ class QuestionOut(BaseModel):
     course_id: str | None
     question_type: str
     stem: str
+    options: list[dict[str, Any]] = []
     answer: str
     analysis: str | None
     difficulty: float
