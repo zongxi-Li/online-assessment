@@ -14,13 +14,14 @@ export const submitReview = (id) => request.post(`/questions/${id}/submit-review
 export const approveQuestion = (id, data) => request.post(`/questions/${id}/approve`, data)
 export const rejectQuestion = (id, data) => request.post(`/questions/${id}/reject`, data)
 export const publishQuestion = (id) => request.post(`/questions/${id}/publish`)
-export const aiGenerateQuestions = (data) => request.post('/questions/ai-generate', data)
+export const aiGenerateQuestions = (data) => request.post('/question-generation-tasks', data)
 
 // 试卷
 export const listPaperBlueprints = (params) => request.get('/paper-blueprints', { params })
 export const createPaperBlueprint = (data) => request.post('/paper-blueprints', data)
-export const generatePaper = (blueprintId) => request.post(`/paper-blueprints/${blueprintId}/generate`)
+export const generatePaper = (data) => request.post('/papers/generate', data)
 export const listPapers = (params) => request.get('/papers', { params })
+export const previewPaper = (id) => request.get(`/papers/${id}/preview`)
 
 // 考试
 export const listExams = (params) => request.get('/exams', { params })
@@ -29,13 +30,13 @@ export const getExam = (id) => request.get(`/exams/${id}`)
 export const publishExam = (id) => request.post(`/exams/${id}/publish`)
 
 // 阅卷
-export const listGradingTasks = (params) => request.get('/grading/tasks', { params })
-export const aiGrade = (taskId) => request.post(`/grading/tasks/${taskId}/ai-grade`)
-export const reviewGrade = (taskId, data) => request.post(`/grading/tasks/${taskId}/review`, data)
+export const listGradingTasks = (params) => request.get('/grading-tasks', { params })
+export const aiGrade = (taskId) => request.post(`/grading-tasks/${taskId}/run-ai`)
+export const reviewGrade = (taskId, data) => request.post(`/grading-results/${taskId}/review`, data)
 
 // 学习
 export const listWrongQuestions = (params) => request.get('/me/wrong-questions', { params })
-export const listLearningReports = (params) => request.get('/me/learning-reports', { params })
+export const getLearningReport = () => request.get('/me/learning-report')
 export const listRecommendations = (params) => request.get('/me/recommendations', { params })
 
 // 内容
@@ -45,5 +46,5 @@ export const listKnowledgePoints = (params) => request.get('/knowledge-points', 
 
 // 系统
 export const getSystemHealth = () => request.get('/system/health')
-export const listAuditLogs = (params) => request.get('/system/audit-logs', { params })
-export const listAiTasks = (params) => request.get('/system/ai-tasks', { params })
+export const listAuditLogs = (params) => request.get('/audit-logs', { params })
+export const listAiTasks = (params) => request.get('/ai/tasks', { params })

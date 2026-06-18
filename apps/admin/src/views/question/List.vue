@@ -71,7 +71,7 @@
             <el-button v-if="row.status === 'draft'" size="small" type="warning" @click="handleSubmitReview(row)">提交审核</el-button>
             <el-button v-if="row.status === 'pending_review'" size="small" type="success" @click="handleApprove(row)">通过</el-button>
             <el-button v-if="row.status === 'pending_review'" size="small" type="danger" @click="handleReject(row)">驳回</el-button>
-            <el-button v-if="row.status === 'published'" size="small" type="primary" @click="handlePublish(row)">发布</el-button>
+            <el-button v-if="row.status !== 'published'" size="small" type="primary" @click="handlePublish(row)">发布</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -233,8 +233,9 @@ async function handleAiGenerate() {
   try {
     await aiGenerateQuestions({
       question_type: aiForm.question_type,
-      knowledge_points: aiForm.knowledge_points.split(',').map(s => s.trim()).filter(Boolean),
-      difficulty: aiForm.difficulty,
+      knowledge_point_ids: [],
+      difficulty_min: Math.max(0, aiForm.difficulty - 0.1),
+      difficulty_max: Math.min(1, aiForm.difficulty + 0.1),
       count: aiForm.count,
     })
     ElMessage.success('AI 出题任务已提交')

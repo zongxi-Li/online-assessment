@@ -174,6 +174,7 @@ async function handleSave() {
     try {
       const payload = {
         ...form,
+        options: ['single_choice', 'multiple_choice'].includes(form.question_type) ? options.value : [],
         answer: buildAnswer(),
         tags: tagsInput.value.split(',').map(s => s.trim()).filter(Boolean),
       }
@@ -204,6 +205,9 @@ onMounted(async () => {
       form.difficulty = q.difficulty
       form.cognitive_level = q.cognitive_level
       form.score = q.score
+      if (q.options && q.options.length > 0) {
+        options.value = q.options
+      }
       tagsInput.value = (q.tags || []).join(', ')
 
       // 解析答案

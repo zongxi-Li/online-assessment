@@ -88,8 +88,8 @@ async function loadData() {
   loading.value = true
   try {
     const res = await listPaperBlueprints({ page: pagination.page, page_size: pagination.page_size })
-    tableData.value = res.data.items || []
-    pagination.total = res.data.total || 0
+    tableData.value = res.data.items || res.data || []
+    pagination.total = res.data.total || tableData.value.length
   } catch (e) {
     tableData.value = []
   } finally {
@@ -126,7 +126,11 @@ async function handleSave() {
 
 async function handleGenerate(row) {
   try {
-    await generatePaper(row.id)
+    await generatePaper({
+      blueprint_id: row.id,
+      name: `${row.name}试卷`,
+      count: 1,
+    })
     ElMessage.success('试卷已生成')
   } catch (e) {
     // 错误已处理

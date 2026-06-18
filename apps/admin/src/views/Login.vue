@@ -22,7 +22,7 @@
       </el-form>
       <div class="demo-tips">
         <el-divider>演示账号</el-divider>
-        <p>管理员: admin / admin123</p>
+        <p>管理员: admin / admin123456</p>
         <p>教师: teacher / teacher123</p>
       </div>
     </el-card>
@@ -43,7 +43,7 @@ const loading = ref(false)
 
 const form = reactive({
   username: 'admin',
-  password: 'admin123',
+  password: 'admin123456',
 })
 
 const rules = {

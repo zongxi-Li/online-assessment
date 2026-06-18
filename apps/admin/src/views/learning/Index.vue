@@ -55,7 +55,7 @@ import { BarChart, RadarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent, LegendComponent, RadarComponent } from 'echarts/components'
 import VChart from 'vue-echarts'
 import { ElMessage } from 'element-plus'
-import { listLearningReports, listRecommendations } from '@/api'
+import { getLearningReport, listRecommendations } from '@/api'
 
 use([CanvasRenderer, BarChart, RadarChart, GridComponent, TooltipComponent, LegendComponent, RadarComponent])
 
@@ -91,8 +91,16 @@ const radarOption = ref({
 async function loadData() {
   loading.value = true
   try {
-    const res = await listLearningReports({ page: 1, page_size: 10 })
-    reports.value = res.data.items || res.data || []
+    const res = await getLearningReport()
+    const report = res.data || {}
+    reports.value = [{
+      title: '个人学习报告',
+      period_start: '-',
+      period_end: '-',
+      total_questions: report.total_practice || 0,
+      correct_rate: report.practice_correct_rate || 0,
+      summary: report.summary,
+    }]
   } catch (e) {
     reports.value = []
   } finally {
