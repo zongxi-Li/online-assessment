@@ -2,8 +2,8 @@
   <el-container class="main-layout" :class="{ 'is-mobile': isMobile }">
     <el-aside v-if="!isMobile" :width="isCollapse ? '64px' : '220px'" class="sidebar">
       <div class="logo">
-        <span v-if="!isCollapse">智能出题测评</span>
-        <span v-else>智</span>
+        <span v-if="!isCollapse">生产培训考试</span>
+        <span v-else>培</span>
       </div>
       <el-menu
         :default-active="route.path"
@@ -29,7 +29,7 @@
       :with-header="false"
       class="mobile-nav-drawer"
     >
-      <div class="logo">智能出题测评</div>
+      <div class="logo">生产培训考试</div>
       <el-menu
         :default-active="route.path"
         background-color="#304156"

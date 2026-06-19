@@ -48,3 +48,43 @@ export const listKnowledgePoints = (params) => request.get('/knowledge-points', 
 export const getSystemHealth = () => request.get('/system/health')
 export const listAuditLogs = (params) => request.get('/audit-logs', { params })
 export const listAiTasks = (params) => request.get('/ai/tasks', { params })
+
+// 生产组织与人员
+export const listWorkshops = () => request.get('/workshops')
+export const createWorkshop = (data) => request.post('/workshops', data)
+export const listTeams = (params) => request.get('/teams', { params })
+export const createTeam = (data) => request.post('/teams', data)
+export const listPositions = () => request.get('/positions')
+export const createPosition = (data) => request.post('/positions', data)
+export const listWorkers = (params) => request.get('/workers', { params })
+export const createWorker = (data) => request.post('/workers', data)
+export const updateWorker = (id, data) => request.patch(`/workers/${id}`, data)
+export const batchImportWorkers = (data) => request.post('/workers/batch-import', data)
+
+// 培训资料与资料出题
+export const listTrainingDocuments = () => request.get('/training-documents')
+export const uploadTrainingDocument = (data) => request.post('/training-documents/upload', data, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+  timeout: 120000,
+})
+export const parseTrainingDocument = (id) => request.post(`/training-documents/${id}/parse`)
+export const generateFromDocuments = (data) => request.post('/ai/questions/generate-from-documents', data, { timeout: 180000 })
+
+// 试卷版本
+export const listPaperVersions = () => request.get('/paper-versions')
+export const getPaperVersion = (id) => request.get(`/paper-versions/${id}`)
+export const updatePaperQuestion = (versionId, itemId, data) => request.patch(`/paper-versions/${versionId}/questions/${itemId}`, data)
+export const deletePaperQuestion = (versionId, itemId) => request.delete(`/paper-versions/${versionId}/questions/${itemId}`)
+export const submitPaperReview = (id) => request.post(`/paper-versions/${id}/submit-review`)
+export const publishPaperVersion = (id) => request.post(`/paper-versions/${id}/publish`)
+export const copyPaperVersion = (id, data = {}) => request.post(`/paper-versions/${id}/copy`, data)
+export const regeneratePaperQuestion = (versionId, itemId, data) => request.post(`/paper-versions/${versionId}/questions/${itemId}/regenerate`, data, { timeout: 120000 })
+export const regeneratePaperType = (versionId, type, data) => request.post(`/paper-versions/${versionId}/question-types/${type}/regenerate`, data, { timeout: 180000 })
+export const regeneratePaper = (versionId, data) => request.post(`/paper-versions/${versionId}/regenerate`, data, { timeout: 180000 })
+
+// 考试任务与统计
+export const listExamTasks = () => request.get('/exam-tasks')
+export const createExamTask = (data) => request.post('/exam-tasks', data)
+export const closeExamTask = (id) => request.post(`/exam-tasks/${id}/close`)
+export const getExamStatistics = (id) => request.get(`/exam-statistics/${id}`)
+export const exportExamStatistics = (id) => request.get(`/exam-statistics/${id}/export`, { responseType: 'blob' })
