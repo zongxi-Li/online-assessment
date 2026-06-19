@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission
 from app.database import get_db
 from app.models.content import (
     Chapter,
@@ -70,7 +70,8 @@ async def list_documents(
     page_size: int = Query(20, ge=1, le=100),
     course_id: str | None = None,
 ):
-    query = select(Document).where(Document.tenant_id == user.tenant_id)
+    query = select(Document).where(Document.tenant_id == user.tenant_id, Document.deleted_at.is_(None))
+    query = apply_workshop_scope(query, Document.workshop_id, user)
     if course_id:
         query = query.where(Document.course_id == course_id)
     total_result = await db.execute(select(func.count()).select_from(query.subquery()))
@@ -89,6 +90,7 @@ async def create_document(
 ):
     doc = Document(
         tenant_id=user.tenant_id,
+        workshop_id=user.workshop_id,
         course_id=data.course_id,
         title=data.title,
         file_type=data.file_type,
@@ -119,10 +121,13 @@ async def parse_document(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("content.parse"))],
 ):
-    result = await db.execute(select(Document).where(Document.id == document_id))
+    result = await db.execute(
+        select(Document).where(Document.id == document_id, Document.tenant_id == user.tenant_id)
+    )
     doc = result.scalar_one_or_none()
     if doc is None:
         raise HTTPException(status_code=404, detail="文档不存在")
+    ensure_workshop_access(user, doc.workshop_id)
     # 获取最新版本
     ver_result = await db.execute(
         select(DocumentVersion)
@@ -161,6 +166,10 @@ async def get_parse_job(
     job = result.scalar_one_or_none()
     if job is None:
         raise HTTPException(status_code=404, detail="解析任务不存在")
+    document = await db.get(Document, job.document_id)
+    if document is None or document.tenant_id != user.tenant_id:
+        raise HTTPException(status_code=404, detail="解析任务不存在")
+    ensure_workshop_access(user, document.workshop_id)
     return success(ParseJobOut.model_validate(job).model_dump())
 
 

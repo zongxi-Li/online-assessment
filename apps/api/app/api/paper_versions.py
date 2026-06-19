@@ -1,0 +1,469 @@
+"""Immutable publication and editable draft paper version API."""
+
+import json
+from datetime import datetime, timezone
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_roles
+from app.database import get_db
+from app.models.identity import User
+from app.models.operations import PaperQuestion, PaperVersion
+from app.models.paper import Paper
+from app.models.question import Question, QuestionVersion
+from app.schemas.common import success
+from app.schemas.workshop_training import (
+    PaperQuestionEdit,
+    PaperVersionCopy,
+    PaperVersionCreate,
+    QuestionRegenerateRequest,
+)
+from app.services.audit_service import add_audit_log
+from app.services.document_question_service import question_snapshot
+from app.services.paper_version_service import current_options, parse_json, regenerate_paper_question
+
+router = APIRouter(tags=["试卷版本"])
+
+
+async def _get_version(db: AsyncSession, user: User, version_id: str) -> PaperVersion:
+    version = await db.scalar(
+        select(PaperVersion).where(
+            PaperVersion.id == version_id,
+            PaperVersion.tenant_id == user.tenant_id,
+            PaperVersion.deleted_at.is_(None),
+        )
+    )
+    if version is None:
+        raise HTTPException(status_code=404, detail="试卷版本不存在")
+    ensure_workshop_access(user, version.workshop_id)
+    return version
+
+
+async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
+    paper = await db.get(Paper, version.paper_id)
+    rows = (
+        await db.execute(
+            select(PaperQuestion)
+            .where(PaperQuestion.paper_version_id == version.id, PaperQuestion.deleted_at.is_(None))
+            .order_by(PaperQuestion.sort_order)
+        )
+    ).scalars().all()
+    return {
+        "id": version.id,
+        "paper_id": version.paper_id,
+        "name": paper.name if paper else "",
+        "description": paper.description if paper else None,
+        "workshop_id": version.workshop_id,
+        "version_number": version.version_number,
+        "status": version.status,
+        "total_score": version.total_score,
+        "passing_score": version.passing_score,
+        "config": parse_json(version.config, {}),
+        "published_at": version.published_at,
+        "questions": [
+            {
+                "id": row.id,
+                "question_id": row.question_id,
+                "question_version_id": row.question_version_id,
+                "section_name": row.section_name,
+                "sort_order": row.sort_order,
+                "score": row.score,
+                "manually_modified": row.manually_modified,
+                "snapshot": parse_json(row.question_snapshot, {}),
+            }
+            for row in rows
+        ],
+    }
+
+
+@router.get("/paper-versions")
+async def list_paper_versions(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+    query = select(PaperVersion).where(
+        PaperVersion.tenant_id == user.tenant_id, PaperVersion.deleted_at.is_(None)
+    )
+    query = apply_workshop_scope(query, PaperVersion.workshop_id, user)
+    rows = (await db.execute(query.order_by(PaperVersion.created_at.desc()))).scalars().all()
+    return success([await _version_detail(db, row) for row in rows])
+
+
+@router.post("/paper-versions")
+async def create_paper_version(
+    data: PaperVersionCreate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    ensure_workshop_access(user, data.workshop_id)
+    questions = (
+        await db.execute(
+            select(Question).where(
+                Question.id.in_([item.question_id for item in data.questions]),
+                Question.tenant_id == user.tenant_id,
+                Question.deleted_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    by_id = {row.id: row for row in questions}
+    if len(by_id) != len({item.question_id for item in data.questions}):
+        raise HTTPException(status_code=400, detail="部分题目不存在")
+    total_score = sum(item.score for item in data.questions)
+    if data.passing_score > total_score:
+        raise HTTPException(status_code=422, detail="合格分数不能高于总分")
+    if len({item.sort_order for item in data.questions}) != len(data.questions):
+        raise HTTPException(status_code=422, detail="题目顺序不能重复")
+    paper = Paper(
+        tenant_id=user.tenant_id,
+        workshop_id=data.workshop_id,
+        name=data.name,
+        description=data.description,
+        total_score=total_score,
+        passing_score=data.passing_score,
+        duration_minutes=data.duration_minutes,
+        config=json.dumps(data.config, ensure_ascii=False),
+        status="DRAFT",
+        created_by=user.id,
+    )
+    db.add(paper)
+    await db.flush()
+    version = PaperVersion(
+        tenant_id=user.tenant_id,
+        paper_id=paper.id,
+        workshop_id=data.workshop_id,
+        version_number=1,
+        status="DRAFT",
+        total_score=total_score,
+        passing_score=data.passing_score,
+        config=paper.config,
+        created_by=user.id,
+    )
+    db.add(version)
+    await db.flush()
+    for item in data.questions:
+        question = by_id[item.question_id]
+        current = await db.scalar(
+            select(QuestionVersion).where(
+                QuestionVersion.question_id == question.id,
+                QuestionVersion.version_number == question.current_version,
+            )
+        )
+        if current is None:
+            raise HTTPException(status_code=409, detail=f"题目 {question.id} 缺少版本记录")
+        options = await current_options(db, question, current)
+        db.add(
+            PaperQuestion(
+                tenant_id=user.tenant_id,
+                paper_version_id=version.id,
+                question_id=question.id,
+                question_version_id=current.id,
+                section_name=item.section_name,
+                sort_order=item.sort_order,
+                score=item.score,
+                question_snapshot=json.dumps(question_snapshot(question, current, options), ensure_ascii=False),
+                manually_modified=question.manually_modified,
+                created_by=user.id,
+            )
+        )
+    add_audit_log(db, user, "create", "paper_version", version.id, after={"question_count": len(data.questions)})
+    await db.flush()
+    return success(await _version_detail(db, version))
+
+
+@router.get("/paper-versions/{version_id}")
+async def get_paper_version(
+    version_id: str, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+):
+    return success(await _version_detail(db, await _get_version(db, user, version_id)))
+
+
+@router.get("/paper-versions/{version_id}/preview")
+async def preview_paper_version(
+    version_id: str, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+):
+    return success(await _version_detail(db, await _get_version(db, user, version_id)))
+
+
+@router.patch("/paper-versions/{version_id}/questions/{paper_question_id}")
+async def edit_paper_question(
+    version_id: str,
+    paper_question_id: str,
+    data: PaperQuestionEdit,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if version.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="已进入审核或发布的试卷不可直接修改")
+    item = await db.scalar(
+        select(PaperQuestion).where(
+            PaperQuestion.id == paper_question_id,
+            PaperQuestion.paper_version_id == version.id,
+            PaperQuestion.deleted_at.is_(None),
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="试卷题目不存在")
+    question = await db.get(Question, item.question_id)
+    if question is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    snapshot = parse_json(item.question_snapshot, {})
+    fields = data.model_fields_set
+    options = data.options if "options" in fields else snapshot.get("options", [])
+    question.current_version += 1
+    question.stem = data.stem if "stem" in fields else question.stem
+    question.answer = (
+        json.dumps(data.answer, ensure_ascii=False) if "answer" in fields else question.answer
+    )
+    question.accepted_answers = (
+        json.dumps(data.accepted_answers or [], ensure_ascii=False)
+        if "accepted_answers" in fields
+        else question.accepted_answers
+    )
+    question.analysis = data.analysis if "analysis" in fields else question.analysis
+    question.score = data.score if data.score is not None else question.score
+    question.manually_modified = True
+    question.updated_by = user.id
+    new_version = QuestionVersion(
+        tenant_id=user.tenant_id,
+        question_id=question.id,
+        version_number=question.current_version,
+        question_type=question.question_type,
+        stem=question.stem,
+        options=json.dumps(options, ensure_ascii=False),
+        answer=question.answer,
+        accepted_answers=question.accepted_answers,
+        analysis=question.analysis,
+        difficulty=question.difficulty,
+        score=question.score,
+        change_note="试卷编辑器手工修改",
+        source_document_id=question.source_document_id,
+        source_document_version_id=question.source_document_version_id,
+        source_page=question.source_page,
+        source_quote=question.source_quote,
+        created_by=user.id,
+    )
+    db.add(new_version)
+    await db.flush()
+    if data.score is not None:
+        item.score = data.score
+    if data.sort_order is not None:
+        item.sort_order = data.sort_order
+    item.question_version_id = new_version.id
+    item.question_snapshot = json.dumps(question_snapshot(question, new_version, options), ensure_ascii=False)
+    item.manually_modified = True
+    item.updated_by = user.id
+    version.total_score = await db.scalar(
+        select(func.coalesce(func.sum(PaperQuestion.score), 0)).where(
+            PaperQuestion.paper_version_id == version.id, PaperQuestion.deleted_at.is_(None)
+        )
+    )
+    add_audit_log(db, user, "edit", "paper_question", item.id, before=snapshot, after=parse_json(item.question_snapshot, {}))
+    return success(await _version_detail(db, version))
+
+
+@router.delete("/paper-versions/{version_id}/questions/{paper_question_id}")
+async def delete_paper_question(
+    version_id: str,
+    paper_question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if version.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="只有草稿试卷可以删除题目")
+    item = await db.get(PaperQuestion, paper_question_id)
+    if item is None or item.paper_version_id != version.id or item.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="试卷题目不存在")
+    item.deleted_at = datetime.now(timezone.utc)
+    item.updated_by = user.id
+    version.total_score = max(0, version.total_score - item.score)
+    add_audit_log(db, user, "delete", "paper_question", item.id)
+    return success({"deleted": True, "total_score": version.total_score})
+
+
+@router.post("/paper-versions/{version_id}/submit-review")
+async def submit_paper_review(
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if version.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="只有草稿可以提交审核")
+    count = await db.scalar(
+        select(func.count()).select_from(PaperQuestion).where(
+            PaperQuestion.paper_version_id == version.id, PaperQuestion.deleted_at.is_(None)
+        )
+    )
+    if not count:
+        raise HTTPException(status_code=409, detail="空试卷不能提交审核")
+    version.status = "REVIEWING"
+    version.updated_by = user.id
+    add_audit_log(db, user, "submit_review", "paper_version", version.id)
+    return success({"id": version.id, "status": version.status})
+
+
+@router.post("/paper-versions/{version_id}/publish")
+async def publish_paper_version(
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if version.status != "REVIEWING":
+        raise HTTPException(status_code=409, detail="试卷必须先提交审核")
+    version.status = "PUBLISHED"
+    version.published_by = user.id
+    version.published_at = datetime.now(timezone.utc)
+    version.updated_by = user.id
+    paper = await db.get(Paper, version.paper_id)
+    if paper:
+        paper.status = "PUBLISHED"
+        paper.current_version = version.version_number
+        paper.updated_by = user.id
+    add_audit_log(db, user, "publish", "paper_version", version.id)
+    return success({"id": version.id, "status": version.status, "published_at": version.published_at})
+
+
+@router.post("/paper-versions/{version_id}/copy")
+async def copy_paper_version(
+    version_id: str,
+    data: PaperVersionCopy,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    source = await _get_version(db, user, version_id)
+    number = (
+        await db.scalar(select(func.max(PaperVersion.version_number)).where(PaperVersion.paper_id == source.paper_id))
+        or 0
+    ) + 1
+    target = PaperVersion(
+        tenant_id=user.tenant_id,
+        paper_id=source.paper_id,
+        workshop_id=source.workshop_id,
+        version_number=number,
+        status="DRAFT",
+        total_score=source.total_score,
+        passing_score=source.passing_score,
+        config=source.config,
+        change_note=data.change_note,
+        created_by=user.id,
+    )
+    db.add(target)
+    await db.flush()
+    rows = (
+        await db.execute(
+            select(PaperQuestion).where(
+                PaperQuestion.paper_version_id == source.id, PaperQuestion.deleted_at.is_(None)
+            )
+        )
+    ).scalars().all()
+    for row in rows:
+        db.add(
+            PaperQuestion(
+                tenant_id=user.tenant_id,
+                paper_version_id=target.id,
+                question_id=row.question_id,
+                question_version_id=row.question_version_id,
+                section_name=row.section_name,
+                sort_order=row.sort_order,
+                score=row.score,
+                question_snapshot=row.question_snapshot,
+                manually_modified=row.manually_modified,
+                created_by=user.id,
+            )
+        )
+    paper = await db.get(Paper, source.paper_id)
+    if paper:
+        paper.current_version = number
+        paper.status = "DRAFT"
+    add_audit_log(db, user, "copy", "paper_version", target.id, after={"source_version_id": source.id})
+    await db.flush()
+    return success(await _version_detail(db, target))
+
+
+async def _regenerate(
+    db: AsyncSession,
+    user: User,
+    version: PaperVersion,
+    request: QuestionRegenerateRequest,
+    *,
+    question_type: str | None = None,
+    paper_question_id: str | None = None,
+) -> dict:
+    query = select(PaperQuestion).where(
+        PaperQuestion.paper_version_id == version.id, PaperQuestion.deleted_at.is_(None)
+    )
+    if question_type:
+        query = query.where(PaperQuestion.section_name == question_type)
+    if paper_question_id:
+        query = query.where(PaperQuestion.id == paper_question_id)
+    rows = (await db.execute(query.order_by(PaperQuestion.sort_order))).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="没有符合条件的题目")
+    regenerated, skipped = [], []
+    for row in rows:
+        changed = await regenerate_paper_question(
+            db, user, row, preserve_manual_changes=request.preserve_manual_changes
+        )
+        (regenerated if changed else skipped).append(row.id)
+    add_audit_log(
+        db,
+        user,
+        "regenerate",
+        "paper_version",
+        version.id,
+        after={"regenerated": regenerated, "skipped_manual": skipped},
+        reason=request.instruction,
+    )
+    return {"regenerated": regenerated, "skipped_manual": skipped}
+
+
+@router.post("/paper-versions/{version_id}/questions/{paper_question_id}/regenerate")
+async def regenerate_single_question(
+    version_id: str,
+    paper_question_id: str,
+    data: QuestionRegenerateRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    return success(
+        await _regenerate(
+            db, user, await _get_version(db, user, version_id), data, paper_question_id=paper_question_id
+        )
+    )
+
+
+@router.post("/paper-versions/{version_id}/question-types/{question_type}/regenerate")
+async def regenerate_question_type(
+    version_id: str,
+    question_type: str,
+    data: QuestionRegenerateRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    return success(
+        await _regenerate(
+            db, user, await _get_version(db, user, version_id), data, question_type=question_type
+        )
+    )
+
+
+@router.post("/paper-versions/{version_id}/regenerate")
+async def regenerate_whole_paper(
+    version_id: str,
+    data: QuestionRegenerateRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    return success(await _regenerate(db, user, await _get_version(db, user, version_id), data))

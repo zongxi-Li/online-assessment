@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission
 from app.database import get_db
 from app.models.paper import Paper, PaperBlueprint, PaperItem
 from app.models.question import Question
@@ -144,7 +144,8 @@ async def list_papers(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
-    query = select(Paper).where(Paper.tenant_id == user.tenant_id)
+    query = select(Paper).where(Paper.tenant_id == user.tenant_id, Paper.deleted_at.is_(None))
+    query = apply_workshop_scope(query, Paper.workshop_id, user)
     total_result = await db.execute(select(func.count()).select_from(query.subquery()))
     total = total_result.scalar()
     result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
@@ -158,10 +159,11 @@ async def preview_paper(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    result = await db.execute(select(Paper).where(Paper.id == paper_id))
+    result = await db.execute(select(Paper).where(Paper.id == paper_id, Paper.tenant_id == user.tenant_id))
     paper = result.scalar_one_or_none()
     if paper is None:
         raise HTTPException(status_code=404, detail="试卷不存在")
+    ensure_workshop_access(user, paper.workshop_id)
     items_result = await db.execute(
         select(PaperItem).where(PaperItem.paper_id == paper_id).order_by(PaperItem.sort_order)
     )
@@ -204,10 +206,11 @@ async def publish_paper(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("paper.publish"))],
 ):
-    result = await db.execute(select(Paper).where(Paper.id == paper_id))
+    result = await db.execute(select(Paper).where(Paper.id == paper_id, Paper.tenant_id == user.tenant_id))
     paper = result.scalar_one_or_none()
     if paper is None:
         raise HTTPException(status_code=404, detail="试卷不存在")
+    ensure_workshop_access(user, paper.workshop_id)
     paper.status = "published"
     await db.flush()
     return success(PaperOut.model_validate(paper).model_dump())

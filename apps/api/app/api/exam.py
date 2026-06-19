@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, is_admin, require_permission
 from app.database import get_db
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
+from app.models.operations import ExamParticipant
 from app.models.paper import Paper, PaperItem
 from app.models.question import Question
 from app.schemas.business import (
@@ -39,6 +40,7 @@ async def create_exam(
     paper = paper_result.scalar_one_or_none()
     if paper is None:
         raise HTTPException(status_code=404, detail="试卷不存在")
+    ensure_workshop_access(user, paper.workshop_id)
     items_result = await db.execute(
         select(PaperItem).where(PaperItem.paper_id == data.paper_id).order_by(PaperItem.sort_order)
     )
@@ -53,6 +55,7 @@ async def create_exam(
     exam = Exam(
         tenant_id=user.tenant_id,
         paper_id=data.paper_id,
+        workshop_id=paper.workshop_id,
         class_id=data.class_id,
         name=data.name,
         description=data.description,
@@ -83,10 +86,11 @@ async def publish_exam(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("exam.publish"))],
 ):
-    result = await db.execute(select(Exam).where(Exam.id == exam_id))
+    result = await db.execute(select(Exam).where(Exam.id == exam_id, Exam.tenant_id == user.tenant_id))
     exam = result.scalar_one_or_none()
     if exam is None:
         raise HTTPException(status_code=404, detail="考试不存在")
+    ensure_workshop_access(user, exam.workshop_id)
     exam.status = "published"
     await db.flush()
     return success(ExamOut.model_validate(exam).model_dump())
@@ -100,7 +104,8 @@ async def list_exams(
     page_size: int = Query(20, ge=1, le=100),
     status: str | None = None,
 ):
-    query = select(Exam).where(Exam.tenant_id == user.tenant_id)
+    query = select(Exam).where(Exam.tenant_id == user.tenant_id, Exam.deleted_at.is_(None))
+    query = apply_workshop_scope(query, Exam.workshop_id, user)
     if status:
         query = query.where(Exam.status == status)
     total_result = await db.execute(select(func.count()).select_from(query.subquery()))
@@ -116,10 +121,17 @@ async def my_exams(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """考生 - 我的考试列表"""
-    # 获取该租户所有已发布的考试
-    result = await db.execute(
-        select(Exam).where(Exam.tenant_id == user.tenant_id, Exam.status.in_(["published", "in_progress", "completed"]))
+    query = select(Exam).where(
+        Exam.tenant_id == user.tenant_id,
+        Exam.status.in_(["published", "in_progress", "completed", "NOT_STARTED", "IN_PROGRESS", "FINISHED"]),
+        Exam.deleted_at.is_(None),
     )
+    if not is_admin(user):
+        query = query.join(ExamParticipant, ExamParticipant.exam_id == Exam.id).where(
+            ExamParticipant.user_id == user.id,
+            ExamParticipant.deleted_at.is_(None),
+        )
+    result = await db.execute(query)
     exams = result.scalars().all()
     # 查询用户是否有尝试
     items = []
@@ -150,10 +162,22 @@ async def create_attempt(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """创建或恢复考试尝试"""
-    exam_result = await db.execute(select(Exam).where(Exam.id == exam_id))
+    exam_result = await db.execute(
+        select(Exam).where(Exam.id == exam_id, Exam.tenant_id == user.tenant_id, Exam.deleted_at.is_(None))
+    )
     exam = exam_result.scalar_one_or_none()
     if exam is None:
         raise HTTPException(status_code=404, detail="考试不存在")
+    if not is_admin(user):
+        participant = await db.scalar(
+            select(ExamParticipant).where(
+                ExamParticipant.exam_id == exam.id,
+                ExamParticipant.user_id == user.id,
+                ExamParticipant.deleted_at.is_(None),
+            )
+        )
+        if participant is None:
+            raise HTTPException(status_code=403, detail="该考试未下发给当前用户")
     # 检查是否有进行中的尝试
     existing = await db.execute(
         select(ExamAttempt).where(
@@ -202,6 +226,7 @@ async def create_attempt(
         paper_items = paper_items_result.scalars().all()
         for pi in paper_items:
             answer = ExamAnswer(
+                tenant_id=user.tenant_id,
                 attempt_id=attempt.id,
                 paper_item_id=pi.id,
                 question_id=pi.question_id,
@@ -322,6 +347,7 @@ async def save_answer(
     answer = answer_result.scalar_one_or_none()
     if answer is None:
         answer = ExamAnswer(
+            tenant_id=user.tenant_id,
             attempt_id=attempt_id,
             paper_item_id=item_id,
             question_id="",  # 将从 paper_item 获取
@@ -348,6 +374,7 @@ async def report_event(
 ):
     """上报异常行为"""
     event = ExamEvent(
+        tenant_id=user.tenant_id,
         attempt_id=attempt_id,
         user_id=user.id,
         event_type=data.event_type,

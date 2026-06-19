@@ -1,136 +1,98 @@
-"""Content 服务 - 文档解析、知识点提取"""
+"""Training document parsing and source chunk persistence."""
 
-import json
+import hashlib
 from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.gateway import gateway
-from app.models.content import (
-    Chapter,
-    Document,
-    DocumentVersion,
-    KnowledgeChunk,
-    KnowledgePoint,
-    ParseJob,
-)
+from app.models.content import Document, DocumentVersion, ParseJob
+from app.models.training import DocumentChunk
+from app.services.document_parser import chunk_pages, extract_pages
+from app.services.storage_service import get_object
 
 
-async def run_parse_job_sync(db: AsyncSession, job_id: str, tenant_id: str):
-    """同步执行解析任务（Mock 模式）"""
-    result = await db.execute(select(ParseJob).where(ParseJob.id == job_id))
-    job = result.scalar_one_or_none()
+async def run_parse_job_sync(db: AsyncSession, job_id: str, tenant_id: str) -> None:
+    job = await db.scalar(select(ParseJob).where(ParseJob.id == job_id, ParseJob.tenant_id == tenant_id))
     if job is None:
+        return
+    document = await db.scalar(
+        select(Document).where(Document.id == job.document_id, Document.tenant_id == tenant_id)
+    )
+    version = await db.scalar(
+        select(DocumentVersion).where(
+            DocumentVersion.id == job.document_version_id, DocumentVersion.tenant_id == tenant_id
+        )
+    )
+    if document is None or version is None:
+        job.status = "failed"
+        job.error_message = "资料或版本不存在"
         return
 
     job.status = "running"
     job.started_at = datetime.now(timezone.utc)
-    job.progress = 10
-    job.stage = "ingest"
-    await db.flush()
-
-    # 获取文档版本
-    ver_result = await db.execute(select(DocumentVersion).where(DocumentVersion.id == job.document_version_id))
-    version = ver_result.scalar_one_or_none()
-    if version is None:
-        job.status = "failed"
-        job.error_message = "文档版本不存在"
-        job.finished_at = datetime.now(timezone.utc)
-        return
-
-    # Mock: 模拟提取文本
-    mock_text = """
-# 第一章 概述
-本章介绍基本概念和原理。
-
-## 1.1 基本概念
-基本概念是学习的基础，需要深入理解。
-
-## 1.2 核心原理
-核心原理是解决问题的关键。
-
-# 第二章 应用方法
-本章介绍具体应用。
-
-## 2.1 实践方法
-实践方法包括步骤一、步骤二。
-
-## 2.2 注意事项
-注意事项包括常见错误和避免方法。
-"""
-    version.extracted_text = mock_text
-    version.parsed_status = "extracted"
-    job.progress = 30
     job.stage = "extract"
+    job.progress = 10
+    document.status = "PARSING"
+    version.parsed_status = "PARSING"
     await db.flush()
 
-    # 章节识别
-    job.progress = 50
-    job.stage = "structure"
-    chapters_data = [
-        {"title": "第一章 概述", "level": 1, "sort": 1},
-        {"title": "1.1 基本概念", "level": 2, "sort": 2},
-        {"title": "1.2 核心原理", "level": 2, "sort": 3},
-        {"title": "第二章 应用方法", "level": 1, "sort": 4},
-        {"title": "2.1 实践方法", "level": 2, "sort": 5},
-        {"title": "2.2 注意事项", "level": 2, "sort": 6},
-    ]
-    # 获取文档关联的课程
-    doc_result = await db.execute(select(Document).where(Document.id == job.document_id))
-    doc = doc_result.scalar_one_or_none()
-    course_id = doc.course_id if doc else None
+    try:
+        content = await get_object(version.storage_key)
+        pages = extract_pages(content, document.file_type)
+        chunks = chunk_pages(pages)
+        if not chunks:
+            raise ValueError("未从文件中识别到可用于出题的文字")
 
-    if course_id:
-        for ch_data in chapters_data:
-            chapter = Chapter(
-                tenant_id=tenant_id,
-                course_id=course_id,
-                document_version_id=version.id,
-                title=ch_data["title"],
-                level=ch_data["level"],
-                sort_order=ch_data["sort"],
+        old_chunks = (
+            await db.execute(
+                select(DocumentChunk).where(
+                    DocumentChunk.document_version_id == version.id,
+                )
             )
-            db.add(chapter)
-    await db.flush()
+        ).scalars().all()
+        old_by_index = {chunk.chunk_index: chunk for chunk in old_chunks}
+        now = datetime.now(timezone.utc)
+        for old in old_chunks:
+            old.deleted_at = now
+            old.updated_by = document.created_by
 
-    # 知识点提取
-    job.progress = 70
-    job.stage = "knowledge"
-    knowledge_points = gateway.extract_knowledge_points(mock_text)
-    if course_id:
-        for kp_data in knowledge_points:
-            kp = KnowledgePoint(
-                tenant_id=tenant_id,
-                course_id=course_id,
-                name=kp_data["name"],
-                description=kp_data.get("description"),
-                importance=kp_data.get("importance", 3),
-                cognitive_levels=json.dumps(kp_data.get("cognitive_levels", ["remember", "understand"])),
-                status="confirmed",
-            )
-            db.add(kp)
-            # 创建知识切块
-            chunk = KnowledgeChunk(
-                tenant_id=tenant_id,
-                knowledge_point_id=kp.id,
-                document_version_id=version.id,
-                content=kp_data.get("description", f"关于{kp_data['name']}的内容"),
-                chunk_index=0,
-                page_number=1,
-            )
-            db.add(chunk)
-    await db.flush()
+        for index, (page_number, text) in enumerate(chunks):
+            chunk = old_by_index.get(index)
+            if chunk is None:
+                chunk = DocumentChunk(
+                    tenant_id=tenant_id,
+                    document_id=document.id,
+                    document_version_id=version.id,
+                    workshop_id=document.workshop_id,
+                    chunk_index=index,
+                    created_by=document.created_by,
+                )
+                db.add(chunk)
+            chunk.page_number = page_number
+            chunk.content = text
+            chunk.content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            chunk.deleted_at = None
+            chunk.updated_by = document.created_by
 
-    # 完成
-    job.progress = 100
-    job.stage = "completed"
-    job.status = "succeeded"
-    job.finished_at = datetime.now(timezone.utc)
-    job.message = "解析完成"
-
-    # 更新文档状态
-    if doc:
-        doc.status = "parsed"
-        doc.page_count = 10  # Mock
-    await db.flush()
+        extracted_text = "\n\n".join(text for _, text in pages if text.strip())
+        version.extracted_text = extracted_text
+        version.page_count = len(pages)
+        version.parsed_status = "PARSED"
+        document.parsed_text = extracted_text
+        document.page_count = len(pages)
+        document.status = "PARSED"
+        job.progress = 100
+        job.stage = "completed"
+        job.status = "succeeded"
+        job.message = f"解析完成，共 {len(pages)} 页、{len(chunks)} 个内容切块"
+    except Exception as exc:
+        document.status = "PARSE_FAILED"
+        version.parsed_status = "PARSE_FAILED"
+        job.status = "failed"
+        job.error_code = "DOCUMENT_PARSE_FAILED"
+        job.error_message = str(exc)
+        job.message = "解析失败"
+    finally:
+        job.finished_at = datetime.now(timezone.utc)
+        await db.flush()

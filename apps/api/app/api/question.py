@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission
 from app.database import get_db
 from app.models.question import (
     Question,
@@ -57,7 +57,8 @@ async def list_questions(
     difficulty_min: float | None = None,
     difficulty_max: float | None = None,
 ):
-    query = select(Question).where(Question.tenant_id == user.tenant_id)
+    query = select(Question).where(Question.tenant_id == user.tenant_id, Question.deleted_at.is_(None))
+    query = apply_workshop_scope(query, Question.workshop_id, user)
     if question_type:
         query = query.where(Question.question_type == question_type)
     if status:
@@ -89,6 +90,7 @@ async def create_question(
 ):
     q = Question(
         tenant_id=user.tenant_id,
+        workshop_id=user.workshop_id,
         course_id=data.course_id,
         question_type=data.question_type,
         stem=data.stem,
@@ -129,10 +131,13 @@ async def get_question(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     return success(await question_to_out(db, q))
 
 
@@ -144,10 +149,13 @@ async def update_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.edit"))],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     existing_options = await get_question_options(db, q)
     # 创建新版本
     q.current_version += 1
@@ -182,6 +190,8 @@ async def update_question(
         q.knowledge_point_ids = json.dumps(data.knowledge_point_ids)
     if data.tags is not None:
         q.tags = json.dumps(data.tags)
+    q.manually_modified = True
+    q.updated_by = user.id
     await db.flush()
     return success(await question_to_out(db, q))
 

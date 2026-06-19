@@ -8,13 +8,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import (
     auth_router,
     content_router,
+    document_questions_router,
     exam_router,
+    exam_tasks_router,
     grading_router,
     identity_router,
     learning_router,
     paper_router,
+    paper_versions_router,
     question_router,
     system_router,
+    statistics_router,
+    training_router,
+    workforce_router,
 )
 from app.config import settings
 
@@ -31,8 +37,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="智能出题与测评小程序 API",
-    description="文档解析、AI 出题、题库管理、组卷、考试、阅卷、学习分析一体化平台",
+    title="生产培训智能出题与考试管理 API",
+    description="培训资料解析、来源约束 AI 出题、版本化试卷、定向考试与车间成绩分析平台",
     version="1.0.0-rc.1",
     lifespan=lifespan,
 )
@@ -50,10 +56,16 @@ app.add_middleware(
 routers = [
     (auth_router, "/api"),
     (identity_router, "/api"),
+    (workforce_router, "/api"),
     (content_router, "/api"),
+    (training_router, "/api"),
     (question_router, "/api"),
+    (document_questions_router, "/api"),
     (paper_router, "/api"),
+    (paper_versions_router, "/api"),
     (exam_router, "/api"),
+    (exam_tasks_router, "/api"),
+    (statistics_router, "/api"),
     (grading_router, "/api"),
     (learning_router, "/api"),
     (system_router, "/api"),
