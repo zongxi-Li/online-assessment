@@ -1,13 +1,12 @@
 """认证路由"""
 
-import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import authenticate_user, get_current_user
+from app.core.deps import authenticate_user, get_current_user, normalized_role
 from app.core.security import create_access_token, create_refresh_token, decode_token
 from app.database import get_db
 from app.models.identity import User
@@ -17,19 +16,25 @@ from app.schemas.identity import LoginRequest, RefreshTokenRequest, UserOut, Wec
 router = APIRouter(prefix="/auth", tags=["认证"])
 
 
+def user_out(user: User) -> dict:
+    data = UserOut.model_validate(user).model_dump()
+    data["role_code"] = normalized_role(user)
+    return data
+
+
 @router.post("/login")
 async def login(req: LoginRequest, db: Annotated[AsyncSession, Depends(get_db)]):
     user = await authenticate_user(db, req.username, req.password)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
-    access = create_access_token(user.id, {"tenant": user.tenant_id, "role": user.role_code})
+    access = create_access_token(user.id, {"tenant": user.tenant_id, "role": normalized_role(user)})
     refresh = create_refresh_token(user.id)
     return success(
         {
             "access_token": access,
             "refresh_token": refresh,
             "token_type": "bearer",
-            "user": UserOut.model_validate(user).model_dump(),
+            "user": user_out(user),
         }
     )
 
@@ -57,30 +62,22 @@ async def wechat_login(req: WechatLoginRequest, db: Annotated[AsyncSession, Depe
             data = resp.json()
             openid = data.get("openid", openid)
 
-    # 查找或创建用户
+    # 微信身份必须由管理员预先绑定到正式工人账号，禁止产生无组织归属的临时账号。
     result = await db.execute(select(User).where(User.wechat_openid == openid))
     user = result.scalar_one_or_none()
     if user is None:
-        # Mock: 自动注册一个学生账号
-        user = User(
-            wechat_openid=openid,
-            display_name=f"微信用户_{openid[-6:]}",
-            user_type="student",
-            role_code="student",
-            tenant_id="default-tenant",
-            permissions=json.dumps(["exam.participate", "learning.read", "learning.update"]),
-        )
-        db.add(user)
-        await db.flush()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="微信身份尚未绑定工人账号")
+    if normalized_role(user) != "WORKER":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号不是工人账号")
 
-    access = create_access_token(user.id, {"tenant": user.tenant_id, "role": user.role_code})
+    access = create_access_token(user.id, {"tenant": user.tenant_id, "role": normalized_role(user)})
     refresh = create_refresh_token(user.id)
     return success(
         {
             "access_token": access,
             "refresh_token": refresh,
             "token_type": "bearer",
-            "user": UserOut.model_validate(user).model_dump(),
+            "user": user_out(user),
         }
     )
 
@@ -95,10 +92,10 @@ async def refresh_token(req: RefreshTokenRequest, db: Annotated[AsyncSession, De
     user = result.scalar_one_or_none()
     if user is None or user.status != "active":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
-    access = create_access_token(user.id, {"tenant": user.tenant_id, "role": user.role_code})
+    access = create_access_token(user.id, {"tenant": user.tenant_id, "role": normalized_role(user)})
     return success({"access_token": access, "token_type": "bearer"})
 
 
 @router.get("/me")
 async def get_me(user: Annotated[User, Depends(get_current_user)]):
-    return success(UserOut.model_validate(user).model_dump())
+    return success(user_out(user))

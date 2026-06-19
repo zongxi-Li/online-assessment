@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, require_roles
 from app.database import get_db
 from app.models.aiops import AICall, AITask
 from app.models.platform import AuditLog, Notification, SystemConfig
@@ -38,7 +38,7 @@ async def list_audit_logs(
     page_size: int = Query(20, ge=1, le=100),
     resource_type: str | None = None,
     action: str | None = None,
-    _: Annotated[CurrentUser, Depends(require_permission("audit.read"))] = None,
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
 ):
     query = select(AuditLog).where(AuditLog.tenant_id == user.tenant_id)
     if resource_type:
@@ -81,7 +81,7 @@ async def list_ai_tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     status: str | None = None,
-    _: Annotated[CurrentUser, Depends(require_permission("aiops.read"))] = None,
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
 ):
     query = select(AITask).where(AITask.tenant_id == user.tenant_id)
     if status:
@@ -122,7 +122,7 @@ async def list_ai_calls(
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    _: Annotated[CurrentUser, Depends(require_permission("aiops.read"))] = None,
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
 ):
     query = select(AICall).where(AICall.tenant_id == user.tenant_id)
     total_result = await db.execute(select(func.count()).select_from(query.subquery()))
@@ -217,7 +217,7 @@ async def mark_notification_read(
 async def list_configs(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[CurrentUser, Depends(require_permission("system.read"))] = None,
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
 ):
     result = await db.execute(select(SystemConfig))
     configs = result.scalars().all()
@@ -241,6 +241,7 @@ async def list_configs(
 async def dashboard(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))],
 ):
     """管理后台工作台 - 统计概览"""
     from app.models.content import Document, KnowledgePoint

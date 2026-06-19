@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, require_roles
 from app.core.security import hash_password
 from app.database import get_db
 from app.models.identity import Class, ClassMember, Organization, Role, Tenant, User
@@ -38,7 +38,7 @@ async def get_current_tenant(user: CurrentUser, db: Annotated[AsyncSession, Depe
 async def get_organization_tree(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_permission("org.read"))],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
     result = await db.execute(
         select(Organization).where(Organization.tenant_id == user.tenant_id).order_by(Organization.path)
@@ -52,7 +52,7 @@ async def create_organization(
     data: dict,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_permission("org.create"))],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
     org = Organization(
         tenant_id=user.tenant_id,
@@ -74,7 +74,7 @@ async def list_classes(
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    _: Annotated[User, Depends(require_permission("class.read"))] = None,
+    _: Annotated[User, Depends(require_roles("ADMIN"))] = None,
 ):
     query = select(Class).where(Class.tenant_id == user.tenant_id)
     total_result = await db.execute(select(func.count()).select_from(query.subquery()))
@@ -90,7 +90,7 @@ async def import_class_members(
     members: list[dict],
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_permission("class.manage"))],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
     added = 0
     for m in members:
@@ -111,7 +111,7 @@ async def list_users(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     keyword: str | None = None,
-    _: Annotated[User, Depends(require_permission("user.read"))] = None,
+    _: Annotated[User, Depends(require_roles("ADMIN"))] = None,
 ):
     query = select(User).where(User.tenant_id == user.tenant_id)
     if keyword:
@@ -133,27 +133,28 @@ async def create_user(
     data: UserCreate,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_permission("user.create"))],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
     existing = await db.execute(select(User).where(User.username == data.username))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="用户名已存在")
-    # 根据角色设置权限
+    requested_role = data.role_code or data.user_type
+    role_code = {
+        "ADMIN": "ADMIN",
+        "SUPER_ADMIN": "ADMIN",
+        "WORKSHOP_MANAGER": "WORKSHOP_MANAGER",
+        "TEACHER": "WORKSHOP_MANAGER",
+        "WORKER": "WORKER",
+        "STUDENT": "WORKER",
+    }.get(requested_role.upper())
+    if role_code is None:
+        raise HTTPException(status_code=422, detail="角色必须为 ADMIN、WORKSHOP_MANAGER 或 WORKER")
     role_perms = {
-        "admin": ["*"],
-        "teacher": ["exam.create", "exam.publish", "class.read", "class.manage", "question.read", "report.class"],
-        "question_writer": [
-            "content.create",
-            "content.parse",
-            "question.generate",
-            "question.create",
-            "question.edit",
-            "paper.create",
-        ],
-        "reviewer": ["question.review", "style.evaluate", "paper.review", "grading.review"],
-        "student": ["exam.participate", "learning.read", "learning.update"],
+        "ADMIN": ["*"],
+        "WORKSHOP_MANAGER": ["workshop.manage"],
+        "WORKER": ["exam.participate"],
     }
-    perms = role_perms.get(data.role_code or data.user_type, [])
+    user_type = {"ADMIN": "admin", "WORKSHOP_MANAGER": "workshop_manager", "WORKER": "worker"}[role_code]
     new_user = User(
         tenant_id=user.tenant_id,
         username=data.username,
@@ -161,10 +162,10 @@ async def create_user(
         email=data.email,
         phone=data.phone,
         hashed_password=hash_password(data.password),
-        user_type=data.user_type,
-        role_code=data.role_code or data.user_type,
+        user_type=user_type,
+        role_code=role_code,
         organization_id=data.organization_id,
-        permissions=json.dumps(perms),
+        permissions=json.dumps(role_perms[role_code]),
     )
     db.add(new_user)
     await db.flush()
@@ -177,7 +178,7 @@ async def update_user(
     data: UserUpdate,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_permission("user.update"))] = None,
+    _: Annotated[User, Depends(require_roles("ADMIN"))] = None,
 ):
     result = await db.execute(select(User).where(User.id == user_id, User.tenant_id == user.tenant_id))
     target = result.scalar_one_or_none()
@@ -193,8 +194,14 @@ async def update_user(
 async def list_roles(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
-    result = await db.execute(select(Role).where(Role.tenant_id == user.tenant_id))
+    result = await db.execute(
+        select(Role).where(
+            Role.tenant_id == user.tenant_id,
+            Role.code.in_(["ADMIN", "WORKSHOP_MANAGER", "WORKER"]),
+        )
+    )
     roles = result.scalars().all()
     items = []
     for r in roles:

@@ -46,7 +46,11 @@ def _document_out(document: Document) -> dict:
 
 
 @router.get("")
-async def list_training_documents(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+async def list_training_documents(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
     query = select(Document).where(
         Document.tenant_id == user.tenant_id, Document.deleted_at.is_(None), Document.enabled.is_(True)
     )
@@ -191,7 +195,10 @@ async def parse_training_document(
 
 @router.get("/{document_id}/parse-status")
 async def get_training_parse_status(
-    document_id: str, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     document = await db.scalar(
         select(Document).where(Document.id == document_id, Document.tenant_id == user.tenant_id)

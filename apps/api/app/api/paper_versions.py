@@ -80,7 +80,11 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
 
 
 @router.get("/paper-versions")
-async def list_paper_versions(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+async def list_paper_versions(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
     query = select(PaperVersion).where(
         PaperVersion.tenant_id == user.tenant_id, PaperVersion.deleted_at.is_(None)
     )
@@ -173,14 +177,20 @@ async def create_paper_version(
 
 @router.get("/paper-versions/{version_id}")
 async def get_paper_version(
-    version_id: str, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     return success(await _version_detail(db, await _get_version(db, user, version_id)))
 
 
 @router.get("/paper-versions/{version_id}/preview")
 async def preview_paper_version(
-    version_id: str, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     return success(await _version_detail(db, await _get_version(db, user, version_id)))
 

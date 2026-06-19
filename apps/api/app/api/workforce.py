@@ -34,6 +34,22 @@ def _record(obj) -> dict:
     return {column.name: getattr(obj, column.name) for column in obj.__table__.columns if column.name != "hashed_password"}
 
 
+def _person_record(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "employee_no": user.employee_no,
+        "phone": user.phone,
+        "workshop_id": user.workshop_id,
+        "team_id": user.team_id,
+        "position_id": user.position_id,
+        "role_code": user.role_code,
+        "status": user.status,
+        "created_at": user.created_at,
+    }
+
+
 async def _get_workshop(db: AsyncSession, user: User, workshop_id: str) -> Workshop:
     result = await db.execute(
         select(Workshop).where(
@@ -50,7 +66,11 @@ async def _get_workshop(db: AsyncSession, user: User, workshop_id: str) -> Works
 
 
 @router.get("/workshops")
-async def list_workshops(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+async def list_workshops(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
     query = select(Workshop).where(Workshop.tenant_id == user.tenant_id, Workshop.deleted_at.is_(None))
     query = apply_workshop_scope(query, Workshop.id, user)
     rows = (await db.execute(query.order_by(Workshop.name))).scalars().all()
@@ -89,6 +109,7 @@ async def create_workshop(
 async def list_teams(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
     workshop_id: str | None = None,
 ):
     query = select(Team).where(Team.tenant_id == user.tenant_id, Team.deleted_at.is_(None))
@@ -116,7 +137,11 @@ async def create_team(
 
 
 @router.get("/positions")
-async def list_positions(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+async def list_positions(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
     rows = (
         await db.execute(
             select(Position).where(Position.tenant_id == user.tenant_id, Position.deleted_at.is_(None))
@@ -130,7 +155,7 @@ async def create_position(
     data: PositionCreate,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
     position = Position(tenant_id=user.tenant_id, created_by=user.id, **data.model_dump())
     db.add(position)
@@ -185,7 +210,23 @@ async def create_workshop_manager(
     if workshop:
         workshop.manager_id = manager.id
     add_audit_log(db, user, "create", "workshop_manager", manager.id, after=_record(manager))
-    return success(_record(manager))
+    return success(_person_record(manager))
+
+
+@router.get("/workshop-managers")
+async def list_workshop_managers(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
+):
+    query = select(User).where(
+        User.tenant_id == user.tenant_id,
+        User.role_code.in_(["WORKSHOP_MANAGER", "workshop_manager", "teacher"]),
+        User.deleted_at.is_(None),
+    )
+    query = apply_workshop_scope(query, User.workshop_id, user)
+    rows = (await db.execute(query.order_by(User.display_name))).scalars().all()
+    return success([_person_record(row) for row in rows])
 
 
 @router.get("/workers")
@@ -196,6 +237,7 @@ async def list_workers(
     team_id: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))] = None,
 ):
     query = select(User).where(
         User.tenant_id == user.tenant_id,
@@ -210,7 +252,7 @@ async def list_workers(
         query = query.where(User.team_id == team_id)
     total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = (await db.execute(query.offset((page - 1) * page_size).limit(page_size))).scalars().all()
-    return success(paginate([_record(row) for row in rows], total, page, page_size))
+    return success(paginate([_person_record(row) for row in rows], total, page, page_size))
 
 
 @router.post("/workers")
@@ -222,7 +264,7 @@ async def create_worker(
 ):
     worker = await _create_person(db, user, data)
     add_audit_log(db, user, "create", "worker", worker.id, after=_record(worker))
-    return success(_record(worker))
+    return success(_person_record(worker))
 
 
 @router.post("/workers/batch-import")
@@ -236,7 +278,7 @@ async def batch_import_workers(
     for item in data.workers:
         created.append(await _create_person(db, user, item))
     add_audit_log(db, user, "batch_import", "worker", None, after={"count": len(created)})
-    return success({"created": len(created), "items": [_record(row) for row in created]})
+    return success({"created": len(created), "items": [_person_record(row) for row in created]})
 
 
 @router.patch("/workers/{worker_id}")
@@ -254,9 +296,17 @@ async def update_worker(
     values = data.model_dump(exclude_unset=True)
     target_workshop = values.get("workshop_id", worker.workshop_id)
     ensure_workshop_access(user, target_workshop)
+    if values.get("team_id"):
+        team = await db.get(Team, values["team_id"])
+        if team is None or team.tenant_id != user.tenant_id or team.workshop_id != target_workshop:
+            raise HTTPException(status_code=400, detail="班组不属于所选车间")
+    if values.get("position_id"):
+        position = await db.get(Position, values["position_id"])
+        if position is None or position.tenant_id != user.tenant_id:
+            raise HTTPException(status_code=400, detail="岗位不存在")
     before = _record(worker)
     for key, value in values.items():
         setattr(worker, key, value)
     worker.updated_by = user.id
     add_audit_log(db, user, "update", "worker", worker.id, before=before, after=_record(worker))
-    return success(_record(worker))
+    return success(_person_record(worker))

@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 class LoginRequest(BaseModel):
@@ -26,7 +26,7 @@ class UserCreate(BaseModel):
     display_name: str
     email: str | None = None
     phone: str | None = None
-    user_type: str = "student"
+    user_type: str = "worker"
     role_code: str | None = None
     organization_id: str | None = None
 
@@ -64,7 +64,11 @@ class UserOut(BaseModel):
     is_super_admin: bool
     tenant_id: str
     organization_id: str | None
-    permissions: list[str] = []
+    workshop_id: str | None = None
+    team_id: str | None = None
+    position_id: str | None = None
+    employee_no: str | None = None
+    permissions: list[str] = Field(default_factory=list)
     created_at: datetime | None = None
 
     @field_validator("permissions", mode="before")
@@ -111,7 +115,7 @@ class RoleOut(BaseModel):
     name: str
     code: str
     description: str | None
-    permissions: list[str] = []
+    permissions: list[str] = Field(default_factory=list)
     is_system: bool
 
     @field_validator("permissions", mode="before")

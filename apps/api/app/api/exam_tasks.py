@@ -222,7 +222,11 @@ async def create_exam_task(
 
 
 @router.get("/exam-tasks")
-async def list_exam_tasks(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+async def list_exam_tasks(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
     query = select(Exam).where(
         Exam.tenant_id == user.tenant_id, Exam.paper_version_id.is_not(None), Exam.deleted_at.is_(None)
     )
@@ -249,7 +253,11 @@ async def close_exam_task(
 
 
 @router.get("/worker/exams")
-async def worker_exam_list(user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+async def worker_exam_list(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
+):
     rows = (
         await db.execute(
             select(ExamParticipant, Exam)
@@ -301,7 +309,7 @@ async def start_worker_exam(
     exam_id: str,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles("WORKER", "ADMIN"))],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     exam = await _get_task(db, user, exam_id)
     participant = await db.scalar(
@@ -411,6 +419,7 @@ async def save_worker_answers(
     data: SnapshotAnswerBatch,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     attempt = await db.scalar(
         select(ExamAttempt).where(ExamAttempt.id == attempt_id, ExamAttempt.tenant_id == user.tenant_id)
@@ -461,6 +470,7 @@ async def submit_worker_exam(
     data: SnapshotSubmit,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     attempt = await db.scalar(
         select(ExamAttempt).where(ExamAttempt.id == attempt_id, ExamAttempt.tenant_id == user.tenant_id)
@@ -497,7 +507,10 @@ async def submit_worker_exam(
 
 @router.get("/worker/attempts/{attempt_id}/result")
 async def get_worker_result(
-    attempt_id: str, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+    attempt_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     attempt = await db.get(ExamAttempt, attempt_id)
     if attempt is None or attempt.tenant_id != user.tenant_id:

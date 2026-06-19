@@ -66,6 +66,8 @@ async def test_workshop_manager_scope(auth_client):
     token = await _login(auth_client, "manager-w1", "manager123")
     auth_client.headers["Authorization"] = f"Bearer {token}"
 
+    me = await auth_client.get("/api/auth/me")
+    assert me.json()["data"]["role_code"] == "WORKSHOP_MANAGER"
     workshops = await auth_client.get("/api/workshops")
     assert [item["id"] for item in workshops.json()["data"]] == [first_id]
     own_team = await auth_client.post(
@@ -76,6 +78,10 @@ async def test_workshop_manager_scope(auth_client):
         "/api/teams", json={"workshop_id": second_id, "name": "越权班组", "code": "X"}
     )
     assert cross_team.status_code == 403
+    assert (await auth_client.post("/api/positions", json={"name": "全局岗位", "code": "GLOBAL"})).status_code == 403
+    assert (await auth_client.get("/api/workshop-managers")).status_code == 403
+    assert (await auth_client.get("/api/users")).status_code == 403
+    assert (await auth_client.get("/api/system/configs")).status_code == 403
 
 
 @pytest.mark.asyncio
@@ -168,6 +174,11 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
 
     worker_token = await _login(auth_client, "worker-001", "worker123")
     auth_client.headers["Authorization"] = f"Bearer {worker_token}"
+    worker_me = await auth_client.get("/api/auth/me")
+    assert worker_me.json()["data"]["role_code"] == "WORKER"
+    assert (await auth_client.get("/api/workshops")).status_code == 403
+    assert (await auth_client.get("/api/exam-tasks")).status_code == 403
+    assert (await auth_client.get("/api/training-documents")).status_code == 403
     worker_exams = await auth_client.get("/api/worker/exams")
     assert [item["id"] for item in worker_exams.json()["data"]] == [exam_id]
     started = await auth_client.post(f"/api/worker/exams/{exam_id}/start")
