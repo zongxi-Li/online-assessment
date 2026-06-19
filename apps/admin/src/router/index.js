@@ -83,7 +83,7 @@ const routes = [
         path: 'system',
         name: 'System',
         component: () => import('@/views/system/Index.vue'),
-        meta: { title: '系统管理', icon: 'Setting' },
+        meta: { title: '系统管理', icon: 'Setting', roles: ['ADMIN'] },
       },
     ],
   },
@@ -98,7 +98,7 @@ const router = createRouter({
   routes,
 })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
   if (to.meta.public) {
     if (userStore.isLoggedIn && to.name === 'Login') {
@@ -111,9 +111,21 @@ router.beforeEach((to, from, next) => {
 
   if (!userStore.isLoggedIn) {
     next('/login')
-  } else {
-    next()
+    return
   }
+  if (!userStore.userInfo) {
+    try { await userStore.fetchUserInfo() } catch { userStore.logout(); next('/login'); return }
+  }
+  if (!userStore.isManagementRole) {
+    userStore.logout()
+    next({ path: '/login', query: { reason: 'worker' } })
+    return
+  }
+  if (to.meta.roles && !to.meta.roles.includes(userStore.normalizedRole)) {
+    next('/dashboard')
+    return
+  }
+  next()
 })
 
 export default router

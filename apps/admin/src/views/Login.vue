@@ -3,8 +3,8 @@
     <el-card class="login-card">
       <template #header>
         <div class="login-header">
-          <h2>智能出题与测评系统</h2>
-          <p>管理后台</p>
+          <h2>生产培训考试系统</h2>
+          <p>系统管理员与车间负责人管理端</p>
         </div>
       </template>
       <el-form ref="formRef" :model="form" :rules="rules" label-width="0" @submit.prevent="handleLogin">
@@ -20,11 +20,7 @@
           </el-button>
         </el-form-item>
       </el-form>
-      <div class="demo-tips">
-        <el-divider>演示账号</el-divider>
-        <p>管理员: admin / admin123456</p>
-        <p>教师: teacher / teacher123</p>
-      </div>
+      <div class="login-note">工人账号请在微信小程序登录</div>
     </el-card>
   </div>
 </template>
@@ -42,8 +38,8 @@ const formRef = ref()
 const loading = ref(false)
 
 const form = reactive({
-  username: 'admin',
-  password: 'admin123456',
+  username: '',
+  password: '',
 })
 
 const rules = {
@@ -58,6 +54,11 @@ async function handleLogin() {
     loading.value = true
     try {
       await userStore.login(form)
+      if (!userStore.isManagementRole) {
+        userStore.logout()
+        ElMessage.warning('工人账号请使用微信小程序答题')
+        return
+      }
       ElMessage.success('登录成功')
       router.push('/dashboard')
     } catch (e) {
@@ -75,7 +76,7 @@ async function handleLogin() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: #eef2f5;
 }
 .login-card {
   width: 420px;
@@ -91,13 +92,12 @@ async function handleLogin() {
   color: #909399;
   font-size: 14px;
 }
-.demo-tips {
+.login-note {
   text-align: center;
-  color: #909399;
+  color: #606266;
   font-size: 13px;
-}
-.demo-tips p {
-  margin: 4px 0;
+  border-top: 1px solid #ebeef5;
+  padding-top: 16px;
 }
 
 @media (max-width: 768px) {

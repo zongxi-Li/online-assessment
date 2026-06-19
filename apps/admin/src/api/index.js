@@ -58,6 +58,8 @@ export const listPositions = () => request.get('/positions')
 export const createPosition = (data) => request.post('/positions', data)
 export const listWorkers = (params) => request.get('/workers', { params })
 export const createWorker = (data) => request.post('/workers', data)
+export const listWorkshopManagers = () => request.get('/workshop-managers')
+export const createWorkshopManager = (data) => request.post('/workshop-managers', data)
 export const updateWorker = (id, data) => request.patch(`/workers/${id}`, data)
 export const batchImportWorkers = (data) => request.post('/workers/batch-import', data)
 

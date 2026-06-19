@@ -1,7 +1,7 @@
 .profile-header {
   display: flex;
   align-items: center;
-  background: linear-gradient(135deg, #4A90D9, #357ABD);
+  background: #386a8c;
   border-radius: 16rpx;
   padding: 40rpx 30rpx;
   margin-bottom: 24rpx;
@@ -58,11 +58,6 @@
 
 .menu-item:last-child {
   border-bottom: none;
-}
-
-.menu-icon {
-  font-size: 36rpx;
-  margin-right: 20rpx;
 }
 
 .menu-text {

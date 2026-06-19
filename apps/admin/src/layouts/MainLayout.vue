@@ -64,6 +64,7 @@
             <span class="user-info">
               <el-avatar :size="32" icon="UserFilled" />
               <span class="username">{{ userStore.userInfo?.display_name || '用户' }}</span>
+              <el-tag class="role-tag" size="small" effect="plain">{{ roleLabel }}</el-tag>
               <el-icon><ArrowDown /></el-icon>
             </span>
             <template #dropdown>
@@ -99,11 +100,12 @@ const userStore = useUserStore()
 const isCollapse = ref(false)
 const isMobile = ref(false)
 const mobileMenuVisible = ref(false)
+const roleLabel = computed(() => userStore.normalizedRole === 'ADMIN' ? '系统管理员' : '车间负责人')
 
 const menuItems = computed(() => {
   const mainRoute = router.options.routes.find(r => r.path === '/')
   return (mainRoute?.children || [])
-    .filter(c => !c.meta?.hidden)
+    .filter(c => !c.meta?.hidden && (!c.meta?.roles || c.meta.roles.includes(userStore.normalizedRole)))
     .map(c => ({
       path: c.path.startsWith('/') ? c.path : `/${c.path}`,
       title: c.meta?.title || c.name,
@@ -280,6 +282,10 @@ onBeforeUnmount(() => {
   }
 
   .username {
+    display: none;
+  }
+
+  .role-tag {
     display: none;
   }
 

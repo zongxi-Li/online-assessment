@@ -6,7 +6,7 @@
     </view>
     <view class="user-detail">
       <text class="username">{{userInfo.display_name || '用户'}}</text>
-      <text class="user-type">{{userInfo.user_type === 'student' ? '学生' : (userInfo.user_type === 'teacher' ? '教师' : '管理员')}}</text>
+      <text class="user-type">{{roleLabel}}{{userInfo.employee_no ? ' · 工号 ' + userInfo.employee_no : ''}}</text>
     </view>
   </view>
 
@@ -19,7 +19,6 @@
       bindtap="handleMenu"
       data-url="{{item.url}}"
     >
-      <text class="menu-icon">{{item.icon}}</text>
       <text class="menu-text">{{item.text}}</text>
       <text class="menu-arrow">></text>
     </view>

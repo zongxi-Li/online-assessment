@@ -4,31 +4,30 @@ const api = require('../../utils/api')
 Page({
   data: {
     userInfo: null,
+    roleLabel: '工人',
     menuItems: [
-      { icon: '📋', text: '我的考试', url: '/pages/home/home' },
-      { icon: '📝', text: '练习记录', url: '/pages/practice/practice' },
-      { icon: '❌', text: '错题本', url: '/pages/wrong/wrong' },
-      { icon: '📊', text: '学习报告', url: '/pages/report/report' },
-      { icon: '⚙️', text: '设置', url: '' },
-      { icon: '❓', text: '关于', url: '' },
+      { text: '我的考试', url: '/pages/home/home' },
     ],
   },
 
   onShow() {
     if (!api.checkLogin()) return
-    this.setData({ userInfo: app.globalData.userInfo })
+    const userInfo = app.globalData.userInfo
+    if (userInfo?.role_code !== 'WORKER') {
+      wx.redirectTo({ url: '/pages/login/login' })
+      return
+    }
+    this.setData({ userInfo, roleLabel: '工人' })
   },
 
   handleMenu(e) {
     const url = e.currentTarget.dataset.url
     if (url) {
-      if (url.includes('home') || url.includes('practice') || url.includes('wrong')) {
+      if (url.includes('home')) {
         wx.switchTab({ url })
       } else {
         wx.navigateTo({ url })
       }
-    } else {
-      wx.showToast({ title: '功能开发中', icon: 'none' })
     }
   },
 

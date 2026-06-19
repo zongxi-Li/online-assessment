@@ -1,7 +1,7 @@
 <view class="login-page">
   <view class="logo">
-    <text class="logo-title">智能出题与测评</text>
-    <text class="logo-subtitle">学生端</text>
+    <text class="logo-title">生产培训考试</text>
+    <text class="logo-subtitle">工人答题端</text>
   </view>
 
   <view class="form">
@@ -14,7 +14,5 @@
     <button class="btn-primary" bindtap="handleLogin" loading="{{loading}}" disabled="{{loading}}">登 录</button>
   </view>
 
-  <view class="tips">
-    <text>演示账号: student / student123</text>
-  </view>
+  <view class="tips"><text>请使用工号账号登录</text></view>
 </view>

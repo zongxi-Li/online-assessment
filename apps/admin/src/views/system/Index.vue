@@ -12,7 +12,7 @@
             <el-descriptions-item label="Redis">已连接</el-descriptions-item>
             <el-descriptions-item label="MinIO">已连接</el-descriptions-item>
             <el-descriptions-item label="Celery Worker">运行中</el-descriptions-item>
-            <el-descriptions-item label="AI 网关">Mock 模式</el-descriptions-item>
+            <el-descriptions-item label="AI 网关">{{ health.ai_mode === 'real' ? '真实模型' : 'Mock 模式' }}</el-descriptions-item>
           </el-descriptions>
         </el-card>
       </el-col>
@@ -51,18 +51,20 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import { listAuditLogs, listAiTasks } from '@/api'
+import { getSystemHealth, listAuditLogs, listAiTasks } from '@/api'
 
 const loading = ref(false)
 const logLoading = ref(false)
 const aiTasks = ref([])
 const auditLogs = ref([])
+const health = ref({})
 
 function taskStatusType(s) {
   return { success: 'success', failed: 'danger', pending: 'warning', running: 'primary' }[s] || 'info'
 }
 
 async function loadData() {
+  try { health.value = (await getSystemHealth()).data || {} } catch { health.value = {} }
   loading.value = true
   try {
     const res = await listAiTasks({ page: 1, page_size: 20 })
