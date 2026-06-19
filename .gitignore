@@ -45,6 +45,8 @@ Thumbs.db
 htmlcov/
 .pytest_cache/
 coverage/
+.playwright-cli/
+output/playwright/
 
 # Docker
 infra/docker/data/
