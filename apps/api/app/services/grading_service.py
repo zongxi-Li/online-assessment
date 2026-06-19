@@ -40,7 +40,7 @@ def grade_objective(
     except (json.JSONDecodeError, TypeError):
         return False, 0.0
 
-    if question_type == "single_choice":
+    if question_type in {"single_choice", "scenario_choice"}:
         correct_keys = correct.get("selected_keys", [])
         student_keys = student.get("selected_keys", []) if isinstance(student, dict) else student
         is_correct = set(correct_keys) == set(student_keys) if student_keys else False
@@ -106,6 +106,22 @@ def grade_objective(
     return False, 0.0
 
 
+def _answer_is_empty(question_type: str, answer: object) -> bool:
+    if answer in ({}, [], "", None):
+        return True
+    if not isinstance(answer, dict):
+        return not bool(answer)
+    if question_type == "true_false":
+        return "value" not in answer or answer["value"] is None
+    if question_type in {"single_choice", "multiple_choice", "scenario_choice"}:
+        return not answer.get("selected_keys")
+    if question_type == "fill_blank":
+        return not any(str(value).strip() for value in answer.get("blanks", []))
+    if question_type == "ordering":
+        return not answer.get("order", answer.get("selected_keys", []))
+    return not any(value is not None and value != "" for value in answer.values())
+
+
 async def grade_snapshot_attempt(db: AsyncSession, attempt: ExamAttempt, exam: Exam) -> ExamResult:
     """Grade from the immutable exam snapshot; repeated calls return the persisted result."""
     existing = await db.scalar(select(ExamResult).where(ExamResult.attempt_id == attempt.id))
@@ -134,9 +150,7 @@ async def grade_snapshot_attempt(db: AsyncSession, attempt: ExamAttempt, exam: E
             parsed_student = json.loads(raw_student) if isinstance(raw_student, str) else raw_student
         except json.JSONDecodeError:
             parsed_student = {}
-        is_unanswered = parsed_student in ({}, [], "", None) or all(
-            not value for value in parsed_student.values()
-        ) if isinstance(parsed_student, dict) else not parsed_student
+        is_unanswered = _answer_is_empty(question["question_type"], parsed_student)
         if is_unanswered:
             is_correct, ratio = False, 0.0
             unanswered_count += 1

@@ -14,6 +14,12 @@ async def _login(client, username: str, password: str) -> str:
 
 
 def test_objective_grading_modes_and_normalization():
+    assert grade_objective("true_false", {"value": False}, {"value": False}) == (True, 1)
+    assert grade_objective(
+        "scenario_choice",
+        {"selected_keys": ["A"]},
+        {"selected_keys": ["A"]},
+    ) == (True, 1)
     correct, ratio = grade_objective(
         "fill_blank",
         {"blanks": ["10 mm"]},
