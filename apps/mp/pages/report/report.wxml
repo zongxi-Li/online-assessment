@@ -1,56 +1,8 @@
-<view class="container">
-  <!-- 统计概览 -->
-  <view class="stats-card">
-    <view class="stat-row">
-      <view class="stat-item">
-        <text class="stat-value">{{stats.totalQuestions}}</text>
-        <text class="stat-label">总做题数</text>
-      </view>
-      <view class="stat-item">
-        <text class="stat-value">{{(stats.correctRate * 100).toFixed(0)}}%</text>
-        <text class="stat-label">正确率</text>
-      </view>
-    </view>
-    <view class="stat-row">
-      <view class="stat-item">
-        <text class="stat-value">{{stats.studyDays}}</text>
-        <text class="stat-label">学习天数</text>
-      </view>
-      <view class="stat-item">
-        <text class="stat-value">{{stats.masteredCount}}</text>
-        <text class="stat-label">已掌握</text>
-      </view>
-    </view>
-  </view>
-
-  <!-- 学习报告 -->
-  <view class="section">
-    <text class="section-title">学习报告</text>
-    <view wx:if="{{reports.length === 0}}" class="empty">暂无报告</view>
-    <view wx:for="{{reports}}" wx:key="id" class="report-card">
-      <view class="report-header">
-        <text class="report-title">{{item.title}}</text>
-        <text class="report-date">{{item.period_start}} ~ {{item.period_end}}</text>
-      </view>
-      <view class="report-stats">
-        <text>做题: {{item.total_questions}}</text>
-        <text>正确率: {{(item.correct_rate * 100).toFixed(1)}}%</text>
-      </view>
-      <view class="report-summary">{{item.summary}}</view>
-    </view>
-  </view>
-
-  <!-- 推荐练习 -->
-  <view class="section">
-    <text class="section-title">推荐练习</text>
-    <view wx:if="{{recommendations.length === 0}}" class="empty">暂无推荐</view>
-    <view wx:for="{{recommendations}}" wx:key="id" class="rec-card">
-      <view class="rec-header">
-        <text class="tag tag-blue">{{item.question_type}}</text>
-        <text class="rec-difficulty">难度: {{item.difficulty}}</text>
-      </view>
-      <view class="rec-stem">{{item.stem}}</view>
-      <view class="rec-reason">{{item.reason}}</view>
-    </view>
-  </view>
+<view class="result-page" wx:if="{{result && result.result_visible}}">
+  <view class="result-summary"><text class="result-label">考试成绩</text><text class="result-score">{{result.score}}<small> / {{result.max_score}}</small></text><text class="result-status {{result.is_passed ? 'passed' : 'failed'}}">{{result.is_passed ? '合格' : '不合格'}}</text></view>
+  <view class="result-metrics"><view><strong>{{result.correct_count}}</strong><text>答对</text></view><view><strong>{{result.wrong_count}}</strong><text>答错</text></view><view><strong>{{result.unanswered_count}}</strong><text>未答</text></view><view><strong>{{result.accuracy}}%</strong><text>正确率</text></view></view>
+  <view class="analysis" wx:if="{{result.questions}}"><text class="section-title">答题解析</text><view wx:for="{{result.questions}}" wx:key="paper_question_id" class="analysis-item"><view class="analysis-head"><text>第 {{index+1}} 题</text><text class="{{item.is_correct ? 'correct' : 'wrong'}}">{{item.score}} / {{item.max_score}} 分</text></view><text class="analysis-line">你的答案：{{item.student_answer}}</text><text class="analysis-line">标准答案：{{item.correct_answer}}</text><text class="analysis-text" wx:if="{{item.analysis}}">{{item.analysis}}</text></view></view>
+  <button class="home-button" bindtap="backHome">返回考试列表</button>
 </view>
+<view wx:elif="{{result && !result.result_visible}}" class="pending"><text>试卷已提交</text><text>成绩将在考试结束后公布</text><button bindtap="backHome">返回首页</button></view>
+<view wx:else class="pending">正在计算成绩...</view>

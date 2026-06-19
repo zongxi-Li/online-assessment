@@ -1,73 +1,27 @@
 const api = require('../../utils/api')
 
 Page({
-  data: {
-    userInfo: null,
-    exams: [],
-    stats: {
-      totalExams: 0,
-      completedExams: 0,
-      wrongCount: 0,
-      avgScore: 0,
-    },
-    loading: false,
-  },
-
-  onLoad() {
-    if (!api.checkLogin()) return
-  },
-
-  onShow() {
-    if (!api.checkLogin()) return
-    const app = getApp()
-    this.setData({ userInfo: app.globalData.userInfo })
-    this.loadData()
-  },
-
+  data: { userInfo: null, activeTab: 'pending', tabs: [{key:'pending',label:'待考试'},{key:'answering',label:'进行中'},{key:'completed',label:'已完成'}], exams: [], filteredExams: [], loading: false },
+  onLoad() { if (!api.checkLogin()) return },
+  onShow() { if (!api.checkLogin()) return; this.setData({ userInfo: getApp().globalData.userInfo }); this.loadData() },
   async loadData() {
     this.setData({ loading: true })
-    try {
-      // 获取我的考试列表
-      const res = await api.get('/me/exams')
-      const exams = res.data || []
-      this.setData({
-        exams: exams.slice(0, 5),
-        'stats.totalExams': exams.length,
-      })
-    } catch (e) {
-      // 使用演示数据
-      this.setData({
-        exams: [
-          { id: '1', name: '2024期末模拟考试', exam_type: 'formal', status: 'published', duration_minutes: 120 },
-          { id: '2', name: '单元练习 - 第一章', exam_type: 'practice', status: 'published', duration_minutes: 30 },
-        ],
-        'stats.totalExams': 2,
-      })
-    } finally {
-      this.setData({ loading: false })
-    }
+    try { const res = await api.get('/worker/exams'); this.setData({ exams: res.data || [] }); this.applyFilter() }
+    catch (e) { this.setData({ exams: [], filteredExams: [] }) }
+    finally { this.setData({ loading: false }); wx.stopPullDownRefresh() }
   },
-
-  goExam(e) {
-    const id = e.currentTarget.dataset.id
-    wx.navigateTo({ url: `/pages/exam/exam?id=${id}` })
+  selectTab(e) { this.setData({ activeTab: e.currentTarget.dataset.key }); this.applyFilter() },
+  applyFilter() {
+    const key = this.data.activeTab
+    const filtered = this.data.exams.filter(item => key === 'completed'
+      ? ['PASSED','FAILED','GRADED','SUBMITTED'].includes(item.participant_status)
+      : key === 'answering' ? item.participant_status === 'ANSWERING' : item.participant_status === 'NOT_STARTED')
+    this.setData({ filteredExams: filtered })
   },
-
-  goPractice() {
-    wx.switchTab({ url: '/pages/practice/practice' })
+  openExam(e) {
+    const item = this.data.filteredExams[e.currentTarget.dataset.index]
+    if (item.result?.attempt_id) wx.navigateTo({ url: `/pages/report/report?attemptId=${item.result.attempt_id}` })
+    else wx.navigateTo({ url: `/pages/exam/exam?id=${item.id}` })
   },
-
-  goWrong() {
-    wx.switchTab({ url: '/pages/wrong/wrong' })
-  },
-
-  goReport() {
-    wx.navigateTo({ url: '/pages/report/report' })
-  },
-
-  onPullDownRefresh() {
-    this.loadData().then(() => {
-      wx.stopPullDownRefresh()
-    })
-  },
+  onPullDownRefresh() { this.loadData() },
 })

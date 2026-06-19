@@ -1,145 +1,27 @@
 const api = require('../../utils/api')
 
 Page({
-  data: {
-    examId: '',
-    attemptId: '',
-    exam: null,
-    questions: [],
-    currentIndex: 0,
-    answers: {},
-    remainingSeconds: 0,
-    loading: false,
-    submitted: false,
-  },
-
-  onLoad(options) {
-    if (!api.checkLogin()) return
-    this.setData({ examId: options.id })
-    this.startExam()
-  },
-
+  data: { examId:'', attemptId:'', questions:[], currentIndex:0, answers:{}, remainingSeconds:0, loading:false, submitted:false, clientSeq:0 },
+  onLoad(options) { if (!api.checkLogin()) return; this.setData({ examId: options.id }); this.startExam(); this.networkListener = status => { if (status.isConnected) this.flushAnswers() }; wx.onNetworkStatusChange(this.networkListener) },
   async startExam() {
-    this.setData({ loading: true })
+    this.setData({loading:true})
     try {
-      // 创建考试尝试
-      const res = await api.post(`/exams/${this.data.examId}/attempts`)
-      const attemptId = res.data.id
-      this.setData({ attemptId })
-
-      // 获取尝试详情
-      const detailRes = await api.get(`/attempts/${attemptId}`)
-      const detail = detailRes.data
-      this.setData({
-        exam: detail.exam,
-        questions: detail.questions,
-        remainingSeconds: detail.remaining_seconds || 7200,
-      })
-
-      // 开始倒计时
-      this.startTimer()
-    } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' })
-    } finally {
-      this.setData({ loading: false })
-    }
+      const res=await api.post(`/worker/exams/${this.data.examId}/start`), detail=res.data, answers={}
+      detail.questions.forEach((item,index)=>{ const saved=detail.saved_answers[item.paper_question_id]; if(saved&&Object.keys(saved).length)answers[index]=saved })
+      const deadline=new Date(detail.deadline).getTime(), remaining=Math.max(0,Math.floor((deadline-Date.now())/1000))
+      this.setData({attemptId:detail.attempt_id,questions:detail.questions,answers,remainingSeconds:remaining}); this.startTimer()
+    } catch(e) { wx.showToast({title:'考试暂不可用',icon:'none'}) } finally { this.setData({loading:false}) }
   },
-
-  startTimer() {
-    this.timer = setInterval(() => {
-      if (this.data.remainingSeconds > 0) {
-        this.setData({ remainingSeconds: this.data.remainingSeconds - 1 })
-      } else {
-        clearInterval(this.timer)
-        this.handleSubmit()
-      }
-    }, 1000)
-  },
-
-  onAnswerInput(e) {
-    const { index } = e.currentTarget.dataset
-    const value = e.detail.value
-    this.setData({ [`answers.${index}`]: value })
-  },
-
-  onSelectOption(e) {
-    const { questionIndex, optionKey } = e.currentTarget.dataset
-    const question = this.data.questions[questionIndex]
-    if (question.question.question_type === 'single_choice') {
-      this.setData({ [`answers.${questionIndex}`]: { selected_keys: [optionKey] } })
-    } else if (question.question.question_type === 'multiple_choice') {
-      const current = this.data.answers[questionIndex] || { selected_keys: [] }
-      let keys = current.selected_keys || []
-      if (keys.includes(optionKey)) {
-        keys = keys.filter(k => k !== optionKey)
-      } else {
-        keys.push(optionKey)
-      }
-      this.setData({ [`answers.${questionIndex}`]: { selected_keys: keys } })
-    }
-  },
-
-  async saveAnswer(index) {
-    const answer = this.data.answers[index]
-    if (!answer) return
-    const question = this.data.questions[index]
-    try {
-      await api.put(`/attempts/${this.data.attemptId}/answers/${question.item_id}`, { answer })
-    } catch (e) {
-      // 静默失败
-    }
-  },
-
-  prevQuestion() {
-    if (this.data.currentIndex > 0) {
-      this.saveAnswer(this.data.currentIndex)
-      this.setData({ currentIndex: this.data.currentIndex - 1 })
-    }
-  },
-
-  nextQuestion() {
-    if (this.data.currentIndex < this.data.questions.length - 1) {
-      this.saveAnswer(this.data.currentIndex)
-      this.setData({ currentIndex: this.data.currentIndex + 1 })
-    }
-  },
-
-  async handleSubmit() {
-    if (this.data.submitted) return
-    if (this.timer) clearInterval(this.timer)
-
-    wx.showModal({
-      title: '确认交卷',
-      content: '确定要提交考试吗？',
-      success: async (res) => {
-        if (res.confirm) {
-          await this.doSubmit()
-        } else {
-          this.startTimer()
-        }
-      },
-    })
-  },
-
-  async doSubmit() {
-    this.setData({ loading: true, submitted: true })
-    try {
-      // 保存最后一题
-      await this.saveAnswer(this.data.currentIndex)
-      // 提交
-      const res = await api.post(`/attempts/${this.data.attemptId}/submit`, {})
-      wx.showToast({ title: '提交成功', icon: 'success' })
-      setTimeout(() => {
-        wx.redirectTo({ url: '/pages/report/report' })
-      }, 1500)
-    } catch (e) {
-      this.setData({ submitted: false })
-    } finally {
-      this.setData({ loading: false })
-    }
-  },
-
-  onUnload() {
-    if (this.timer) clearInterval(this.timer)
-  },
+  startTimer() { if(this.timer)clearInterval(this.timer); this.timer=setInterval(()=>{const left=this.data.remainingSeconds-1;if(left<=0){clearInterval(this.timer);this.setData({remainingSeconds:0});this.doSubmit(true)}else this.setData({remainingSeconds:left})},1000) },
+  queueSave(index,answer) { const seq=this.data.clientSeq+1; this.setData({[`answers.${index}`]:answer,clientSeq:seq}); clearTimeout(this.saveTimer); this.saveTimer=setTimeout(()=>this.saveAnswer(index,seq),600) },
+  onSelectOption(e) { const index=e.currentTarget.dataset.index,key=e.currentTarget.dataset.key,q=this.data.questions[index].question,type=q.question_type,current=this.data.answers[index]||{selected_keys:[]};let keys=current.selected_keys||[];if(type==='single_choice'||type==='scenario_choice')keys=[key];else keys=keys.includes(key)?keys.filter(item=>item!==key):keys.concat(key);this.queueSave(index,{selected_keys:keys}) },
+  onTrueFalse(e){this.queueSave(e.currentTarget.dataset.index,{value:e.currentTarget.dataset.value==='true'})},
+  onFillInput(e){this.queueSave(e.currentTarget.dataset.index,{blanks:[e.detail.value]})},
+  onOrderStep(e){const index=e.currentTarget.dataset.index,key=e.currentTarget.dataset.key,current=this.data.answers[index]?.order||[];const order=current.includes(key)?current.filter(item=>item!==key):current.concat(key);this.queueSave(index,{order})},
+  async saveAnswer(index,seq) { const item=this.data.questions[index],answer=this.data.answers[index];if(!answer||!item)return;try{await api.put(`/worker/attempts/${this.data.attemptId}/answers`,{answers:[{paper_question_id:item.paper_question_id,answer,client_seq:seq||this.data.clientSeq}]})}catch(e){} },
+  async flushAnswers(){const payload=this.data.questions.map((item,index)=>({paper_question_id:item.paper_question_id,answer:this.data.answers[index]||{},client_seq:this.data.clientSeq}));if(!payload.length||!this.data.attemptId)return;try{await api.put(`/worker/attempts/${this.data.attemptId}/answers`,{answers:payload})}catch(e){}},
+  prevQuestion(){if(this.data.currentIndex>0)this.setData({currentIndex:this.data.currentIndex-1})}, nextQuestion(){if(this.data.currentIndex<this.data.questions.length-1)this.setData({currentIndex:this.data.currentIndex+1})},
+  handleSubmit(){if(this.data.submitted)return;wx.showModal({title:'确认交卷',content:'提交后不能修改答案，确定交卷吗？',success:res=>{if(res.confirm)this.doSubmit(false)}})},
+  async doSubmit(timeout){if(this.data.submitted)return;this.setData({loading:true,submitted:true});if(this.timer)clearInterval(this.timer);try{await this.flushAnswers();await api.post(`/worker/attempts/${this.data.attemptId}/submit`,{idempotency_key:`mp-${this.data.attemptId}`});wx.redirectTo({url:`/pages/report/report?attemptId=${this.data.attemptId}`})}catch(e){if(!timeout){this.setData({submitted:false});this.startTimer()}}finally{this.setData({loading:false})}},
+  onUnload(){if(this.timer)clearInterval(this.timer);if(this.saveTimer)clearTimeout(this.saveTimer);if(this.networkListener)wx.offNetworkStatusChange(this.networkListener)},
 })

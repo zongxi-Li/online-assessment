@@ -103,6 +103,13 @@
   font-size: 28rpx;
 }
 
+.order-tip {
+  display: block;
+  color: #6b7280;
+  font-size: 24rpx;
+  margin-bottom: 16rpx;
+}
+
 .exam-footer {
   display: flex;
   gap: 16rpx;

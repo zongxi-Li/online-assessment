@@ -1,66 +1,11 @@
 <view class="container">
-  <!-- 用户信息 -->
-  <view class="user-card" wx:if="{{userInfo}}">
-    <view class="user-avatar">
-      <text class="avatar-text">{{userInfo.display_name ? userInfo.display_name[0] : 'U'}}</text>
-    </view>
-    <view class="user-info">
-      <text class="user-name">{{userInfo.display_name || '用户'}}</text>
-      <text class="user-desc">欢迎回来，继续学习吧！</text>
-    </view>
-  </view>
-
-  <!-- 统计卡片 -->
-  <view class="stats-grid">
-    <view class="stat-item">
-      <text class="stat-value">{{stats.totalExams}}</text>
-      <text class="stat-label">考试数</text>
-    </view>
-    <view class="stat-item">
-      <text class="stat-value">{{stats.completedExams}}</text>
-      <text class="stat-label">已完成</text>
-    </view>
-    <view class="stat-item">
-      <text class="stat-value">{{stats.wrongCount}}</text>
-      <text class="stat-label">错题数</text>
-    </view>
-    <view class="stat-item">
-      <text class="stat-value">{{stats.avgScore}}</text>
-      <text class="stat-label">平均分</text>
-    </view>
-  </view>
-
-  <!-- 快捷入口 -->
-  <view class="quick-actions">
-    <view class="action-item" bindtap="goPractice">
-      <view class="action-icon" style="background: #E6F4FF; color: #4A90D9;">练</view>
-      <text class="action-text">练习</text>
-    </view>
-    <view class="action-item" bindtap="goWrong">
-      <view class="action-icon" style="background: #FFF1F0; color: #F5222D;">错</view>
-      <text class="action-text">错题本</text>
-    </view>
-    <view class="action-item" bindtap="goReport">
-      <view class="action-icon" style="background: #F6FFED; color: #52C41A;">报</view>
-      <text class="action-text">学习报告</text>
-    </view>
-  </view>
-
-  <!-- 考试列表 -->
-  <view class="section">
-    <text class="section-title">待参加考试</text>
-    <view wx:if="{{exams.length === 0}}" class="empty">暂无考试</view>
-    <view wx:for="{{exams}}" wx:key="id" class="exam-card" bindtap="goExam" data-id="{{item.id}}">
-      <view class="exam-header">
-        <text class="exam-name">{{item.name}}</text>
-        <text class="tag tag-{{item.exam_type === 'formal' ? 'blue' : 'green'}}">
-          {{item.exam_type === 'formal' ? '正式' : (item.exam_type === 'practice' ? '练习' : '模拟')}}
-        </text>
-      </view>
-      <view class="exam-info">
-        <text class="exam-info-item">时长: {{item.duration_minutes}}分钟</text>
-        <text class="exam-info-item">状态: {{item.status}}</text>
-      </view>
-    </view>
+  <view class="worker-header" wx:if="{{userInfo}}"><view class="avatar">{{userInfo.display_name ? userInfo.display_name[0] : '工'}}</view><view><text class="worker-name">{{userInfo.display_name}}</text><text class="worker-meta">{{userInfo.employee_no || '生产培训考试'}}</text></view></view>
+  <view class="exam-tabs"><view wx:for="{{tabs}}" wx:key="key" class="exam-tab {{activeTab === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="selectTab">{{item.label}}</view></view>
+  <view wx:if="{{loading}}" class="empty">正在加载...</view>
+  <view wx:elif="{{filteredExams.length === 0}}" class="empty">当前没有{{tabs[activeTab === 'pending' ? 0 : activeTab === 'answering' ? 1 : 2].label}}</view>
+  <view wx:for="{{filteredExams}}" wx:key="id" class="exam-item" data-index="{{index}}" bindtap="openExam">
+    <view class="exam-main"><text class="exam-name">{{item.name}}</text><text class="exam-time">时长 {{item.duration_minutes}} 分钟 · 最多 {{item.max_attempts}} 次</text></view>
+    <view class="exam-result" wx:if="{{item.result}}"><text class="score">{{item.result.score}}</text><text class="pass {{item.result.is_passed ? 'yes' : 'no'}}">{{item.result.is_passed ? '合格' : '不合格'}}</text></view>
+    <text class="arrow" wx:else>›</text>
   </view>
 </view>

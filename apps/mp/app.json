@@ -2,8 +2,6 @@
   "pages": [
     "pages/home/home",
     "pages/exam/exam",
-    "pages/practice/practice",
-    "pages/wrong/wrong",
     "pages/report/report",
     "pages/profile/profile",
     "pages/login/login"
@@ -11,7 +9,7 @@
   "window": {
     "backgroundTextStyle": "light",
     "navigationBarBackgroundColor": "#4A90D9",
-    "navigationBarTitleText": "智能出题测评",
+    "navigationBarTitleText": "生产培训考试",
     "navigationBarTextStyle": "white",
     "backgroundColor": "#F5F5F5"
   },
@@ -26,18 +24,6 @@
         "text": "首页",
         "iconPath": "assets/home.png",
         "selectedIconPath": "assets/home-active.png"
-      },
-      {
-        "pagePath": "pages/practice/practice",
-        "text": "练习",
-        "iconPath": "assets/practice.png",
-        "selectedIconPath": "assets/practice-active.png"
-      },
-      {
-        "pagePath": "pages/wrong/wrong",
-        "text": "错题本",
-        "iconPath": "assets/wrong.png",
-        "selectedIconPath": "assets/wrong-active.png"
       },
       {
         "pagePath": "pages/profile/profile",
