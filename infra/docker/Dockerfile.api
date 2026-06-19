@@ -6,13 +6,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libpq-dev curl && \
     rm -rf /var/lib/apt/lists/*
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tesseract-ocr tesseract-ocr-chi-sim && \
+    rm -rf /var/lib/apt/lists/*
+
 COPY apps/api/pyproject.toml ./
+
+RUN mkdir -p app && touch app/__init__.py
+RUN pip install --no-cache-dir -e ".[dev]"
+
 COPY apps/api/app ./app
 COPY apps/api/tests ./tests
 COPY apps/api/alembic.ini ./
 COPY apps/api/alembic ./alembic
-
-RUN pip install --no-cache-dir -e ".[dev]"
 
 RUN useradd -m -u 10001 appuser && chown -R appuser:appuser /app
 USER appuser

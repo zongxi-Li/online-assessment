@@ -1,0 +1,203 @@
+"""Core workshop training business flow and authorization tests."""
+
+import json
+
+import pytest
+
+from app.services.grading_service import grade_objective
+
+
+async def _login(client, username: str, password: str) -> str:
+    response = await client.post("/api/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["access_token"]
+
+
+def test_objective_grading_modes_and_normalization():
+    correct, ratio = grade_objective(
+        "fill_blank",
+        {"blanks": ["10 mm"]},
+        {"blanks": ["１０毫米"]},
+        accepted_answers=["10mm"],
+    )
+    assert correct is True
+    assert ratio == 1
+
+    correct, ratio = grade_objective(
+        "multiple_choice",
+        {"selected_keys": ["A", "B", "C"]},
+        {"selected_keys": ["A", "B"]},
+        multiple_choice_mode="PARTIAL_NO_WRONG",
+    )
+    assert correct is False
+    assert ratio == pytest.approx(2 / 3)
+    assert grade_objective(
+        "multiple_choice",
+        {"selected_keys": ["A", "B", "C"]},
+        {"selected_keys": ["A", "B"]},
+        multiple_choice_mode="ALL_OR_NOTHING",
+    ) == (False, 0)
+
+    assert grade_objective(
+        "ordering",
+        {"order": ["A", "B", "C"]},
+        {"order": ["A", "C", "B"]},
+        ordering_mode="POSITION_RATIO",
+    ) == (False, pytest.approx(1 / 3))
+
+
+@pytest.mark.asyncio
+async def test_workshop_manager_scope(auth_client):
+    first = await auth_client.post("/api/workshops", json={"name": "一车间", "code": "W1"})
+    second = await auth_client.post("/api/workshops", json={"name": "二车间", "code": "W2"})
+    assert first.status_code == second.status_code == 200
+    first_id = first.json()["data"]["id"]
+    second_id = second.json()["data"]["id"]
+    manager = await auth_client.post(
+        "/api/workshop-managers",
+        json={
+            "username": "manager-w1",
+            "display_name": "一车间负责人",
+            "password": "manager123",
+            "workshop_id": first_id,
+        },
+    )
+    assert manager.status_code == 200, manager.text
+    token = await _login(auth_client, "manager-w1", "manager123")
+    auth_client.headers["Authorization"] = f"Bearer {token}"
+
+    workshops = await auth_client.get("/api/workshops")
+    assert [item["id"] for item in workshops.json()["data"]] == [first_id]
+    own_team = await auth_client.post(
+        "/api/teams", json={"workshop_id": first_id, "name": "甲班", "code": "T1"}
+    )
+    assert own_team.status_code == 200
+    cross_team = await auth_client.post(
+        "/api/teams", json={"workshop_id": second_id, "name": "越权班组", "code": "X"}
+    )
+    assert cross_team.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_training_document_exam_snapshot_and_export(auth_client):
+    admin_token = auth_client.headers["Authorization"]
+    workshop_response = await auth_client.post("/api/workshops", json={"name": "装配车间", "code": "ASSEMBLY"})
+    workshop_id = workshop_response.json()["data"]["id"]
+    worker_response = await auth_client.post(
+        "/api/workers",
+        json={
+            "username": "worker-001",
+            "display_name": "测试工人",
+            "employee_no": "001",
+            "password": "worker123",
+            "workshop_id": workshop_id,
+        },
+    )
+    assert worker_response.status_code == 200, worker_response.text
+    worker_id = worker_response.json()["data"]["id"]
+
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={
+            "workshop_id": workshop_id,
+            "title": "装配检验要求",
+            "position_ids": "[]",
+            "product_models": '["通用型号"]',
+            "file_version": "1.0",
+            "parse_immediately": "true",
+        },
+        files={
+            "file": (
+                "inspection.txt",
+                "装配完成后必须检查紧固件。检查合格后方可流转到下一工序。".encode(),
+                "text/plain",
+            )
+        },
+    )
+    assert upload.status_code == 200, upload.text
+    document = upload.json()["data"]["document"]
+    assert document["status"] == "PARSED"
+
+    generation = await auth_client.post(
+        "/api/ai/questions/generate-from-documents",
+        json={
+            "document_ids": [document["id"]],
+            "workshop_id": workshop_id,
+            "paper_name": "装配检验考试",
+            "question_types": [{"question_type": "true_false", "count": 1, "score": 10, "difficulty": "easy"}],
+            "passing_score": 10,
+            "generate_explanation": True,
+        },
+    )
+    assert generation.status_code == 200, generation.text
+    generated = generation.json()["data"]
+    preview = await auth_client.get(f"/api/paper-versions/{generated['paper_version_id']}/preview")
+    question_item = preview.json()["data"]["questions"][0]
+    assert question_item["snapshot"]["source_document_id"] == document["id"]
+    assert question_item["snapshot"]["source_quote"]
+
+    review = await auth_client.post(f"/api/paper-versions/{generated['paper_version_id']}/submit-review")
+    publish = await auth_client.post(f"/api/paper-versions/{generated['paper_version_id']}/publish")
+    assert review.json()["data"]["status"] == "REVIEWING"
+    assert publish.json()["data"]["status"] == "PUBLISHED"
+
+    task = await auth_client.post(
+        "/api/exam-tasks",
+        json={
+            "paper_version_id": generated["paper_version_id"],
+            "workshop_id": workshop_id,
+            "name": "装配检验考试任务",
+            "targets": [{"target_type": "WORKER", "target_id": worker_id}],
+            "duration_minutes": 30,
+            "passing_score": 10,
+            "max_attempts": 1,
+            "show_result_immediately": True,
+            "show_answers": True,
+        },
+    )
+    assert task.status_code == 200, task.text
+    exam_id = task.json()["data"]["id"]
+
+    # Change the current question after dispatch. The exam must still use its publication snapshot.
+    question_id = generated["question_ids"][0]
+    changed = await auth_client.patch(
+        f"/api/questions/{question_id}",
+        json={"stem": "修改后的当前题库题干", "answer": json.dumps({"value": False})},
+    )
+    assert changed.status_code == 200, changed.text
+
+    worker_token = await _login(auth_client, "worker-001", "worker123")
+    auth_client.headers["Authorization"] = f"Bearer {worker_token}"
+    worker_exams = await auth_client.get("/api/worker/exams")
+    assert [item["id"] for item in worker_exams.json()["data"]] == [exam_id]
+    started = await auth_client.post(f"/api/worker/exams/{exam_id}/start")
+    assert started.status_code == 200, started.text
+    attempt_id = started.json()["data"]["attempt_id"]
+    delivered = started.json()["data"]["questions"][0]
+    assert "answer" not in delivered["question"]
+    paper_question_id = delivered["paper_question_id"]
+    saved = await auth_client.put(
+        f"/api/worker/attempts/{attempt_id}/answers",
+        json={"answers": [{"paper_question_id": paper_question_id, "answer": {"value": True}, "client_seq": 1}]},
+    )
+    assert saved.json()["data"]["saved"] == 1
+    submitted = await auth_client.post(
+        f"/api/worker/attempts/{attempt_id}/submit", json={"idempotency_key": "submit-0001"}
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["data"]["score"] == 10
+    assert submitted.json()["data"]["is_passed"] is True
+    repeated = await auth_client.post(
+        f"/api/worker/attempts/{attempt_id}/submit", json={"idempotency_key": "submit-0001"}
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["data"]["score"] == 10
+
+    auth_client.headers["Authorization"] = admin_token
+    statistics = await auth_client.get(f"/api/exam-statistics/{exam_id}")
+    assert statistics.status_code == 200, statistics.text
+    assert statistics.json()["data"]["summary"]["passed_count"] == 1
+    exported = await auth_client.get(f"/api/exam-statistics/{exam_id}/export")
+    assert exported.status_code == 200, exported.text
+    assert exported.content[:2] == b"PK"
+    assert "spreadsheetml" in exported.headers["content-type"]

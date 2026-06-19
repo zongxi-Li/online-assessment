@@ -1,0 +1,11 @@
+.git
+.gitignore
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+apps/admin/node_modules
+apps/admin/dist
+apps/api/.pytest_cache
+*.docx
+*.patch
+.*.py
