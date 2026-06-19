@@ -58,6 +58,9 @@ class Settings(BaseSettings):
 
     # 文件
     FILE_MAX_SIZE_MB: int = 100
+    PDF_PARSE_MODE: str = "auto"  # auto/text/ocr
+    PDF_OCR_SCALE: float = 2.5
+    PDF_OCR_LANG: str = "chi_sim+eng"
 
     # 考试
     EXAM_SAVE_INTERVAL_SECONDS: int = 5

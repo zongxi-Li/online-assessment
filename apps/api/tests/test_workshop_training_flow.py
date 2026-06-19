@@ -85,6 +85,52 @@ async def test_workshop_manager_scope(auth_client):
 
 
 @pytest.mark.asyncio
+async def test_generate_all_supported_question_types(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "多题型车间", "code": "QUESTION-TYPES"})
+    workshop_id = workshop.json()["data"]["id"]
+    source_text = (
+        "作业前必须停机并确认安全状态。紧固件检查应确认数量齐全、无松动且防松标记清晰。"
+        "扭矩扳手使用前必须确认校准在有效期内。检查顺序为停机隔离、确认参数、执行检查、记录结果。"
+    )
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "多题型测试资料", "parse_immediately": "true"},
+        files={"file": ("question-types.txt", source_text.encode(), "text/plain")},
+    )
+    assert upload.status_code == 200, upload.text
+    document_id = upload.json()["data"]["document"]["id"]
+    question_types = [
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "fill_blank",
+        "ordering",
+        "scenario_choice",
+    ]
+    generated = await auth_client.post(
+        "/api/ai/questions/generate-from-documents",
+        json={
+            "document_ids": [document_id],
+            "workshop_id": workshop_id,
+            "paper_name": "多题型测试试卷",
+            "question_types": [
+                {"question_type": question_type, "count": 1, "score": 10, "difficulty": "easy"}
+                for question_type in question_types
+            ],
+            "passing_score": 40,
+        },
+    )
+    assert generated.status_code == 200, generated.text
+    preview = await auth_client.get(
+        f"/api/paper-versions/{generated.json()['data']['paper_version_id']}/preview"
+    )
+    questions = preview.json()["data"]["questions"]
+    assert len(questions) == len(question_types)
+    assert {item["snapshot"]["question_type"] for item in questions} == set(question_types)
+    assert all(item["snapshot"]["source_document_id"] == document_id for item in questions)
+
+
+@pytest.mark.asyncio
 async def test_training_document_exam_snapshot_and_export(auth_client):
     admin_token = auth_client.headers["Authorization"]
     workshop_response = await auth_client.post("/api/workshops", json={"name": "装配车间", "code": "ASSEMBLY"})

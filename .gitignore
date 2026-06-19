@@ -57,3 +57,4 @@ infra/docker/data/
 *.seed
 *.tmp
 design_doc*.txt
+/test/

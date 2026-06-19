@@ -3,6 +3,8 @@
 from io import BytesIO
 from pathlib import Path
 
+from app.config import settings
+
 
 def _decode_text(content: bytes) -> str:
     for encoding in ("utf-8-sig", "utf-8", "gb18030"):
@@ -13,15 +15,63 @@ def _decode_text(content: bytes) -> str:
     raise ValueError("文本编码无法识别")
 
 
+def _text_is_usable(text: str) -> bool:
+    compact = "".join(text.split())
+    if len(compact) < 30:
+        return False
+    replacement_ratio = compact.count("\ufffd") / len(compact)
+    readable_ratio = sum(character.isalnum() for character in compact) / len(compact)
+    return replacement_ratio < 0.01 and readable_ratio >= 0.2
+
+
+def _extract_pdf_text_pages(content: bytes) -> list[tuple[int, str]]:
+    from PyPDF2 import PdfReader
+
+    reader = PdfReader(BytesIO(content))
+    return [(index, page.extract_text() or "") for index, page in enumerate(reader.pages, start=1)]
+
+
+def _ocr_pdf_pages(content: bytes) -> list[tuple[int, str]]:
+    import pypdfium2 as pdfium
+    import pytesseract
+
+    document = pdfium.PdfDocument(content)
+    pages: list[tuple[int, str]] = []
+    try:
+        for index in range(len(document)):
+            page = document[index]
+            bitmap = page.render(scale=settings.PDF_OCR_SCALE)
+            image = bitmap.to_pil()
+            try:
+                text = pytesseract.image_to_string(
+                    image,
+                    lang=settings.PDF_OCR_LANG,
+                    config="--psm 6",
+                )
+            finally:
+                image.close()
+                bitmap.close()
+                page.close()
+            pages.append((index + 1, text))
+    finally:
+        document.close()
+    return pages
+
+
 def extract_pages(content: bytes, file_type: str) -> list[tuple[int, str]]:
     extension = file_type.lower().lstrip(".")
     if extension in {"txt", "md"}:
         return [(1, _decode_text(content))]
     if extension == "pdf":
-        from PyPDF2 import PdfReader
-
-        reader = PdfReader(BytesIO(content))
-        return [(index, page.extract_text() or "") for index, page in enumerate(reader.pages, start=1)]
+        mode = settings.PDF_PARSE_MODE.strip().lower()
+        if mode not in {"auto", "text", "ocr"}:
+            raise ValueError("PDF_PARSE_MODE 必须为 auto、text 或 ocr")
+        if mode == "ocr":
+            return _ocr_pdf_pages(content)
+        text_pages = _extract_pdf_text_pages(content)
+        if mode == "text" or all(_text_is_usable(text) for _, text in text_pages):
+            return text_pages
+        return _ocr_pdf_pages(content)
     if extension in {"doc", "docx"}:
         if extension == "doc":
             raise ValueError("旧版 .doc 暂不支持，请另存为 .docx")

@@ -398,19 +398,18 @@ async def generate_document_paper(
                             option_key=option["key"],
                             content=option["text"],
                             sort_order=option_index,
-                            is_correct=option["key"]
-                            in set(item["answer"].get("selected_keys", item["answer"].get("order", []))),
                             created_by=user.id,
                         )
                     )
-                for accepted_index, accepted in enumerate(item["accepted_answers"]):
+                for accepted in item["accepted_answers"]:
                     db.add(
                         QuestionAcceptedAnswer(
                             tenant_id=user.tenant_id,
                             question_id=question.id,
                             question_version_id=version.id,
-                            answer=accepted,
-                            sort_order=accepted_index,
+                            blank_index=0,
+                            answer_text=accepted,
+                            normalized_text=accepted.strip().casefold(),
                             created_by=user.id,
                         )
                     )
