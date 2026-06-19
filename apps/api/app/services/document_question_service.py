@@ -2,6 +2,8 @@
 
 import json
 import re
+import unicodedata
+from difflib import SequenceMatcher
 from typing import Any
 
 from fastapi import HTTPException
@@ -69,6 +71,40 @@ def _normalize_options(options: Any) -> list[dict[str, str]]:
     return normalized
 
 
+def _normalized_source_text(text: str) -> str:
+    return "".join(
+        character.casefold()
+        for character in unicodedata.normalize("NFKC", text)
+        if not character.isspace()
+    )
+
+
+def _anchor_source_quote(chunk: DocumentChunk, source_quote: str) -> str | None:
+    if source_quote in chunk.content:
+        return source_quote
+    normalized_quote = _normalized_source_text(source_quote)
+    if len(normalized_quote) < 8:
+        return None
+    candidates = [
+        match.group().strip()
+        for match in re.finditer(r"[^。！？；;\n]{8,}[。！？；;]?", chunk.content)
+        if match.group().strip()
+    ]
+    best = max(
+        candidates,
+        key=lambda candidate: SequenceMatcher(
+            None,
+            normalized_quote,
+            _normalized_source_text(candidate),
+        ).ratio(),
+        default=None,
+    )
+    if best is None:
+        return None
+    similarity = SequenceMatcher(None, normalized_quote, _normalized_source_text(best)).ratio()
+    return best if similarity >= 0.82 else None
+
+
 def validate_generated_question(
     raw: dict[str, Any], expected_type: str, source_chunks: list[DocumentChunk]
 ) -> dict[str, Any]:
@@ -81,15 +117,16 @@ def validate_generated_question(
         raise ValueError("题型与请求不一致")
     if not content or len(str(content).strip()) < 4:
         raise ValueError("题干为空或过短")
-    matching_chunk = next(
-        (
-            chunk
-            for chunk in source_chunks
-            if chunk.page_number == int(source_page or 0) and source_quote and source_quote in chunk.content
-        ),
-        None,
-    )
-    if matching_chunk is None:
+    matching_chunk = None
+    anchored_quote = None
+    for chunk in source_chunks:
+        if chunk.page_number != int(source_page or 0) or not source_quote:
+            continue
+        anchored_quote = _anchor_source_quote(chunk, source_quote)
+        if anchored_quote:
+            matching_chunk = chunk
+            break
+    if matching_chunk is None or anchored_quote is None:
         raise ValueError("来源页码或原文片段无法在资料中核验")
 
     answer = _canonical_answer(expected_type, raw.get("correctAnswer", raw.get("answer")))
@@ -120,7 +157,7 @@ def validate_generated_question(
         "accepted_answers": [str(item) for item in accepted if str(item).strip()],
         "analysis": str(raw.get("explanation") or raw.get("analysis") or "").strip() or None,
         "difficulty": raw.get("difficulty", "medium"),
-        "source_quote": source_quote,
+        "source_quote": anchored_quote,
         "source_page": int(source_page),
         "source_document_id": matching_chunk.document_id,
         "source_document_version_id": matching_chunk.document_version_id,

@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from app.models.training import DocumentChunk
+from app.services.document_question_service import validate_generated_question
 from app.services.grading_service import grade_objective
 
 
@@ -50,6 +52,30 @@ def test_objective_grading_modes_and_normalization():
         {"order": ["A", "C", "B"]},
         ordering_mode="POSITION_RATIO",
     ) == (False, pytest.approx(1 / 3))
+
+
+def test_generated_source_quote_is_anchored_to_ocr_text():
+    original = "检视人员视力需在 1.0 以上（含矫正视力）。"
+    chunk = DocumentChunk(
+        document_id="document",
+        document_version_id="version",
+        tenant_id="tenant",
+        page_number=1,
+        content=original,
+    )
+    validated = validate_generated_question(
+        {
+            "questionType": "single_choice",
+            "content": "检视人员的最低视力要求是什么？",
+            "options": [{"key": "A", "text": "1.0以上"}, {"key": "B", "text": "0.5以上"}],
+            "correctAnswer": "A",
+            "sourceQuote": "检视人员视力需在1.0以上(含矫正视力)",
+            "sourcePage": 1,
+        },
+        "single_choice",
+        [chunk],
+    )
+    assert validated["source_quote"] == original
 
 
 @pytest.mark.asyncio
