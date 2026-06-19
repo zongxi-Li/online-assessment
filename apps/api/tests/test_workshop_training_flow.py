@@ -55,7 +55,7 @@ def test_objective_grading_modes_and_normalization():
 
 
 def test_generated_source_quote_is_anchored_to_ocr_text():
-    original = "检视人员视力需在 1.0 以上（含矫正视力）。"
+    original = "检视人员视力需在\n1.0 以上（含矫正视力）。"
     chunk = DocumentChunk(
         document_id="document",
         document_version_id="version",
@@ -75,7 +75,7 @@ def test_generated_source_quote_is_anchored_to_ocr_text():
         "single_choice",
         [chunk],
     )
-    assert validated["source_quote"] == original
+    assert validated["source_quote"] == "检视人员视力需在\n1.0 以上（含矫正视力）"
 
 
 @pytest.mark.asyncio

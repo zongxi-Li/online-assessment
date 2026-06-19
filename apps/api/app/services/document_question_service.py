@@ -79,12 +79,30 @@ def _normalized_source_text(text: str) -> str:
     )
 
 
+def _normalized_source_with_offsets(text: str) -> tuple[str, list[int]]:
+    normalized_characters: list[str] = []
+    offsets: list[int] = []
+    for index, character in enumerate(text):
+        for normalized in unicodedata.normalize("NFKC", character).casefold():
+            if normalized.isspace():
+                continue
+            normalized_characters.append(normalized)
+            offsets.append(index)
+    return "".join(normalized_characters), offsets
+
+
 def _anchor_source_quote(chunk: DocumentChunk, source_quote: str) -> str | None:
     if source_quote in chunk.content:
         return source_quote
     normalized_quote = _normalized_source_text(source_quote)
     if len(normalized_quote) < 8:
         return None
+    normalized_content, offsets = _normalized_source_with_offsets(chunk.content)
+    normalized_start = normalized_content.find(normalized_quote)
+    if normalized_start >= 0:
+        original_start = offsets[normalized_start]
+        original_end = offsets[normalized_start + len(normalized_quote) - 1] + 1
+        return chunk.content[original_start:original_end].strip()
     candidates = [
         match.group().strip()
         for match in re.finditer(r"[^。！？；;\n]{8,}[。！？；;]?", chunk.content)
