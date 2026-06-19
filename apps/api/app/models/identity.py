@@ -6,7 +6,7 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
-from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
+from app.models.base import AuditMixin, SoftDeleteMixin, TenantMixin, TimestampMixin, gen_uuid
 
 
 class Tenant(TimestampMixin, AuditMixin, Base):
@@ -81,7 +81,7 @@ class Role(TimestampMixin, TenantMixin, Base):
     is_super_admin: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
-class User(TimestampMixin, TenantMixin, AuditMixin, Base):
+class User(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """用户 - 统一账号主体"""
 
     __tablename__ = "users"
@@ -103,6 +103,10 @@ class User(TimestampMixin, TenantMixin, AuditMixin, Base):
 
     # 组织
     organization_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("organizations.id"), nullable=True)
+    workshop_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("workshops.id"), index=True, nullable=True)
+    team_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("teams.id"), index=True, nullable=True)
+    position_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("positions.id"), index=True, nullable=True)
+    employee_no: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     # 角色
     role_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("roles.id"), nullable=True)

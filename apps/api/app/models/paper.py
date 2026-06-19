@@ -4,7 +4,7 @@ from sqlalchemy import Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
-from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
+from app.models.base import AuditMixin, SoftDeleteMixin, TenantMixin, TimestampMixin, gen_uuid
 
 
 class PaperBlueprint(TimestampMixin, TenantMixin, AuditMixin, Base):
@@ -33,7 +33,7 @@ class PaperBlueprint(TimestampMixin, TenantMixin, AuditMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft/active/archived
 
 
-class Paper(TimestampMixin, TenantMixin, AuditMixin, Base):
+class Paper(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """试卷"""
 
     __tablename__ = "papers"
@@ -41,9 +41,12 @@ class Paper(TimestampMixin, TenantMixin, AuditMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     blueprint_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("paper_blueprints.id"), nullable=True)
     course_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("courses.id"), nullable=True)
+    workshop_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("workshops.id"), index=True, nullable=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     total_score: Mapped[float] = mapped_column(Float, default=100.0)
+    passing_score: Mapped[float] = mapped_column(Float, default=60.0)
+    config: Mapped[str] = mapped_column(Text, default="{}")
     duration_minutes: Mapped[int] = mapped_column(Integer, default=120)
     status: Mapped[str] = mapped_column(String(30), default="draft")
     # draft / pending_review / published / archived
@@ -52,7 +55,7 @@ class Paper(TimestampMixin, TenantMixin, AuditMixin, Base):
     is_generated: Mapped[bool] = mapped_column(default=False)  # 是否智能组卷生成
 
 
-class PaperItem(TimestampMixin, TenantMixin, Base):
+class PaperItem(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """试卷题目编排"""
 
     __tablename__ = "paper_items"

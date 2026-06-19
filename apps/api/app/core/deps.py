@@ -35,6 +35,53 @@ async def get_current_user(
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
+ROLE_ALIASES = {
+    "admin": "ADMIN",
+    "super_admin": "ADMIN",
+    "teacher": "WORKSHOP_MANAGER",
+    "workshop_manager": "WORKSHOP_MANAGER",
+    "student": "WORKER",
+    "worker": "WORKER",
+}
+
+
+def normalized_role(user: User) -> str:
+    if user.is_super_admin:
+        return "ADMIN"
+    role = (user.role_code or user.user_type or "").strip()
+    return ROLE_ALIASES.get(role.lower(), role.upper())
+
+
+def is_admin(user: User) -> bool:
+    return normalized_role(user) == "ADMIN"
+
+
+def require_roles(*roles: str):
+    allowed = {role.upper() for role in roles}
+
+    async def checker(user: CurrentUser) -> User:
+        if normalized_role(user) not in allowed:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="当前角色无权执行此操作")
+        return user
+
+    return checker
+
+
+def ensure_workshop_access(user: User, workshop_id: str | None) -> None:
+    """ADMIN 可访问租户内全部车间，负责人只能访问其所属车间。"""
+    if is_admin(user):
+        return
+    if normalized_role(user) != "WORKSHOP_MANAGER" or not user.workshop_id or workshop_id != user.workshop_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该车间数据")
+
+
+def apply_workshop_scope(query, workshop_column, user: User):
+    if is_admin(user):
+        return query
+    if normalized_role(user) != "WORKSHOP_MANAGER" or not user.workshop_id:
+        return query.where(False)
+    return query.where(workshop_column == user.workshop_id)
+
 
 def require_permission(*permissions: str):
     """权限检查依赖工厂"""

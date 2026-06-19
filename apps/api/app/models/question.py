@@ -1,24 +1,26 @@
 """Question 模块 - 题目、版本、选项、标签、审核、质量评分"""
 
-from sqlalchemy import Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
-from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
+from app.models.base import AuditMixin, SoftDeleteMixin, TenantMixin, TimestampMixin, gen_uuid
 
 
-class Question(TimestampMixin, TenantMixin, AuditMixin, Base):
+class Question(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """题目"""
 
     __tablename__ = "questions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     course_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("courses.id"), nullable=True)
+    workshop_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("workshops.id"), index=True, nullable=True)
     question_type: Mapped[str] = mapped_column(String(30), nullable=False)
-    # single_choice / multiple_choice / true_false / fill_blank / short_answer / essay
+    # single_choice / multiple_choice / true_false / fill_blank / ordering / scenario_choice
     stem: Mapped[str] = mapped_column(Text, nullable=False)  # 题干
     stem_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     answer: Mapped[str] = mapped_column(Text, nullable=False)  # JSON: 标准答案
+    accepted_answers: Mapped[str] = mapped_column(Text, default="[]")
     analysis: Mapped[str | None] = mapped_column(Text, nullable=True)  # 解析
     difficulty: Mapped[float] = mapped_column(Float, default=0.5)  # 0-1
     cognitive_level: Mapped[str | None] = mapped_column(String(50), nullable=True)  # remember/understand/apply/...
@@ -28,6 +30,16 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, Base):
     current_version: Mapped[int] = mapped_column(Integer, default=1)
     source: Mapped[str] = mapped_column(String(30), default="manual")  # manual/ai
     source_task_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_document_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("documents.id"), index=True, nullable=True
+    )
+    source_document_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_versions.id"), nullable=True
+    )
+    source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_ai_generated: Mapped[bool] = mapped_column(Boolean, default=False)
+    manually_modified: Mapped[bool] = mapped_column(Boolean, default=False)
     knowledge_point_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON
     tags: Mapped[str] = mapped_column(Text, default="[]")  # JSON
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -35,7 +47,7 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, Base):
     correct_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
-class QuestionVersion(TimestampMixin, TenantMixin, Base):
+class QuestionVersion(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """题目版本 - 每次修改创建新版本"""
 
     __tablename__ = "question_versions"
@@ -48,6 +60,7 @@ class QuestionVersion(TimestampMixin, TenantMixin, Base):
     stem_html: Mapped[str | None] = mapped_column(Text, nullable=True)
     options: Mapped[str] = mapped_column(Text, default="[]")  # JSON: 选项列表
     answer: Mapped[str] = mapped_column(Text, nullable=False)
+    accepted_answers: Mapped[str] = mapped_column(Text, default="[]")
     analysis: Mapped[str | None] = mapped_column(Text, nullable=True)
     difficulty: Mapped[float] = mapped_column(Float, default=0.5)
     cognitive_level: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -55,6 +68,12 @@ class QuestionVersion(TimestampMixin, TenantMixin, Base):
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    source_document_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("documents.id"), nullable=True)
+    source_document_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_versions.id"), nullable=True
+    )
+    source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class QuestionReview(TimestampMixin, TenantMixin, Base):
@@ -73,13 +92,18 @@ class QuestionReview(TimestampMixin, TenantMixin, Base):
     duplicate_score: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
-class QuestionGenerationTask(TimestampMixin, TenantMixin, Base):
+class QuestionGenerationTask(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """AI 出题任务"""
 
     __tablename__ = "question_generation_tasks"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     course_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("courses.id"), nullable=True)
+    workshop_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("workshops.id"), index=True, nullable=True)
+    document_ids: Mapped[str] = mapped_column(Text, default="[]")
+    paper_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("papers.id"), nullable=True)
+    paper_version_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("paper_versions.id"), nullable=True)
+    generation_scope: Mapped[str] = mapped_column(String(30), default="BATCH")
     status: Mapped[str] = mapped_column(String(20), default="queued")
     # queued/running/succeeded/failed/cancelled
     progress: Mapped[int] = mapped_column(Integer, default=0)

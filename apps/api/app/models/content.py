@@ -2,11 +2,11 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
-from app.models.base import AuditMixin, TenantMixin, TimestampMixin, gen_uuid
+from app.models.base import AuditMixin, SoftDeleteMixin, TenantMixin, TimestampMixin, gen_uuid
 
 
 class Course(TimestampMixin, TenantMixin, AuditMixin, Base):
@@ -21,25 +21,31 @@ class Course(TimestampMixin, TenantMixin, AuditMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
 
 
-class Document(TimestampMixin, TenantMixin, AuditMixin, Base):
+class Document(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     """文档"""
 
     __tablename__ = "documents"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     course_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("courses.id"), nullable=True)
+    workshop_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("workshops.id"), index=True, nullable=True)
+    position_ids: Mapped[str] = mapped_column(Text, default="[]")
+    product_models: Mapped[str] = mapped_column(Text, default="[]")
+    file_version: Mapped[str] = mapped_column(String(50), default="1.0")
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     file_type: Mapped[str] = mapped_column(String(20), nullable=False)  # pdf/docx/pptx/txt/md
     file_size: Mapped[int] = mapped_column(Integer, default=0)
     file_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     original_filename: Mapped[str] = mapped_column(String(500), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)  # MinIO object key
-    status: Mapped[str] = mapped_column(String(20), default="uploaded")  # uploaded/parsing/parsed/failed
+    status: Mapped[str] = mapped_column(String(20), default="UPLOADED")
+    parsed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     page_count: Mapped[int] = mapped_column(Integer, default=0)
     current_version: Mapped[int] = mapped_column(Integer, default=1)
 
 
-class DocumentVersion(TimestampMixin, TenantMixin, Base):
+class DocumentVersion(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     """文档版本"""
 
     __tablename__ = "document_versions"

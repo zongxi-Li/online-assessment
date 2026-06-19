@@ -21,6 +21,15 @@ from app.models.learning import (
     Recommendation,
     WrongQuestion,
 )
+from app.models.operations import (
+    ExamParticipant,
+    ExamResult,
+    ExamTarget,
+    ExportRecord,
+    PaperQuestion,
+    PaperVersion,
+    QuestionResult,
+)
 from app.models.paper import Paper, PaperBlueprint, PaperItem
 from app.models.platform import AuditLog, FileRecord, Notification, SystemConfig
 from app.models.question import (
@@ -31,6 +40,9 @@ from app.models.question import (
     StyleProfile,
     StyleProfileVersion,
 )
+from app.models.question_detail import QuestionAcceptedAnswer, QuestionOption
+from app.models.training import DocumentChunk
+from app.models.workforce import Position, Team, Workshop
 
 __all__ = [
     # identity
@@ -40,6 +52,9 @@ __all__ = [
     "ClassMember",
     "Role",
     "User",
+    "Workshop",
+    "Team",
+    "Position",
     # content
     "Course",
     "Document",
@@ -48,9 +63,12 @@ __all__ = [
     "Chapter",
     "KnowledgePoint",
     "KnowledgeChunk",
+    "DocumentChunk",
     # question
     "Question",
     "QuestionVersion",
+    "QuestionOption",
+    "QuestionAcceptedAnswer",
     "QuestionReview",
     "QuestionGenerationTask",
     "StyleProfile",
@@ -59,11 +77,18 @@ __all__ = [
     "Paper",
     "PaperBlueprint",
     "PaperItem",
+    "PaperVersion",
+    "PaperQuestion",
     # exam
     "Exam",
     "ExamAttempt",
     "ExamAnswer",
     "ExamEvent",
+    "ExamTarget",
+    "ExamParticipant",
+    "ExamResult",
+    "QuestionResult",
+    "ExportRecord",
     # grading
     "GradingTask",
     "Submission",
