@@ -1,5 +1,6 @@
 """Document parser strategy tests."""
 
+from app.api.training import _parse_idempotency_key
 from app.config import settings
 from app.services import document_parser
 
@@ -18,3 +19,9 @@ def test_pdf_can_force_ocr(monkeypatch):
         lambda content: [(1, f"OCR 已处理 {len(content)} 字节")],
     )
     assert document_parser.extract_pages(b"pdf-content", "pdf") == [(1, "OCR 已处理 11 字节")]
+
+
+def test_parse_idempotency_key_fits_database_column():
+    key = _parse_idempotency_key("version-id", "a" * 64)
+    assert len(key) == 64
+    assert key == _parse_idempotency_key("version-id", "a" * 64)

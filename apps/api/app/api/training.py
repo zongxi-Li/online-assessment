@@ -26,6 +26,11 @@ router = APIRouter(prefix="/training-documents", tags=["培训资料"])
 ALLOWED_TYPES = {"pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "pptx"}
 
 
+def _parse_idempotency_key(version_id: str, file_hash: str | None) -> str:
+    value = f"parse:{version_id}:{file_hash or ''}"
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
 def _document_out(document: Document) -> dict:
     return {
         "id": document.id,
@@ -140,7 +145,7 @@ async def upload_training_document(
             document_id=document.id,
             document_version_id=version.id,
             status="queued",
-            idempotency_key=f"parse:{version.id}:{digest}",
+            idempotency_key=_parse_idempotency_key(version.id, digest),
         )
         db.add(job)
         await db.flush()
@@ -184,7 +189,7 @@ async def parse_training_document(
         document_id=document.id,
         document_version_id=version.id,
         status="queued",
-        idempotency_key=f"parse:{version.id}:{version.file_hash}",
+        idempotency_key=_parse_idempotency_key(version.id, version.file_hash),
     )
     db.add(job)
     await db.flush()
