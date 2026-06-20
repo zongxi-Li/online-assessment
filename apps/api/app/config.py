@@ -68,10 +68,10 @@ class Settings(BaseSettings):
     # 审计
     AUDIT_RETENTION_DAYS: int = 365
 
-    # 初始管理员
-    ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "admin123456"
-    ADMIN_EMAIL: str = "admin@smart-exam.local"
+    # 首个系统管理员仅由 CLI 初始化，禁止提供弱默认值
+    INITIAL_ADMIN_USERNAME: str = ""
+    INITIAL_ADMIN_PHONE: str = ""
+    INITIAL_ADMIN_PASSWORD: str = ""
 
     # 监控
     SENTRY_DSN: str = ""
