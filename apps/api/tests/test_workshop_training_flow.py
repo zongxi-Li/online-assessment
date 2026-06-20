@@ -95,6 +95,14 @@ async def test_workshop_manager_scope(auth_client):
         },
     )
     assert manager.status_code == 200, manager.text
+    own_question = await auth_client.post(
+        "/api/questions",
+        json={"workshop_id": first_id, "question_type": "true_false", "stem": "一车间题目", "answer": '{"value": true}'},
+    )
+    other_question = await auth_client.post(
+        "/api/questions",
+        json={"workshop_id": second_id, "question_type": "true_false", "stem": "二车间题目", "answer": '{"value": true}'},
+    )
     token = await _login(auth_client, "manager-w1", "manager123")
     auth_client.headers["Authorization"] = f"Bearer {token}"
 
@@ -102,6 +110,9 @@ async def test_workshop_manager_scope(auth_client):
     assert me.json()["data"]["role_code"] == "WORKSHOP_MANAGER"
     workshops = await auth_client.get("/api/workshops")
     assert [item["id"] for item in workshops.json()["data"]] == [first_id]
+    questions = await auth_client.get("/api/questions", params={"training_only": True})
+    assert [item["id"] for item in questions.json()["data"]["items"]] == [own_question.json()["data"]["id"]]
+    assert (await auth_client.get(f"/api/questions/{other_question.json()['data']['id']}")).status_code == 403
     own_team = await auth_client.post(
         "/api/teams", json={"workshop_id": first_id, "name": "甲班", "code": "T1"}
     )
@@ -160,6 +171,14 @@ async def test_generate_all_supported_question_types(auth_client):
     assert len(questions) == len(question_types)
     assert {item["snapshot"]["question_type"] for item in questions} == set(question_types)
     assert all(item["snapshot"]["source_document_id"] == document_id for item in questions)
+    question_list = await auth_client.get(
+        "/api/questions",
+        params={"training_only": True, "workshop_id": workshop_id, "source_document_id": document_id},
+    )
+    listed_items = question_list.json()["data"]["items"]
+    assert len(listed_items) == len(question_types)
+    assert all(item["status"] == "draft" for item in listed_items)
+    assert all(item["source_document_id"] == document_id for item in listed_items)
 
 
 @pytest.mark.asyncio

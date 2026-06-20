@@ -26,10 +26,12 @@ def _parse_json_field(v: Any, default: Any = None) -> Any:
 # ===== Question =====
 class QuestionCreate(BaseModel):
     course_id: str | None = None
+    workshop_id: str | None = None
     question_type: str
     stem: str
     options: list[dict[str, Any]] = []
     answer: str
+    accepted_answers: list[str] = []
     analysis: str | None = None
     difficulty: float = 0.5
     cognitive_level: str | None = None
@@ -42,6 +44,7 @@ class QuestionUpdate(BaseModel):
     stem: str | None = None
     options: list[dict[str, Any]] | None = None
     answer: str | None = None
+    accepted_answers: list[str] | None = None
     analysis: str | None = None
     difficulty: float | None = None
     cognitive_level: str | None = None
@@ -53,10 +56,12 @@ class QuestionUpdate(BaseModel):
 class QuestionOut(BaseModel):
     id: str
     course_id: str | None
+    workshop_id: str | None = None
     question_type: str
     stem: str
     options: list[dict[str, Any]] = []
     answer: str
+    accepted_answers: list[str] = []
     analysis: str | None
     difficulty: float
     cognitive_level: str | None
@@ -64,6 +69,12 @@ class QuestionOut(BaseModel):
     status: str
     current_version: int
     source: str
+    source_document_id: str | None = None
+    source_document_version_id: str | None = None
+    source_page: int | None = None
+    source_quote: str | None = None
+    is_ai_generated: bool = False
+    manually_modified: bool = False
     knowledge_point_ids: list[str] = []
     tags: list[str] = []
     quality_score: float | None = None
@@ -71,7 +82,7 @@ class QuestionOut(BaseModel):
     correct_rate: float | None = None
     created_at: datetime | None = None
 
-    @field_validator("knowledge_point_ids", "tags", mode="before")
+    @field_validator("accepted_answers", "knowledge_point_ids", "tags", mode="before")
     @classmethod
     def parse_list_field(cls, v):
         return _parse_json_field(v, [])

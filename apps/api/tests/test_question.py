@@ -54,6 +54,40 @@ async def test_list_questions(auth_client):
 
 
 @pytest.mark.asyncio
+async def test_training_question_filter_excludes_legacy_questions(auth_client):
+    """生产培训题库不展示没有车间归属的旧题。"""
+    await auth_client.post(
+        "/api/questions",
+        json={
+            "question_type": "true_false",
+            "stem": "旧通用题",
+            "answer": '{"value": true}',
+        },
+    )
+    workshop = await auth_client.post("/api/workshops", json={"name": "装配车间", "code": "ASSEMBLY-Q"})
+    workshop_id = workshop.json()["data"]["id"]
+    created = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "fill_blank",
+            "stem": "扭矩扳手使用前应检查______。",
+            "answer": '{"blanks": ["校准状态"]}',
+            "accepted_answers": ["校准", "校准状态"],
+        },
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["data"]["workshop_id"] == workshop_id
+    assert created.json()["data"]["accepted_answers"] == ["校准", "校准状态"]
+
+    response = await auth_client.get("/api/questions", params={"training_only": True})
+    assert response.status_code == 200
+    items = response.json()["data"]["items"]
+    assert len(items) == 1
+    assert items[0]["stem"] == "扭矩扳手使用前应检查______。"
+
+
+@pytest.mark.asyncio
 async def test_submit_for_review(auth_client):
     """提交审核"""
     create = await auth_client.post(

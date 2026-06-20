@@ -37,6 +37,7 @@ router = APIRouter(tags=["题库与出题"])
 
 async def question_to_out(db: AsyncSession, q: Question) -> dict:
     d = QuestionOut.model_validate(q).model_dump()
+    d["status"] = q.status.lower()
     d["knowledge_point_ids"] = parse_json_value(q.knowledge_point_ids, [])
     d["tags"] = parse_json_value(q.tags, [])
     d["options"] = await get_question_options(db, q)
@@ -56,13 +57,23 @@ async def list_questions(
     keyword: str | None = None,
     difficulty_min: float | None = None,
     difficulty_max: float | None = None,
+    workshop_id: str | None = None,
+    source_document_id: str | None = None,
+    training_only: bool = False,
 ):
     query = select(Question).where(Question.tenant_id == user.tenant_id, Question.deleted_at.is_(None))
     query = apply_workshop_scope(query, Question.workshop_id, user)
+    if training_only:
+        query = query.where(Question.workshop_id.is_not(None))
+    if workshop_id:
+        ensure_workshop_access(user, workshop_id)
+        query = query.where(Question.workshop_id == workshop_id)
+    if source_document_id:
+        query = query.where(Question.source_document_id == source_document_id)
     if question_type:
         query = query.where(Question.question_type == question_type)
     if status:
-        query = query.where(Question.status == status)
+        query = query.where(func.lower(Question.status) == status.lower())
     if course_id:
         query = query.where(Question.course_id == course_id)
     if keyword:
@@ -73,7 +84,7 @@ async def list_questions(
         query = query.where(Question.difficulty <= difficulty_max)
     total_result = await db.execute(select(func.count()).select_from(query.subquery()))
     total = total_result.scalar()
-    result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
+    result = await db.execute(query.order_by(Question.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
     questions = result.scalars().all()
     items = []
     for q in questions:
@@ -88,13 +99,17 @@ async def create_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.create"))],
 ):
+    workshop_id = data.workshop_id or user.workshop_id
+    if data.workshop_id:
+        ensure_workshop_access(user, data.workshop_id)
     q = Question(
         tenant_id=user.tenant_id,
-        workshop_id=user.workshop_id,
+        workshop_id=workshop_id,
         course_id=data.course_id,
         question_type=data.question_type,
         stem=data.stem,
         answer=data.answer,
+        accepted_answers=json.dumps(data.accepted_answers, ensure_ascii=False),
         analysis=data.analysis,
         difficulty=data.difficulty,
         cognitive_level=data.cognitive_level,
@@ -115,6 +130,7 @@ async def create_question(
         stem=data.stem,
         options=json.dumps(data.options),
         answer=data.answer,
+        accepted_answers=json.dumps(data.accepted_answers, ensure_ascii=False),
         analysis=data.analysis,
         difficulty=data.difficulty,
         cognitive_level=data.cognitive_level,
@@ -167,6 +183,11 @@ async def update_question(
         stem=data.stem or q.stem,
         options=json.dumps(data.options if data.options is not None else existing_options),
         answer=data.answer or q.answer,
+        accepted_answers=(
+            json.dumps(data.accepted_answers, ensure_ascii=False)
+            if data.accepted_answers is not None
+            else q.accepted_answers
+        ),
         analysis=data.analysis or q.analysis,
         difficulty=data.difficulty if data.difficulty is not None else q.difficulty,
         cognitive_level=data.cognitive_level or q.cognitive_level,
@@ -178,6 +199,8 @@ async def update_question(
         q.stem = data.stem
     if data.answer is not None:
         q.answer = data.answer
+    if data.accepted_answers is not None:
+        q.accepted_answers = json.dumps(data.accepted_answers, ensure_ascii=False)
     if data.analysis is not None:
         q.analysis = data.analysis
     if data.difficulty is not None:
@@ -203,10 +226,13 @@ async def submit_review(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.submit"))],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     if q.status not in ("draft", "changes_requested"):
         raise HTTPException(status_code=400, detail=f"当前状态 {q.status} 不允许提交审核")
     q.status = "pending_review"
@@ -222,10 +248,13 @@ async def approve_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     if q.status != "pending_review":
         raise HTTPException(status_code=400, detail="题目不在待审核状态")
     version = await get_current_question_version(db, q)
@@ -254,10 +283,13 @@ async def reject_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     if q.status != "pending_review":
         raise HTTPException(status_code=400, detail="题目不在待审核状态")
     version = await get_current_question_version(db, q)
@@ -284,10 +316,13 @@ async def publish_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.publish"))],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     q.status = "published"
     await db.flush()
     return success(await question_to_out(db, q))
@@ -300,10 +335,13 @@ async def disable_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.disable"))],
 ):
-    result = await db.execute(select(Question).where(Question.id == question_id))
+    result = await db.execute(
+        select(Question).where(Question.id == question_id, Question.tenant_id == user.tenant_id)
+    )
     q = result.scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
     q.status = "disabled"
     await db.flush()
     return success(await question_to_out(db, q))

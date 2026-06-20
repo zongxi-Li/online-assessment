@@ -411,7 +411,7 @@ async def generate_document_paper(
                     analysis=item["analysis"] if request.generate_explanation else None,
                     difficulty=DIFFICULTY.get(str(item["difficulty"]).lower(), 0.5),
                     score=type_config.score,
-                    status="DRAFT",
+                    status="draft",
                     source="ai",
                     source_task_id=task.id,
                     source_document_id=item["source_document_id"],

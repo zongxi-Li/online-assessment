@@ -185,7 +185,7 @@ async def _seed_question(db, definition: dict, document: Document, version: Docu
         analysis=definition["analysis"],
         difficulty=definition["difficulty"],
         score=definition["score"],
-        status="PUBLISHED",
+        status="published",
         source="manual",
         source_document_id=document.id,
         source_document_version_id=version.id,
