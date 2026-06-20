@@ -9,10 +9,10 @@
               <el-tag type="success">运行中</el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="数据库">已连接</el-descriptions-item>
-            <el-descriptions-item label="Redis">已连接</el-descriptions-item>
-            <el-descriptions-item label="MinIO">已连接</el-descriptions-item>
-            <el-descriptions-item label="Celery Worker">运行中</el-descriptions-item>
-            <el-descriptions-item label="AI 网关">{{ health.ai_mode === 'real' ? '真实模型' : 'Mock 模式' }}</el-descriptions-item>
+            <el-descriptions-item label="Redis 缓存">已连接</el-descriptions-item>
+            <el-descriptions-item label="MinIO 文件存储">已连接</el-descriptions-item>
+            <el-descriptions-item label="后台任务服务">运行中</el-descriptions-item>
+            <el-descriptions-item label="智能模型网关">{{ health.ai_mode === 'real' ? '真实模型' : '模拟模式' }}</el-descriptions-item>
           </el-descriptions>
         </el-card>
       </el-col>
@@ -20,16 +20,16 @@
         <el-card>
           <template #header><span>AI 任务监控</span></template>
           <el-table v-loading="loading" :data="aiTasks" stripe size="small">
-            <el-table-column prop="task_type" label="类型" width="120" />
+            <el-table-column label="任务类型" min-width="130"><template #default="{ row }">{{ displayLabel(row.task_type) }}</template></el-table-column>
             <el-table-column prop="status" label="状态" width="100">
               <template #default="{ row }">
-                <el-tag :type="taskStatusType(row.status)" size="small">{{ row.status }}</el-tag>
+                <el-tag :type="taskStatusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="model_name" label="模型" width="120" />
-            <el-table-column prop="tokens_used" label="Tokens" width="100" />
-            <el-table-column prop="duration_ms" label="耗时(ms)" width="100" />
-            <el-table-column prop="created_at" label="创建时间" min-width="160" />
+            <el-table-column prop="model_name" label="模型" width="120" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+            <el-table-column prop="tokens_used" label="令牌用量" width="100" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+            <el-table-column prop="duration_ms" label="耗时(毫秒)" width="110" />
+            <el-table-column label="创建时间" min-width="150" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column>
           </el-table>
         </el-card>
       </el-col>
@@ -38,12 +38,12 @@
     <el-card style="margin-top: 20px">
       <template #header><span>审计日志</span></template>
       <el-table v-loading="logLoading" :data="auditLogs" stripe size="small">
-        <el-table-column prop="user_id" label="用户" width="120" />
-        <el-table-column prop="action" label="操作" width="150" />
-        <el-table-column prop="resource_type" label="资源类型" width="120" />
-        <el-table-column prop="resource_id" label="资源ID" width="120" />
-        <el-table-column prop="ip_address" label="IP" width="120" />
-        <el-table-column prop="created_at" label="时间" min-width="160" />
+        <el-table-column label="用户编号" width="120"><template #default="{ row }">{{ shortIdentifier(row.user_id) }}</template></el-table-column>
+        <el-table-column label="操作" width="130"><template #default="{ row }">{{ actionLabel(row.action) }}</template></el-table-column>
+        <el-table-column label="资源类型" width="130"><template #default="{ row }">{{ resourceLabel(row.resource_type) }}</template></el-table-column>
+        <el-table-column prop="resource_id" label="资源编号" width="120" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+        <el-table-column prop="ip_address" label="访问地址" width="130" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+        <el-table-column label="时间" min-width="150" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column>
       </el-table>
     </el-card>
   </div>
@@ -52,6 +52,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { getSystemHealth, listAuditLogs, listAiTasks } from '@/api'
+import { actionLabel, displayLabel, formatDateTime, resourceLabel, shortIdentifier } from '@/utils/display'
 
 const loading = ref(false)
 const logLoading = ref(false)
@@ -60,7 +61,7 @@ const auditLogs = ref([])
 const health = ref({})
 
 function taskStatusType(s) {
-  return { success: 'success', failed: 'danger', pending: 'warning', running: 'primary' }[s] || 'info'
+  return { success: 'success', succeeded: 'success', completed: 'success', failed: 'danger', pending: 'warning', queued: 'warning', running: 'primary' }[s] || 'info'
 }
 
 async function loadData() {
@@ -90,3 +91,13 @@ onMounted(() => {
   loadData()
 })
 </script>
+
+<style scoped>
+@media (max-width: 991px) {
+  .el-col + .el-col { margin-top: 16px; }
+}
+@media (max-width: 768px) {
+  :deep(.el-descriptions__label) { width: 120px; }
+  .el-card { margin-top: 0 !important; }
+}
+</style>

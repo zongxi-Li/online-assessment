@@ -6,11 +6,11 @@
     </div>
     <el-table v-loading="loading" :data="documents" stripe>
       <el-table-column prop="title" label="资料名称" min-width="220" />
-      <el-table-column prop="file_type" label="类型" width="90" />
+      <el-table-column label="类型" width="120"><template #default="{ row }">{{ fileTypeLabel(row.file_type) }}</template></el-table-column>
       <el-table-column label="车间" min-width="150"><template #default="{ row }">{{ workshopName(row.workshop_id) }}</template></el-table-column>
-      <el-table-column prop="file_version" label="版本" width="90" />
-      <el-table-column prop="page_count" label="页数" width="80" />
-      <el-table-column prop="status" label="解析状态" width="130"><template #default="{ row }"><el-tag :type="statusType(row.status)">{{ row.status }}</el-tag></template></el-table-column>
+      <el-table-column prop="file_version" label="版本" width="90" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+      <el-table-column prop="page_count" label="页数" width="80" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+      <el-table-column prop="status" label="解析状态" width="110"><template #default="{ row }"><el-tag :type="statusType(row.status)">{{ displayLabel(row.status) }}</el-tag></template></el-table-column>
       <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button></template></el-table-column>
     </el-table>
     <el-dialog v-model="dialogVisible" title="上传培训资料" width="560px">
@@ -31,6 +31,7 @@ import { onMounted, reactive, ref } from 'vue'
 import { FolderOpened, Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { listTrainingDocuments, listWorkshops, parseTrainingDocument, uploadTrainingDocument } from '@/api'
+import { displayLabel, fileTypeLabel } from '@/utils/display'
 const documents = ref([]), workshops = ref([]), loading = ref(false), uploading = ref(false), dialogVisible = ref(false), selectedFile = ref(null)
 const form = reactive({ title: '', workshop_id: '', file_version: '1.0', product_models: [] })
 const workshopName = id => workshops.value.find(item => item.id === id)?.name || '-'

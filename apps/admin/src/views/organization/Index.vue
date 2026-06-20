@@ -19,7 +19,7 @@
     <el-table v-loading="loading" :data="rows" stripe>
       <el-table-column v-if="active === 'workers'" prop="employee_no" label="工号" width="130" />
       <el-table-column :prop="['workers','managers'].includes(active) ? 'display_name' : 'name'" label="名称" min-width="160" />
-      <el-table-column v-if="!['workers','managers'].includes(active)" prop="code" label="编码" width="140" />
+      <el-table-column v-if="!['workers','managers'].includes(active)" prop="code" label="编码" width="140" class-name="mobile-hidden" label-class-name="mobile-hidden" />
       <el-table-column v-if="['teams','workers','managers'].includes(active)" label="所属车间" min-width="150">
         <template #default="{ row }">{{ workshopName(row.workshop_id) }}</template>
       </el-table-column>
@@ -30,7 +30,7 @@
         <template #default="{ row }">{{ positionName(row.position_id) }}</template>
       </el-table-column>
       <el-table-column prop="status" label="状态" width="100">
-        <template #default="{ row }"><el-tag :type="row.status?.toLowerCase() === 'active' ? 'success' : 'info'">{{ row.status }}</el-tag></template>
+        <template #default="{ row }"><el-tag :type="row.status?.toLowerCase() === 'active' ? 'success' : 'info'">{{ displayLabel(row.status) }}</el-tag></template>
       </el-table-column>
       <el-table-column v-if="active === 'workers'" label="操作" width="110" fixed="right">
         <template #default="{ row }">
@@ -67,6 +67,7 @@ import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { createPosition, createTeam, createWorker, createWorkshop, createWorkshopManager, listPositions, listTeams, listWorkers, listWorkshops, listWorkshopManagers, updateWorker } from '@/api'
 import { useUserStore } from '@/stores/user'
+import { displayLabel } from '@/utils/display'
 
 const userStore = useUserStore()
 const active = ref('workshops')

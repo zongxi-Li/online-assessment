@@ -1,0 +1,130 @@
+const labels = {
+  active: '启用',
+  disabled: '停用',
+  DRAFT: '草稿',
+  REVIEWING: '审核中',
+  PUBLISHED: '已发布',
+  DISABLED: '已停用',
+  UPLOADED: '已上传',
+  PARSING: '解析中',
+  PARSED: '解析完成',
+  PARSE_FAILED: '解析失败',
+  NOT_STARTED: '未开始',
+  IN_PROGRESS: '进行中',
+  FINISHED: '已结束',
+  CLOSED: '已关闭',
+  CANCELLED: '已取消',
+  ANSWERING: '答题中',
+  SUBMITTED: '已交卷',
+  GRADED: '已判分',
+  PASSED: '已合格',
+  FAILED: '未合格',
+  ABSENT: '缺考',
+  pending: '等待处理',
+  queued: '排队中',
+  running: '执行中',
+  success: '成功',
+  succeeded: '成功',
+  completed: '已完成',
+  failed: '失败',
+  single_choice: '单项选择题',
+  multiple_choice: '多项选择题',
+  true_false: '判断题',
+  fill_blank: '填空题',
+  ordering: '排序题',
+  scenario_choice: '情境选择题',
+  short_answer: '简答题',
+  essay: '论述题',
+  generate_questions: '生成题目',
+  regenerate_question: '重新生成单题',
+  regenerate_type: '重新生成题型',
+  regenerate_paper: '重新生成试卷',
+  parse_document: '解析资料',
+}
+
+const fileTypeLabels = {
+  pdf: 'PDF 文档',
+  doc: 'Word 文档',
+  docx: 'Word 文档',
+  xls: 'Excel 表格',
+  xlsx: 'Excel 表格',
+  image: '图片',
+  jpg: '图片',
+  jpeg: '图片',
+  png: '图片',
+  txt: '文本文件',
+}
+
+const actionLabels = {
+  ai_generate: '智能生成',
+  generate: '生成',
+  regenerate: '重新生成',
+  create: '创建',
+  update: '修改',
+  delete: '删除',
+  upload: '上传',
+  parse: '解析',
+  publish: '发布',
+  submit: '提交',
+  export: '导出',
+  login: '登录',
+  logout: '退出登录',
+  assign: '下发',
+  close: '关闭',
+}
+
+const resourceLabels = {
+  user: '用户',
+  workshop: '车间',
+  team: '班组',
+  position: '岗位',
+  worker: '工人',
+  training_document: '培训资料',
+  question: '题目',
+  paper: '试卷',
+  paper_version: '试卷版本',
+  exam_task: '考试任务',
+  exam_attempt: '答题记录',
+  export_record: '导出记录',
+}
+
+export function displayLabel(value, fallback = '-') {
+  if (value === null || value === undefined || value === '') return fallback
+  return labels[value] || labels[String(value).toLowerCase()] || value
+}
+
+export function questionTypeLabel(value) {
+  return displayLabel(value)
+}
+
+export function fileTypeLabel(value) {
+  if (!value) return '-'
+  const normalized = String(value).toLowerCase().replace(/^\./, '')
+  return fileTypeLabels[normalized] || String(value).toUpperCase()
+}
+
+export function actionLabel(value) {
+  if (!value) return '-'
+  return actionLabels[String(value).toLowerCase()] || displayLabel(value)
+}
+
+export function resourceLabel(value) {
+  if (!value) return '-'
+  return resourceLabels[String(value).toLowerCase()] || displayLabel(value)
+}
+
+export function formatDateTime(value) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(date).replaceAll('/', '-')
+}
+
+export function shortIdentifier(value) {
+  if (!value) return '-'
+  const text = String(value)
+  return text.length > 12 ? `${text.slice(0, 8)}...` : text
+}

@@ -96,6 +96,14 @@ body {
     font-size: 13px;
   }
 
+  .el-table .mobile-hidden {
+    display: none;
+  }
+
+  .el-table .el-table-fixed-column--right {
+    position: static !important;
+  }
+
   .el-dialog {
     width: calc(100vw - 24px) !important;
     max-width: calc(100vw - 24px);
@@ -108,22 +116,34 @@ body {
     padding: 12px 16px;
   }
 
-  .el-form-item {
+  body .el-dialog .el-form-item {
     display: block;
   }
 
-  .el-form-item__label {
+  body .el-dialog .el-form-item__label {
+    display: flex;
     justify-content: flex-start;
     width: 100% !important;
   }
 
-  .el-form-item__content {
+  body .el-dialog .el-form-item__content {
     margin-left: 0 !important;
+    width: 100%;
   }
 
   .el-input-number,
   .el-date-editor.el-input,
+  .el-date-editor.el-input__wrapper,
   .el-select {
     width: 100%;
+  }
+
+  body .el-dialog .el-date-editor.el-input,
+  body .el-dialog .el-date-editor.el-input__wrapper {
+    width: 100%;
+  }
+
+  .el-dialog__footer {
+    padding: 12px 16px 16px;
   }
 }

@@ -47,18 +47,18 @@
             <el-tag>{{ typeMap[row.question_type] || row.question_type }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="difficulty" label="难度" width="80">
+        <el-table-column prop="difficulty" label="难度" width="80" class-name="mobile-hidden" label-class-name="mobile-hidden">
           <template #default="{ row }">
             <el-rate v-model="row.difficulty" disabled :max="3" />
           </template>
         </el-table-column>
-        <el-table-column prop="score" label="分值" width="70" />
+        <el-table-column prop="score" label="分值" width="70" class-name="mobile-hidden" label-class-name="mobile-hidden" />
         <el-table-column prop="status" label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="statusType(row.status)">{{ statusMap[row.status] || row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="source" label="来源" width="80">
+        <el-table-column prop="source" label="来源" width="80" class-name="mobile-hidden" label-class-name="mobile-hidden">
           <template #default="{ row }">
             <el-tag :type="row.source === 'ai' ? 'success' : 'info'" size="small">
               {{ row.source === 'ai' ? 'AI' : '人工' }}
@@ -135,6 +135,8 @@ const typeMap = {
   multiple_choice: '多选题',
   true_false: '判断题',
   fill_blank: '填空题',
+  ordering: '排序题',
+  scenario_choice: '情境选择题',
   short_answer: '简答题',
   essay: '论述题',
 }
