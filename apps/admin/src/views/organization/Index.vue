@@ -32,7 +32,7 @@
       <el-table-column prop="status" label="状态" width="100">
         <template #default="{ row }"><el-tag :type="row.status?.toLowerCase() === 'active' ? 'success' : 'info'">{{ displayLabel(row.status) }}</el-tag></template>
       </el-table-column>
-      <el-table-column v-if="active === 'workers'" label="操作" width="110" fixed="right">
+      <el-table-column v-if="active === 'workers' && userStore.hasPermission('workshop.manage')" label="操作" width="110" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="toggleWorker(row)">{{ row.status === 'active' ? '停用' : '启用' }}</el-button>
         </template>
@@ -80,7 +80,7 @@ const saving = ref(false)
 const dialogVisible = ref(false)
 const labels = { workshops: '车间', managers: '车间负责人', teams: '班组', positions: '岗位', workers: '工人' }
 const activeLabel = computed(() => labels[active.value])
-const canCreate = computed(() => userStore.normalizedRole === 'ADMIN' || ['teams', 'workers'].includes(active.value))
+const canCreate = computed(() => userStore.hasPermission('workshop.manage') && (userStore.normalizedRole === 'ADMIN' || ['teams', 'workers'].includes(active.value)))
 const form = reactive({ name: '', code: '', username: '', password: '123456', employee_no: '', workshop_id: '', team_id: '', position_id: '' })
 const filteredTeams = computed(() => teams.value.filter(item => !form.workshop_id || item.workshop_id === form.workshop_id))
 const workshopName = id => workshops.value.find(item => item.id === id)?.name || '-'

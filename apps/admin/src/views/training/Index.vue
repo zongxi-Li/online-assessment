@@ -2,7 +2,7 @@
   <div class="page-container">
     <div class="page-toolbar">
       <div><h2>培训资料</h2><p>上传后解析为带页码的内容切块，供 AI 命题引用</p></div>
-      <el-button type="primary" :icon="Upload" @click="dialogVisible = true">上传资料</el-button>
+      <el-button v-if="userStore.hasPermission('content.create')" type="primary" :icon="Upload" @click="dialogVisible = true">上传资料</el-button>
     </div>
     <el-table v-loading="loading" :data="documents" stripe>
       <el-table-column prop="title" label="资料名称" min-width="220" />
@@ -11,7 +11,7 @@
       <el-table-column prop="file_version" label="版本" width="90" class-name="mobile-hidden" label-class-name="mobile-hidden" />
       <el-table-column prop="page_count" label="页数" width="80" class-name="mobile-hidden" label-class-name="mobile-hidden" />
       <el-table-column prop="status" label="解析状态" width="110"><template #default="{ row }"><el-tag :type="statusType(row.status)">{{ displayLabel(row.status) }}</el-tag></template></el-table-column>
-      <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button></template></el-table-column>
+      <el-table-column v-if="userStore.hasPermission('content.parse')" label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button></template></el-table-column>
     </el-table>
     <el-dialog v-model="dialogVisible" title="上传培训资料" width="560px">
       <el-form label-width="92px">
@@ -31,7 +31,9 @@ import { onMounted, reactive, ref } from 'vue'
 import { FolderOpened, Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { listTrainingDocuments, listWorkshops, parseTrainingDocument, uploadTrainingDocument } from '@/api'
+import { useUserStore } from '@/stores/user'
 import { displayLabel, fileTypeLabel } from '@/utils/display'
+const userStore = useUserStore()
 const documents = ref([]), workshops = ref([]), loading = ref(false), uploading = ref(false), dialogVisible = ref(false), selectedFile = ref(null)
 const form = reactive({ title: '', workshop_id: '', file_version: '1.0', product_models: [] })
 const workshopName = id => workshops.value.find(item => item.id === id)?.name || '-'

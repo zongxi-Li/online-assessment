@@ -105,7 +105,7 @@ const roleLabel = computed(() => userStore.normalizedRole === 'ADMIN' ? '系统�
 const menuItems = computed(() => {
   const mainRoute = router.options.routes.find(r => r.path === '/')
   return (mainRoute?.children || [])
-    .filter(c => !c.meta?.hidden && (!c.meta?.roles || c.meta.roles.includes(userStore.normalizedRole)))
+    .filter(c => !c.meta?.hidden && userStore.canAccess(c.meta))
     .map(c => ({
       path: c.path.startsWith('/') ? c.path : `/${c.path}`,
       title: c.meta?.title || c.name,

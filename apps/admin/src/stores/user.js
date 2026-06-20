@@ -44,6 +44,18 @@ export const useUserStore = defineStore('user', () => {
     return permissions.value.includes(perm)
   }
 
+  function hasAnyPermission(required = []) {
+    if (!required?.length) return true
+    return required.some(hasPermission)
+  }
+
+  function canAccess(meta = {}) {
+    if (meta.roles?.length && !meta.roles.includes(normalizedRole.value)) return false
+    if (meta.permission && !hasPermission(meta.permission)) return false
+    if (meta.permissions?.length && !hasAnyPermission(meta.permissions)) return false
+    return true
+  }
+
   return {
     token,
     userInfo,
@@ -56,5 +68,7 @@ export const useUserStore = defineStore('user', () => {
     fetchUserInfo,
     logout,
     hasPermission,
+    hasAnyPermission,
+    canAccess,
   }
 })

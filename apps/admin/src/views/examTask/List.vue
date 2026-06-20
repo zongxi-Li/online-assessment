@@ -2,7 +2,7 @@
   <div class="page-container">
     <div class="page-toolbar">
       <div><h2>考试下发</h2><p>选择已发布试卷并定向下发到车间、班组或工人</p></div>
-      <el-button type="primary" :icon="Plus" @click="openCreate">创建考试任务</el-button>
+      <el-button v-if="userStore.hasPermission('exam.create')" type="primary" :icon="Plus" @click="openCreate">创建考试任务</el-button>
     </div>
 
     <el-table v-loading="loading" :data="tasks" stripe>
@@ -14,8 +14,8 @@
       <el-table-column label="截止时间" min-width="160" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{ row }">{{ formatDateTime(row.end_time) }}</template></el-table-column>
       <el-table-column label="操作" width="130" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="$router.push(`/statistics?exam=${row.id}`)">成绩</el-button>
-          <el-button v-if="!['CLOSED', 'FINISHED'].includes(row.status)" link type="danger" @click="close(row)">关闭</el-button>
+          <el-button v-if="userStore.hasPermission('result.read')" link type="primary" @click="$router.push(`/statistics?exam=${row.id}`)">成绩</el-button>
+          <el-button v-if="userStore.hasPermission('exam.publish') && !['CLOSED', 'FINISHED'].includes(row.status)" link type="danger" @click="close(row)">关闭</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -45,7 +45,9 @@ import { Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { closeExamTask, createExamTask, listExamTasks, listPaperVersions, listTeams, listWorkers, listWorkshops } from '@/api'
 import { displayLabel, formatDateTime } from '@/utils/display'
+import { useUserStore } from '@/stores/user'
 
+const userStore = useUserStore()
 const tasks = ref([]), papers = ref([]), workshops = ref([]), teams = ref([]), workers = ref([])
 const loading = ref(false), saving = ref(false), dialogVisible = ref(false)
 const targetOptions = [{ label: '整个车间', value: 'WORKSHOP' }, { label: '班组', value: 'TEAM' }, { label: '指定工人', value: 'WORKER' }]

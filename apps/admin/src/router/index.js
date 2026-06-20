@@ -23,61 +23,61 @@ const routes = [
         path: 'organization',
         name: 'Organization',
         component: () => import('@/views/organization/Index.vue'),
-        meta: { title: '组织人员', icon: 'OfficeBuilding' },
+        meta: { title: '组织人员', icon: 'OfficeBuilding', permission: 'workshop.manage' },
       },
       {
         path: 'training',
         name: 'TrainingDocuments',
         component: () => import('@/views/training/Index.vue'),
-        meta: { title: '培训资料', icon: 'FolderOpened' },
+        meta: { title: '培训资料', icon: 'FolderOpened', permissions: ['content.create', 'content.parse'] },
       },
       {
         path: 'generation',
         name: 'QuestionGeneration',
         component: () => import('@/views/generation/Index.vue'),
-        meta: { title: 'AI 出题', icon: 'MagicStick' },
+        meta: { title: 'AI 出题', icon: 'MagicStick', permission: 'question.generate' },
       },
       {
         path: 'question',
         name: 'QuestionList',
         component: () => import('@/views/question/List.vue'),
-        meta: { title: '题库', icon: 'Document' },
+        meta: { title: '题库', icon: 'Document', permissions: ['question.create', 'question.edit', 'question.submit', 'question.review', 'question.publish', 'question.disable', 'question.generate'] },
       },
       {
         path: 'question/create',
         name: 'QuestionCreate',
         component: () => import('@/views/question/Edit.vue'),
-        meta: { title: '创建题目', hidden: true },
+        meta: { title: '创建题目', hidden: true, permission: 'question.create' },
       },
       {
         path: 'question/edit/:id',
         name: 'QuestionEdit',
         component: () => import('@/views/question/Edit.vue'),
-        meta: { title: '编辑题目', hidden: true },
+        meta: { title: '编辑题目', hidden: true, permission: 'question.edit' },
       },
       {
         path: 'paper-versions',
         name: 'PaperVersionList',
         component: () => import('@/views/paperVersion/List.vue'),
-        meta: { title: '试卷管理', icon: 'Files' },
+        meta: { title: '试卷管理', icon: 'Files', permissions: ['paper.create', 'paper.publish'] },
       },
       {
         path: 'paper-versions/:id/edit',
         name: 'PaperVersionEditor',
         component: () => import('@/views/paperVersion/Editor.vue'),
-        meta: { title: '题目编辑器', hidden: true },
+        meta: { title: '题目编辑器', hidden: true, permissions: ['paper.create', 'paper.publish'] },
       },
       {
         path: 'exam-tasks',
         name: 'ExamTaskList',
         component: () => import('@/views/examTask/List.vue'),
-        meta: { title: '考试下发', icon: 'Calendar' },
+        meta: { title: '考试下发', icon: 'Calendar', permissions: ['exam.create', 'exam.publish'] },
       },
       {
         path: 'statistics',
         name: 'Statistics',
         component: () => import('@/views/statistics/Index.vue'),
-        meta: { title: '成绩统计', icon: 'TrendCharts' },
+        meta: { title: '成绩统计', icon: 'TrendCharts', permission: 'result.read' },
       },
       {
         path: 'system',
@@ -121,7 +121,7 @@ router.beforeEach(async (to, from, next) => {
     next({ path: '/login', query: { reason: 'worker' } })
     return
   }
-  if (to.meta.roles && !to.meta.roles.includes(userStore.normalizedRole)) {
+  if (!userStore.canAccess(to.meta)) {
     next('/dashboard')
     return
   }

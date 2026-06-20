@@ -2,7 +2,7 @@
   <div class="editor-page" v-loading="loading">
     <header class="editor-header">
       <div><el-button :icon="ArrowLeft" circle title="返回试卷列表" @click="$router.push('/paper-versions')" /><span class="paper-name">{{ paper.name }}</span><el-tag>{{ displayLabel(paper.status) }}</el-tag></div>
-      <div class="header-actions"><el-button :icon="Refresh" :disabled="!editable" @click="regenerateType">重新生成本题型</el-button><el-button :icon="RefreshRight" :disabled="!editable" @click="regenerateAll">重新生成整卷</el-button><el-button type="primary" :icon="Check" :disabled="!editable || !selected" :loading="saving" @click="save">保存</el-button></div>
+      <div v-if="editable" class="header-actions"><el-button v-if="userStore.hasPermission('question.generate')" :icon="Refresh" @click="regenerateType">重新生成本题型</el-button><el-button v-if="userStore.hasPermission('question.generate')" :icon="RefreshRight" @click="regenerateAll">重新生成整卷</el-button><el-button type="primary" :icon="Check" :disabled="!selected" :loading="saving" @click="save">保存</el-button></div>
     </header>
     <main class="editor-grid" v-if="selected">
       <aside class="question-list">
@@ -29,7 +29,7 @@
           <el-form-item label="答案解析"><el-input v-model="editor.analysis" type="textarea" :rows="4" /></el-form-item>
           <div class="score-row"><el-form-item label="分值"><el-input-number v-model="editor.score" :min="0.5" :step="0.5" /></el-form-item><el-form-item label="顺序"><el-input-number v-model="editor.sort_order" :min="0" /></el-form-item></div>
         </el-form>
-        <div class="danger-actions" v-if="editable"><el-button type="danger" plain :icon="Delete" @click="remove">从试卷删除</el-button><el-button :icon="Refresh" @click="regenerateOne">重新生成本题</el-button></div>
+        <div class="danger-actions" v-if="editable"><el-button type="danger" plain :icon="Delete" @click="remove">从试卷删除</el-button><el-button v-if="userStore.hasPermission('question.generate')" :icon="Refresh" @click="regenerateOne">重新生成本题</el-button></div>
       </section>
       <aside class="source-panel">
         <div class="panel-title">来源与答案设置</div>
@@ -47,11 +47,12 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ArrowLeft, Check, Delete, Plus, Refresh, RefreshRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
+import { useUserStore } from '@/stores/user'
 import { deletePaperQuestion, getPaperVersion, listTrainingDocuments, regeneratePaper, regeneratePaperQuestion, regeneratePaperType, updatePaperQuestion } from '@/api'
 import { displayLabel, questionTypeLabel } from '@/utils/display'
-const route=useRoute(),paper=reactive({name:'',status:'',questions:[]}),documents=ref([]),selected=ref(null),loading=ref(false),saving=ref(false)
+const route=useRoute(),userStore=useUserStore(),paper=reactive({name:'',status:'',questions:[]}),documents=ref([]),selected=ref(null),loading=ref(false),saving=ref(false)
 const editor=reactive({stem:'',options:[],answer:{},accepted_answers:[],analysis:'',score:1,sort_order:0})
-const editable=computed(()=>paper.status==='DRAFT'); const typeLabel=questionTypeLabel
+const editable=computed(()=>paper.status==='DRAFT'&&userStore.hasPermission('paper.create')); const typeLabel=questionTypeLabel
 const singleAnswer=computed({get:()=>editor.answer.selected_keys?.[0]||'',set:value=>{editor.answer.selected_keys=value?[value]:[]}})
 const multiAnswer=computed({get:()=>editor.answer.selected_keys||[],set:value=>{editor.answer.selected_keys=value}})
 const sourceDocumentName=id=>documents.value.find(item=>item.id===id)?.title||(id?'资料已归档':'手工题目')
