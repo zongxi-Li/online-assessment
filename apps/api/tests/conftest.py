@@ -35,6 +35,8 @@ async def setup_database():
     """每个测试前重建数据库"""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    from app.core.rate_limit import registration_limiter
+    registration_limiter.clear()
     yield
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)

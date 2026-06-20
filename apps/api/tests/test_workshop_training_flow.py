@@ -15,6 +15,51 @@ async def _login(client, username: str, password: str) -> str:
     return response.json()["data"]["access_token"]
 
 
+async def _register_manager(client, phone: str, username: str, workshop_ids: list[str]) -> None:
+    invited = await client.post(
+        "/api/admin/invitations/workshop-admin",
+        json={"phone": phone, "workshopIds": workshop_ids, "expiresInHours": 12},
+    )
+    assert invited.status_code == 200, invited.text
+    registered = await client.post(
+        "/api/auth/invitation-register",
+        json={
+            "invitationCode": invited.json()["data"]["invitation_code"],
+            "username": username,
+            "phone": phone,
+            "password": "Manager123!",
+            "confirmPassword": "Manager123!",
+        },
+    )
+    assert registered.status_code == 200, registered.text
+
+
+async def _register_worker(client, workshop_id: str, employee_no: str, phone: str, username: str) -> str:
+    profile = await client.post(
+        "/api/admin/workers",
+        json={"employeeNo": employee_no, "realName": "测试工人", "phone": phone, "workshopId": workshop_id},
+    )
+    assert profile.status_code == 200, profile.text
+    invited = await client.post(
+        f"/api/admin/workers/{profile.json()['data']['id']}/invitation",
+        json={"expiresInHours": 72},
+    )
+    assert invited.status_code == 200, invited.text
+    registered = await client.post(
+        "/api/auth/invitation-register",
+        json={
+            "invitationCode": invited.json()["data"]["invitation_code"],
+            "username": username,
+            "phone": phone,
+            "password": "Worker123!",
+            "confirmPassword": "Worker123!",
+            "employeeNo": employee_no,
+        },
+    )
+    assert registered.status_code == 200, registered.text
+    return registered.json()["data"]["user"]["id"]
+
+
 def test_objective_grading_modes_and_normalization():
     assert grade_objective("true_false", {"value": False}, {"value": False}) == (True, 1)
     assert grade_objective(
@@ -85,16 +130,7 @@ async def test_workshop_manager_scope(auth_client):
     assert first.status_code == second.status_code == 200
     first_id = first.json()["data"]["id"]
     second_id = second.json()["data"]["id"]
-    manager = await auth_client.post(
-        "/api/workshop-managers",
-        json={
-            "username": "manager-w1",
-            "display_name": "一车间负责人",
-            "password": "manager123",
-            "workshop_id": first_id,
-        },
-    )
-    assert manager.status_code == 200, manager.text
+    await _register_manager(auth_client, "13800000001", "manager-w1", [first_id])
     own_question = await auth_client.post(
         "/api/questions",
         json={"workshop_id": first_id, "question_type": "true_false", "stem": "一车间题目", "answer": '{"value": true}'},
@@ -103,11 +139,11 @@ async def test_workshop_manager_scope(auth_client):
         "/api/questions",
         json={"workshop_id": second_id, "question_type": "true_false", "stem": "二车间题目", "answer": '{"value": true}'},
     )
-    token = await _login(auth_client, "manager-w1", "manager123")
+    token = await _login(auth_client, "manager-w1", "Manager123!")
     auth_client.headers["Authorization"] = f"Bearer {token}"
 
     me = await auth_client.get("/api/auth/me")
-    assert me.json()["data"]["role_code"] == "WORKSHOP_MANAGER"
+    assert me.json()["data"]["role_code"] == "WORKSHOP_ADMIN"
     workshops = await auth_client.get("/api/workshops")
     assert [item["id"] for item in workshops.json()["data"]] == [first_id]
     questions = await auth_client.get("/api/questions", params={"training_only": True})
@@ -186,18 +222,7 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     admin_token = auth_client.headers["Authorization"]
     workshop_response = await auth_client.post("/api/workshops", json={"name": "装配车间", "code": "ASSEMBLY"})
     workshop_id = workshop_response.json()["data"]["id"]
-    worker_response = await auth_client.post(
-        "/api/workers",
-        json={
-            "username": "worker-001",
-            "display_name": "测试工人",
-            "employee_no": "001",
-            "password": "worker123",
-            "workshop_id": workshop_id,
-        },
-    )
-    assert worker_response.status_code == 200, worker_response.text
-    worker_id = worker_response.json()["data"]["id"]
+    worker_id = await _register_worker(auth_client, workshop_id, "001", "13800000002", "worker-001")
 
     upload = await auth_client.post(
         "/api/training-documents/upload",
@@ -269,7 +294,7 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     )
     assert changed.status_code == 200, changed.text
 
-    worker_token = await _login(auth_client, "worker-001", "worker123")
+    worker_token = await _login(auth_client, "worker-001", "Worker123!")
     auth_client.headers["Authorization"] = f"Bearer {worker_token}"
     worker_me = await auth_client.get("/api/auth/me")
     assert worker_me.json()["data"]["role_code"] == "WORKER"
