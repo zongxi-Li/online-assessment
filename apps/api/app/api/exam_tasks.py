@@ -22,7 +22,7 @@ from app.services.audit_service import add_audit_log
 from app.services.grading_service import grade_snapshot_attempt
 
 router = APIRouter(tags=["考试任务"])
-WORKER_ROLES = ["WORKER", "worker", "student"]
+WORKER_ROLES = ["WORKER", "worker"]
 
 
 def _aware(value: datetime | None) -> datetime | None:

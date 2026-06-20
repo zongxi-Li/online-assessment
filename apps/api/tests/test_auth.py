@@ -91,23 +91,23 @@ async def test_permission_json_string_is_parsed(client):
         tenant = Tenant(id="perm-tenant", name="权限测试机构", code="perm", status="active")
         session.add(tenant)
         await session.flush()
-        teacher = User(
-            id="perm-teacher",
+        manager = User(
+            id="perm-manager",
             tenant_id="perm-tenant",
-            username="perm_teacher",
-            display_name="权限教师",
-            hashed_password=hash_password("teacher123"),
-            user_type="teacher",
-            role_code="teacher",
+            username="perm_manager",
+            display_name="权限负责人",
+            hashed_password=hash_password("manager123"),
+            user_type="workshop_manager",
+            role_code="WORKSHOP_MANAGER",
             permissions=json.dumps(["exam.create"]),
             status="active",
         )
-        session.add(teacher)
+        session.add(manager)
         await session.commit()
 
     login = await client.post(
         "/api/auth/login",
-        json={"username": "perm_teacher", "password": "teacher123"},
+        json={"username": "perm_manager", "password": "manager123"},
     )
     token = login.json()["data"]["access_token"]
     client.headers["Authorization"] = f"Bearer {token}"

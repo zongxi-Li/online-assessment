@@ -38,9 +38,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 ROLE_ALIASES = {
     "admin": "ADMIN",
     "super_admin": "ADMIN",
-    "teacher": "WORKSHOP_MANAGER",
     "workshop_manager": "WORKSHOP_MANAGER",
-    "student": "WORKER",
     "worker": "WORKER",
 }
 

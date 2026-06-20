@@ -224,7 +224,7 @@ async def list_workshop_managers(
 ):
     query = select(User).where(
         User.tenant_id == user.tenant_id,
-        User.role_code.in_(["WORKSHOP_MANAGER", "workshop_manager", "teacher"]),
+        User.role_code.in_(["WORKSHOP_MANAGER", "workshop_manager"]),
         User.deleted_at.is_(None),
     )
     query = apply_workshop_scope(query, User.workshop_id, user)
@@ -244,7 +244,7 @@ async def list_workers(
 ):
     query = select(User).where(
         User.tenant_id == user.tenant_id,
-        User.role_code.in_(["WORKER", "worker", "student"]),
+        User.role_code.in_(["WORKER", "worker"]),
         User.deleted_at.is_(None),
     )
     query = apply_workshop_scope(query, User.workshop_id, user)

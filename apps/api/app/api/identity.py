@@ -98,7 +98,7 @@ async def import_class_members(
         member = ClassMember(
             class_id=class_id,
             user_id=m["user_id"],
-            role=m.get("role", "student"),
+            role=m.get("role", "worker"),
         )
         db.add(member)
         added += 1
@@ -144,9 +144,7 @@ async def create_user(
         "ADMIN": "ADMIN",
         "SUPER_ADMIN": "ADMIN",
         "WORKSHOP_MANAGER": "WORKSHOP_MANAGER",
-        "TEACHER": "WORKSHOP_MANAGER",
         "WORKER": "WORKER",
-        "STUDENT": "WORKER",
     }.get(requested_role.upper())
     if role_code is None:
         raise HTTPException(status_code=422, detail="角色必须为 ADMIN、WORKSHOP_MANAGER 或 WORKER")
