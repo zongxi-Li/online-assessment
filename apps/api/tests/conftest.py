@@ -75,11 +75,11 @@ async def auth_token(client):
             username="admin",
             display_name="管理员",
             hashed_password=hash_password("admin123"),
-            user_type="admin",
-            role_code="admin",
-            is_super_admin=True,
+            user_type="system_admin",
+            role_code="SYSTEM_ADMIN",
+            is_super_admin=False,
             permissions='["*"]',
-            status="active",
+            status="ACTIVE",
         )
         session.add(admin)
         await session.commit()

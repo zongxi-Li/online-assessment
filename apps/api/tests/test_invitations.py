@@ -94,6 +94,7 @@ async def test_workshop_admin_invitation_copies_scopes(auth_client):
 
 @pytest.mark.asyncio
 async def test_worker_registration_is_bound_to_profile_and_rejects_injection(auth_client):
+    admin_token = auth_client.headers["Authorization"]
     workshop = await create_workshop(auth_client, "WORKER")
     profile = await create_profile(auth_client, workshop, "201")
     invitation = await auth_client.post(
@@ -131,6 +132,10 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
     assert (await auth_client.post("/api/admin/invitations/system-admin", json={
         "phone": "13800000299", "expiresInHours": 12,
     })).status_code == 403
+    auth_client.headers["Authorization"] = admin_token
+    rebound = await auth_client.post(f"/api/admin/workers/{profile['id']}/invitation", json={})
+    assert rebound.status_code == 409
+    assert rebound.json()["detail"]["code"] == "WORKER_ALREADY_BOUND"
 
 
 @pytest.mark.asyncio
@@ -257,20 +262,20 @@ async def test_regenerate_revokes_old_and_concurrent_registration_is_single_use(
 
 @pytest.mark.asyncio
 async def test_last_system_admin_cannot_be_disabled_and_audit_is_retained(auth_client):
-    from app.database import async_session_factory
+    _, second = await invite_and_register_admin(
+        auth_client, "SYSTEM_ADMIN", "13800000601", "disable-target-admin"
+    )
+    disabled = await auth_client.post(
+        f"/api/admin/users/{second['id']}/disable", json={"reason": "安全测试"}
+    )
+    assert disabled.status_code == 200
     async with async_session_factory() as db:
         admin = await db.scalar(select(User).where(User.username == "admin"))
-        admin.role_code = "SYSTEM_ADMIN"
-        admin.status = "ACTIVE"
-        admin.is_super_admin = False
-        db.add(AuditLog(
-            tenant_id=admin.tenant_id, user_id=admin.id, user_name=admin.display_name,
-            action="historical_action", resource_type="user", resource_id=admin.id,
-        ))
-        await db.commit()
         admin_id = admin.id
+        target_audits = await db.scalar(
+            select(func.count()).select_from(AuditLog).where(AuditLog.resource_id == second["id"])
+        )
+        assert target_audits >= 1
     response = await auth_client.post(f"/api/admin/users/{admin_id}/disable", json={"reason": "test"})
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "LAST_SYSTEM_ADMIN_CANNOT_DISABLE"
-    async with async_session_factory() as db:
-        assert await db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.user_id == admin_id)) == 1

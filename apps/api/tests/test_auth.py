@@ -67,7 +67,8 @@ async def test_me_endpoint(auth_client):
     assert resp.status_code == 200
     data = resp.json()["data"]
     assert data["username"] == "admin"
-    assert data["is_super_admin"] is True
+    assert data["role_code"] == "SYSTEM_ADMIN"
+    assert data["is_super_admin"] is False
 
 
 @pytest.mark.asyncio
@@ -97,10 +98,10 @@ async def test_permission_json_string_is_parsed(client):
             username="perm_manager",
             display_name="权限负责人",
             hashed_password=hash_password("manager123"),
-            user_type="workshop_manager",
-            role_code="WORKSHOP_MANAGER",
+            user_type="workshop_admin",
+            role_code="WORKSHOP_ADMIN",
             permissions=json.dumps(["exam.create"]),
-            status="active",
+            status="ACTIVE",
         )
         session.add(manager)
         await session.commit()
