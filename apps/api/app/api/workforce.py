@@ -1,7 +1,5 @@
 """Workshop, team, position and worker management with workshop data scope."""
 
-import json
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,11 +10,11 @@ from app.core.deps import (
     CurrentUser,
     apply_workshop_scope,
     ensure_workshop_access,
+    normalized_role,
     require_roles,
 )
-from app.core.permissions import role_permissions
-from app.core.security import hash_password
 from app.database import get_db
+from app.models.access import WorkshopAdminScope
 from app.models.identity import User
 from app.models.workforce import Position, Team, Workshop
 from app.schemas.common import paginate, success
@@ -101,9 +99,12 @@ async def create_workshop(
         manager = await db.get(User, data.manager_id)
         if manager is None or manager.tenant_id != user.tenant_id:
             raise HTTPException(status_code=400, detail="负责人不存在")
+        if normalized_role(manager) != "WORKSHOP_ADMIN":
+            raise HTTPException(status_code=400, detail="所选用户不是车间管理员")
+        db.add(WorkshopAdminScope(
+            tenant_id=user.tenant_id, user_id=manager.id, workshop_id=workshop.id, created_by=user.id
+        ))
         manager.workshop_id = workshop.id
-        manager.role_code = "WORKSHOP_MANAGER"
-        manager.user_type = "workshop_manager"
     add_audit_log(db, user, "create", "workshop", workshop.id, after=_record(workshop))
     return success(_record(workshop))
 
@@ -167,40 +168,6 @@ async def create_position(
     return success(_record(position))
 
 
-async def _create_person(db: AsyncSession, actor: User, data: WorkerCreate, manager: bool = False) -> User:
-    ensure_workshop_access(actor, data.workshop_id)
-    if data.team_id:
-        team = await db.get(Team, data.team_id)
-        if team is None or team.tenant_id != actor.tenant_id or team.workshop_id != data.workshop_id:
-            raise HTTPException(status_code=400, detail="班组不属于所选车间")
-    if data.position_id:
-        position = await db.get(Position, data.position_id)
-        if position is None or position.tenant_id != actor.tenant_id:
-            raise HTTPException(status_code=400, detail="岗位不存在")
-    existing = await db.scalar(select(func.count()).select_from(User).where(User.username == data.username))
-    if existing:
-        raise HTTPException(status_code=409, detail=f"用户名 {data.username} 已存在")
-    person = User(
-        tenant_id=actor.tenant_id,
-        username=data.username,
-        display_name=data.display_name,
-        employee_no=data.employee_no,
-        phone=data.phone,
-        hashed_password=hash_password(data.password),
-        workshop_id=data.workshop_id,
-        team_id=data.team_id,
-        position_id=data.position_id,
-        status=data.status,
-        user_type="workshop_manager" if manager else "worker",
-        role_code="WORKSHOP_MANAGER" if manager else "WORKER",
-        permissions=json.dumps(role_permissions("WORKSHOP_MANAGER" if manager else "WORKER")),
-        created_by=actor.id,
-    )
-    db.add(person)
-    await db.flush()
-    return person
-
-
 @router.post("/workshop-managers")
 async def create_workshop_manager(
     data: WorkerCreate,
@@ -208,12 +175,7 @@ async def create_workshop_manager(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
-    manager = await _create_person(db, user, data, manager=True)
-    workshop = await db.get(Workshop, data.workshop_id)
-    if workshop:
-        workshop.manager_id = manager.id
-    add_audit_log(db, user, "create", "workshop_manager", manager.id, after=_record(manager))
-    return success(_person_record(manager))
+    raise HTTPException(status_code=410, detail="直接创建车间管理员已关闭，请使用邀请注册流程")
 
 
 @router.get("/workshop-managers")
@@ -224,7 +186,7 @@ async def list_workshop_managers(
 ):
     query = select(User).where(
         User.tenant_id == user.tenant_id,
-        User.role_code.in_(["WORKSHOP_MANAGER", "workshop_manager"]),
+        User.role_code.in_(["WORKSHOP_ADMIN", "workshop_admin"]),
         User.deleted_at.is_(None),
     )
     query = apply_workshop_scope(query, User.workshop_id, user)
@@ -265,9 +227,7 @@ async def create_worker(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
-    worker = await _create_person(db, user, data)
-    add_audit_log(db, user, "create", "worker", worker.id, after=_record(worker))
-    return success(_person_record(worker))
+    raise HTTPException(status_code=410, detail="直接创建工人账号已关闭，请先创建工人档案并生成邀请")
 
 
 @router.post("/workers/batch-import")
@@ -277,11 +237,7 @@ async def batch_import_workers(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
-    created = []
-    for item in data.workers:
-        created.append(await _create_person(db, user, item))
-    add_audit_log(db, user, "batch_import", "worker", None, after={"count": len(created)})
-    return success({"created": len(created), "items": [_person_record(row) for row in created]})
+    raise HTTPException(status_code=410, detail="旧导入接口已关闭，请使用 /api/admin/workers/import")
 
 
 @router.patch("/workers/{worker_id}")

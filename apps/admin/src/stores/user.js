@@ -13,7 +13,7 @@ export const useUserStore = defineStore('user', () => {
   const normalizedRole = computed(() => {
     if (isSuperAdmin.value) return 'ADMIN'
     const role = (userInfo.value?.role_code || userInfo.value?.user_type || '').toUpperCase()
-    return role
+    return { SYSTEM_ADMIN: 'ADMIN', WORKSHOP_ADMIN: 'WORKSHOP_MANAGER' }[role] || role
   })
   const isManagementRole = computed(() => ['ADMIN', 'WORKSHOP_MANAGER'].includes(normalizedRole.value))
 

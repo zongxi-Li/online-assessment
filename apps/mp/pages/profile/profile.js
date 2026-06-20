@@ -13,7 +13,7 @@ Page({
   onShow() {
     if (!api.checkLogin()) return
     const userInfo = app.globalData.userInfo
-    const roleLabel = userInfo?.role_code === 'ADMIN' ? '系统管理员' : userInfo?.role_code === 'WORKSHOP_MANAGER' ? '车间负责人' : '工人'
+    const roleLabel = userInfo?.role_code === 'SYSTEM_ADMIN' ? '系统管理员' : userInfo?.role_code === 'WORKSHOP_ADMIN' ? '车间管理员' : '工人'
     const menuItems = userInfo?.role_code === 'WORKER' ? [{ text: '我的考试', url: '/pages/home/home' }] : [{ text: '移动管理', url: '/pages/manager/manager' }]
     this.setData({ userInfo, roleLabel, menuItems })
   },

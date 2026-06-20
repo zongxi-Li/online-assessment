@@ -10,7 +10,7 @@
   </view>
 </view>
 <view class="container manager-home" wx:else>
-  <view class="worker-header"><view class="avatar">{{userInfo.display_name ? userInfo.display_name[0] : '管'}}</view><view><text class="worker-name">{{userInfo.display_name}}</text><text class="worker-meta">{{userInfo.role_code === 'ADMIN' ? '系统管理员' : '车间负责人'}}</text></view></view>
+  <view class="worker-header"><view class="avatar">{{userInfo.display_name ? userInfo.display_name[0] : '管'}}</view><view><text class="worker-name">{{userInfo.display_name}}</text><text class="worker-meta">{{userInfo.role_code === 'SYSTEM_ADMIN' ? '系统管理员' : '车间管理员'}}</text></view></view>
   <view class="manager-title"><text>移动工作台</text><text>查看本车间培训与考试进展</text></view>
   <view class="metric-grid"><view wx:for="{{metrics}}" wx:key="label" class="metric"><strong>{{item.value}}</strong><text>{{item.label}}</text></view></view>
   <button class="manager-entry" bindtap="openManager">进入移动管理</button>

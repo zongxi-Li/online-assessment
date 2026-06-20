@@ -28,34 +28,50 @@ async def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="令牌内容无效")
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
-    if user is None or user.status != "active":
+    if user is None or user.status.upper() != "ACTIVE":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
+    from app.models.access import WorkerProfile, WorkshopAdminScope
+
+    role = normalized_role(user)
+    if role == "WORKSHOP_ADMIN":
+        scope_ids = (
+            await db.execute(select(WorkshopAdminScope.workshop_id).where(WorkshopAdminScope.user_id == user.id))
+        ).scalars().all()
+        user._workshop_scope_ids = set(scope_ids)
+    elif role == "WORKER":
+        profile = await db.scalar(
+            select(WorkerProfile).where(WorkerProfile.user_id == user.id, WorkerProfile.deleted_at.is_(None))
+        )
+        if profile and profile.employment_status in {"DISABLED", "RESIGNED"}:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="工人档案已停用或离职")
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 ROLE_ALIASES = {
-    "admin": "ADMIN",
-    "super_admin": "ADMIN",
-    "workshop_manager": "WORKSHOP_MANAGER",
+    "admin": "SYSTEM_ADMIN",
+    "super_admin": "SYSTEM_ADMIN",
+    "system_admin": "SYSTEM_ADMIN",
+    "workshop_manager": "WORKSHOP_ADMIN",
+    "workshop_admin": "WORKSHOP_ADMIN",
     "worker": "WORKER",
 }
 
+ROLE_NAME_ALIASES = {"ADMIN": "SYSTEM_ADMIN", "WORKSHOP_MANAGER": "WORKSHOP_ADMIN"}
+
 
 def normalized_role(user: User) -> str:
-    if user.is_super_admin:
-        return "ADMIN"
     role = (user.role_code or user.user_type or "").strip()
     return ROLE_ALIASES.get(role.lower(), role.upper())
 
 
 def is_admin(user: User) -> bool:
-    return normalized_role(user) == "ADMIN"
+    return normalized_role(user) == "SYSTEM_ADMIN"
 
 
 def require_roles(*roles: str):
-    allowed = {role.upper() for role in roles}
+    allowed = {ROLE_NAME_ALIASES.get(role.upper(), role.upper()) for role in roles}
 
     async def checker(user: CurrentUser) -> User:
         if normalized_role(user) not in allowed:
@@ -66,28 +82,27 @@ def require_roles(*roles: str):
 
 
 def ensure_workshop_access(user: User, workshop_id: str | None) -> None:
-    """ADMIN 可访问租户内全部车间，负责人只能访问其所属车间。"""
+    """System admins have global scope; workshop admins use database scopes."""
     if is_admin(user):
         return
-    if normalized_role(user) != "WORKSHOP_MANAGER" or not user.workshop_id or workshop_id != user.workshop_id:
+    scope_ids = getattr(user, "_workshop_scope_ids", {user.workshop_id} if user.workshop_id else set())
+    if normalized_role(user) != "WORKSHOP_ADMIN" or workshop_id not in scope_ids:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该车间数据")
 
 
 def apply_workshop_scope(query, workshop_column, user: User):
     if is_admin(user):
         return query
-    if normalized_role(user) != "WORKSHOP_MANAGER" or not user.workshop_id:
+    scope_ids = getattr(user, "_workshop_scope_ids", {user.workshop_id} if user.workshop_id else set())
+    if normalized_role(user) != "WORKSHOP_ADMIN" or not scope_ids:
         return query.where(False)
-    return query.where(workshop_column == user.workshop_id)
+    return query.where(workshop_column.in_(scope_ids))
 
 
 def require_permission(*permissions: str):
     """权限检查依赖工厂"""
 
     async def checker(user: CurrentUser) -> User:
-        # 超级管理员拥有所有权限
-        if user.is_super_admin:
-            return user
         user_perms = set(user.permission_list)
         if "*" in user_perms:
             return user
@@ -107,9 +122,13 @@ async def authenticate_user(db: AsyncSession, username: str, password: str) -> U
     user = result.scalar_one_or_none()
     if user is None or not verify_password(password, user.hashed_password):
         return None
-    if user.status != "active":
+    if user.status.upper() != "ACTIVE":
         return None
     return user
+
+
+require_system_admin = require_roles("SYSTEM_ADMIN")
+require_admin_role = require_roles("SYSTEM_ADMIN", "WORKSHOP_ADMIN")
 
 
 def init_admin_password(password: str) -> str:

@@ -82,7 +82,7 @@ async def _target_users(db: AsyncSession, user: User, data: ExamTaskCreate) -> l
             User.tenant_id == user.tenant_id,
             User.workshop_id == data.workshop_id,
             User.role_code.in_(WORKER_ROLES),
-            User.status == "active",
+            User.status == "ACTIVE",
             User.deleted_at.is_(None),
         )
         if target.target_type == "WORKSHOP":

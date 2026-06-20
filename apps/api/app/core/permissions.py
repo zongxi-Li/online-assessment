@@ -1,8 +1,8 @@
 """Canonical role permission templates used when provisioning accounts."""
 
 ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
-    "ADMIN": ("*",),
-    "WORKSHOP_MANAGER": (
+    "SYSTEM_ADMIN": ("*",),
+    "WORKSHOP_ADMIN": (
         "workshop.manage",
         "content.create",
         "content.parse",
@@ -26,4 +26,6 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
 
 def role_permissions(role_code: str) -> list[str]:
     """Return a mutable copy so callers cannot change the templates."""
-    return list(ROLE_PERMISSIONS.get(role_code.upper(), ()))
+    aliases = {"ADMIN": "SYSTEM_ADMIN", "WORKSHOP_MANAGER": "WORKSHOP_ADMIN"}
+    canonical = aliases.get(role_code.upper(), role_code.upper())
+    return list(ROLE_PERMISSIONS.get(canonical, ()))

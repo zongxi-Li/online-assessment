@@ -19,6 +19,9 @@ def add_audit_log(
     before: Any = None,
     after: Any = None,
     reason: str | None = None,
+    request_ip: str | None = None,
+    result: str = "SUCCESS",
+    detail: Any = None,
 ) -> None:
     db.add(
         AuditLog(
@@ -31,5 +34,8 @@ def add_audit_log(
             before_value=json.dumps(before, ensure_ascii=False, default=str) if before is not None else None,
             after_value=json.dumps(after, ensure_ascii=False, default=str) if after is not None else None,
             reason=reason,
+            ip_address=request_ip,
+            result=result,
+            detail=json.dumps(detail, ensure_ascii=False, default=str) if detail is not None else None,
         )
     )

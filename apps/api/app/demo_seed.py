@@ -62,10 +62,10 @@ async def _upsert_demo_user(
         db.add(user)
     user.display_name = display_name
     user.hashed_password = hash_password(DEMO_PASSWORD)
-    user.status = "active"
+    user.status = "ACTIVE"
     user.role_id = role.id
     user.role_code = role.code
-    user.user_type = "workshop_manager" if role.code == "WORKSHOP_MANAGER" else "worker"
+    user.user_type = "workshop_admin" if role.code == "WORKSHOP_ADMIN" else "worker"
     user.permissions = role.permissions
     user.workshop_id = workshop_id
     user.team_id = team_id
@@ -264,9 +264,9 @@ async def seed_demo() -> None:
 
     async with async_session_factory() as db:
         tenant = await db.get(Tenant, TENANT_ID)
-        admin = await db.scalar(select(User).where(User.tenant_id == TENANT_ID, User.role_code == "ADMIN"))
+        admin = await db.scalar(select(User).where(User.tenant_id == TENANT_ID, User.role_code == "SYSTEM_ADMIN"))
         manager_role = await db.scalar(
-            select(Role).where(Role.tenant_id == TENANT_ID, Role.code == "WORKSHOP_MANAGER")
+            select(Role).where(Role.tenant_id == TENANT_ID, Role.code == "WORKSHOP_ADMIN")
         )
         worker_role = await db.scalar(select(Role).where(Role.tenant_id == TENANT_ID, Role.code == "WORKER"))
         if not all((tenant, admin, manager_role, worker_role)):

@@ -3,7 +3,7 @@ const api = require('../../utils/api')
 Page({
   data: { userInfo: null, isManager:false, activeTab: 'pending', tabs: [{key:'pending',label:'待考试'},{key:'answering',label:'进行中'},{key:'completed',label:'已完成'}], exams: [], filteredExams: [], loading: false, metrics:[] },
   onLoad() { if (!api.checkLogin()) return },
-  onShow() { if (!api.checkLogin()) return; const userInfo=getApp().globalData.userInfo,isManager=['ADMIN','WORKSHOP_MANAGER'].includes(userInfo?.role_code); this.setData({ userInfo,isManager }); this.loadData() },
+  onShow() { if (!api.checkLogin()) return; const userInfo=getApp().globalData.userInfo,isManager=['SYSTEM_ADMIN','WORKSHOP_ADMIN'].includes(userInfo?.role_code); this.setData({ userInfo,isManager }); this.loadData() },
   async loadData() {
     this.setData({ loading: true })
     try {
