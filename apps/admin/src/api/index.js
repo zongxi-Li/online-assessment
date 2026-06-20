@@ -14,6 +14,7 @@ export const submitReview = (id) => request.post(`/questions/${id}/submit-review
 export const approveQuestion = (id, data) => request.post(`/questions/${id}/approve`, data)
 export const rejectQuestion = (id, data) => request.post(`/questions/${id}/reject`, data)
 export const publishQuestion = (id) => request.post(`/questions/${id}/publish`)
+export const disableQuestion = (id) => request.post(`/questions/${id}/disable`)
 export const aiGenerateQuestions = (data) => request.post('/question-generation-tasks', data)
 
 // 试卷

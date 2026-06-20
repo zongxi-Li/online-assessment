@@ -1,6 +1,11 @@
 const labels = {
   active: '启用',
   disabled: '停用',
+  draft: '草稿',
+  pending_review: '待审核',
+  published: '已发布',
+  changes_requested: '需修改',
+  archived: '已归档',
   DRAFT: '草稿',
   REVIEWING: '审核中',
   PUBLISHED: '已发布',

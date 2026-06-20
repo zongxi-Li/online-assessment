@@ -1,258 +1,126 @@
 <template>
-  <div class="page-container">
-    <el-card>
-      <template #header>
-        <div class="card-header">
-          <span>{{ isEdit ? '编辑题目' : '新建题目' }}</span>
-          <el-button @click="$router.back()">返回</el-button>
+  <div class="page-container question-edit-page" v-loading="loading">
+    <header class="page-toolbar">
+      <div class="title-wrap"><el-button :icon="ArrowLeft" circle title="返回题库" @click="$router.push('/question')" /><div><h2>{{ isEdit ? '编辑题目' : '手工新增题目' }}</h2><p>生产培训客观题</p></div></div>
+      <el-button type="primary" :icon="Check" :loading="saving" @click="handleSave">保存题目</el-button>
+    </header>
+
+    <section v-if="isEdit && form.source_document_id" class="source-band">
+      <div><span>来源资料</span><strong>{{ documentName(form.source_document_id) }}</strong></div>
+      <div><span>资料页码</span><strong>{{ form.source_page ? `第 ${form.source_page} 页` : '未标注' }}</strong></div>
+      <div class="source-quote"><span>原文依据</span><p>{{ form.source_quote || '未保存原文片段' }}</p></div>
+    </section>
+
+    <section class="editor-band">
+      <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+        <div class="form-grid">
+          <el-form-item label="所属车间" prop="workshop_id"><el-select v-model="form.workshop_id" :disabled="isEdit"><el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
+          <el-form-item label="题型" prop="question_type"><el-select v-model="form.question_type" :disabled="isEdit" @change="onTypeChange"><el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item>
+          <el-form-item label="难度"><el-select v-model="form.difficulty"><el-option label="简单" :value="0.2" /><el-option label="中等" :value="0.5" /><el-option label="困难" :value="0.8" /></el-select></el-form-item>
+          <el-form-item label="分值"><el-input-number v-model="form.score" :min="0.5" :max="100" :step="0.5" /></el-form-item>
         </div>
-      </template>
 
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="100px" style="max-width: 800px">
-        <el-form-item label="题型" prop="question_type">
-          <el-select v-model="form.question_type" @change="onTypeChange">
-            <el-option label="单选题" value="single_choice" />
-            <el-option label="多选题" value="multiple_choice" />
-            <el-option label="判断题" value="true_false" />
-            <el-option label="填空题" value="fill_blank" />
-            <el-option label="简答题" value="short_answer" />
-            <el-option label="论述题" value="essay" />
-          </el-select>
+        <el-form-item label="题干" prop="stem"><el-input v-model="form.stem" type="textarea" :rows="4" placeholder="请输入与生产培训内容相关的题干" /></el-form-item>
+
+        <el-form-item v-if="usesOptions" :label="form.question_type === 'ordering' ? '排序步骤' : '选项'">
+          <div class="option-list">
+            <div v-for="(option, index) in options" :key="index" class="option-row"><el-input v-model="option.key" class="option-key" /><el-input v-model="option.text" placeholder="请输入内容" /><el-button :icon="Delete" circle text type="danger" title="删除" @click="removeOption(index)" /></div>
+            <el-button :icon="Plus" @click="addOption">添加{{ form.question_type === 'ordering' ? '步骤' : '选项' }}</el-button>
+          </div>
         </el-form-item>
 
-        <el-form-item label="题干" prop="stem">
-          <el-input v-model="form.stem" type="textarea" :rows="4" placeholder="请输入题干" />
-        </el-form-item>
-
-        <!-- 选择题选项 -->
-        <template v-if="['single_choice', 'multiple_choice'].includes(form.question_type)">
-          <el-form-item label="选项">
-            <div v-for="(opt, i) in options" :key="i" class="option-row">
-              <el-input v-model="opt.key" style="width: 60px" placeholder="A" />
-              <el-input v-model="opt.text" style="flex: 1; margin: 0 8px" placeholder="选项内容" />
-              <el-button :icon="Delete" circle @click="options.splice(i, 1)" />
-            </div>
-            <el-button :icon="Plus" @click="options.push({ key: String.fromCharCode(65 + options.length), text: '' })">添加选项</el-button>
-          </el-form-item>
-          <el-form-item label="正确答案">
-            <el-select v-if="form.question_type === 'single_choice'" v-model="correctKeys" placeholder="选择正确答案">
-              <el-option v-for="opt in options" :key="opt.key" :label="`${opt.key}. ${opt.text}`" :value="opt.key" />
-            </el-select>
-            <el-select v-else v-model="correctKeys" multiple placeholder="选择正确答案（可多选）">
-              <el-option v-for="opt in options" :key="opt.key" :label="`${opt.key}. ${opt.text}`" :value="opt.key" />
-            </el-select>
-          </el-form-item>
+        <el-form-item v-if="isSingleChoice" label="正确选项"><el-select v-model="singleAnswer"><el-option v-for="option in options" :key="option.key" :label="optionLabel(option)" :value="option.key" /></el-select></el-form-item>
+        <el-form-item v-else-if="form.question_type === 'multiple_choice'" label="正确选项"><el-select v-model="multipleAnswers" multiple><el-option v-for="option in options" :key="option.key" :label="optionLabel(option)" :value="option.key" /></el-select></el-form-item>
+        <el-form-item v-else-if="form.question_type === 'ordering'" label="正确顺序"><el-select v-model="orderingAnswers" multiple><el-option v-for="option in options" :key="option.key" :label="optionLabel(option)" :value="option.key" /></el-select></el-form-item>
+        <el-form-item v-else-if="form.question_type === 'true_false'" label="正确答案"><el-radio-group v-model="trueFalseValue"><el-radio-button :value="true">正确</el-radio-button><el-radio-button :value="false">错误</el-radio-button></el-radio-group></el-form-item>
+        <template v-else-if="form.question_type === 'fill_blank'">
+          <el-form-item label="标准填空答案"><el-select v-model="blankAnswers" multiple filterable allow-create default-first-option /></el-form-item>
+          <el-form-item label="其他可接受答案"><el-select v-model="acceptedAnswers" multiple filterable allow-create default-first-option /></el-form-item>
         </template>
 
-        <!-- 判断题 -->
-        <template v-if="form.question_type === 'true_false'">
-          <el-form-item label="正确答案">
-            <el-radio-group v-model="trueFalseValue">
-              <el-radio :label="true">正确</el-radio>
-              <el-radio :label="false">错误</el-radio>
-            </el-radio-group>
-          </el-form-item>
-        </template>
-
-        <!-- 填空题 -->
-        <template v-if="form.question_type === 'fill_blank'">
-          <el-form-item label="填空答案">
-            <div v-for="(blank, i) in blanks" :key="i" class="option-row">
-              <el-tag>空 {{ i + 1 }}</el-tag>
-              <el-input v-model="blanks[i]" style="flex: 1; margin-left: 8px" placeholder="正确答案" />
-              <el-button :icon="Delete" circle @click="blanks.splice(i, 1)" />
-            </div>
-            <el-button :icon="Plus" @click="blanks.push('')">添加空</el-button>
-          </el-form-item>
-        </template>
-
-        <!-- 主观题 -->
-        <template v-if="['short_answer', 'essay'].includes(form.question_type)">
-          <el-form-item label="参考答案" prop="answer">
-            <el-input v-model="form.answer" type="textarea" :rows="4" placeholder="参考答案" />
-          </el-form-item>
-        </template>
-
-        <el-form-item label="解析">
-          <el-input v-model="form.analysis" type="textarea" :rows="3" placeholder="答案解析" />
-        </el-form-item>
-
-        <el-form-item label="难度">
-          <el-slider v-model="form.difficulty" :min="0" :max="1" :step="0.1" show-input />
-        </el-form-item>
-
-        <el-form-item label="认知层次">
-          <el-select v-model="form.cognitive_level" clearable>
-            <el-option label="记忆" value="remember" />
-            <el-option label="理解" value="understand" />
-            <el-option label="应用" value="apply" />
-            <el-option label="分析" value="analyze" />
-            <el-option label="评价" value="evaluate" />
-            <el-option label="创造" value="create" />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item label="分值">
-          <el-input-number v-model="form.score" :min="0.5" :max="100" :step="0.5" />
-        </el-form-item>
-
-        <el-form-item label="标签">
-          <el-input v-model="tagsInput" placeholder="多个标签用逗号分隔" />
-        </el-form-item>
-
-        <el-form-item>
-          <el-button type="primary" :loading="saving" @click="handleSave">保存</el-button>
-          <el-button @click="$router.back()">取消</el-button>
-        </el-form-item>
+        <el-form-item label="答案解析"><el-input v-model="form.analysis" type="textarea" :rows="4" placeholder="请输入答案依据和解释" /></el-form-item>
+        <el-form-item label="标签"><el-select v-model="form.tags" multiple filterable allow-create default-first-option /></el-form-item>
       </el-form>
-    </el-card>
+    </section>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Plus, Delete } from '@element-plus/icons-vue'
+import { ArrowLeft, Check, Delete, Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { createQuestion, updateQuestion, getQuestion } from '@/api'
+import { createQuestion, getQuestion, listTrainingDocuments, listWorkshops, updateQuestion } from '@/api'
 
-const route = useRoute()
-const router = useRouter()
-const formRef = ref()
-const saving = ref(false)
+const route = useRoute(), router = useRouter(), formRef = ref()
+const loading = ref(false), saving = ref(false), workshops = ref([]), documents = ref([])
+const isEdit = computed(() => Boolean(route.params.id))
+const typeOptions = [
+  { label: '单项选择题', value: 'single_choice' }, { label: '多项选择题', value: 'multiple_choice' },
+  { label: '判断题', value: 'true_false' }, { label: '填空题', value: 'fill_blank' },
+  { label: '排序题', value: 'ordering' }, { label: '情境选择题', value: 'scenario_choice' },
+]
+const form = reactive({ workshop_id: '', question_type: 'single_choice', stem: '', analysis: '', difficulty: 0.5, score: 2, tags: [], source_document_id: null, source_page: null, source_quote: null })
+const options = ref(defaultOptions()), singleAnswer = ref('A'), multipleAnswers = ref([]), orderingAnswers = ref([]), trueFalseValue = ref(true), blankAnswers = ref([]), acceptedAnswers = ref([])
+const usesOptions = computed(() => ['single_choice', 'multiple_choice', 'scenario_choice', 'ordering'].includes(form.question_type))
+const isSingleChoice = computed(() => ['single_choice', 'scenario_choice'].includes(form.question_type))
+const rules = { workshop_id: [{ required: true, message: '请选择所属车间', trigger: 'change' }], question_type: [{ required: true, message: '请选择题型', trigger: 'change' }], stem: [{ required: true, message: '请输入题干', trigger: 'blur' }] }
+const documentName = id => documents.value.find(item => item.id === id)?.title || '资料已归档'
+const optionLabel = option => new RegExp(`^${option.key}[.、．]\\s*`, 'i').test(option.text || '') ? option.text : `${option.key}. ${option.text || ''}`
+const normalizeDifficulty = value => Number(value) < 0.35 ? 0.2 : Number(value) < 0.75 ? 0.5 : 0.8
 
-const isEdit = computed(() => !!route.params.id)
-
-const form = reactive({
-  question_type: 'single_choice',
-  stem: '',
-  answer: '',
-  analysis: '',
-  difficulty: 0.5,
-  cognitive_level: 'understand',
-  score: 2.0,
-  knowledge_point_ids: [],
-  tags: [],
-})
-
-const options = ref([
-  { key: 'A', text: '' },
-  { key: 'B', text: '' },
-  { key: 'C', text: '' },
-  { key: 'D', text: '' },
-])
-const correctKeys = ref([])
-const trueFalseValue = ref(true)
-const blanks = ref([''])
-const tagsInput = ref('')
-
-const rules = {
-  question_type: [{ required: true, message: '请选择题型', trigger: 'change' }],
-  stem: [{ required: true, message: '请输入题干', trigger: 'blur' }],
-}
-
-function onTypeChange() {
-  correctKeys.value = []
-}
-
+function defaultOptions() { return ['A', 'B', 'C', 'D'].map(key => ({ key, text: '' })) }
+function addOption() { options.value.push({ key: String.fromCharCode(65 + options.value.length), text: '' }) }
+function removeOption(index) { options.value.splice(index, 1) }
+function onTypeChange() { options.value = defaultOptions(); singleAnswer.value = 'A'; multipleAnswers.value = []; orderingAnswers.value = []; trueFalseValue.value = true; blankAnswers.value = []; acceptedAnswers.value = [] }
 function buildAnswer() {
-  if (['single_choice', 'multiple_choice'].includes(form.question_type)) {
-    return JSON.stringify({ selected_keys: Array.isArray(correctKeys.value) ? correctKeys.value : [correctKeys.value] })
-  } else if (form.question_type === 'true_false') {
-    return JSON.stringify({ value: trueFalseValue.value })
-  } else if (form.question_type === 'fill_blank') {
-    return JSON.stringify({ blanks: blanks.value })
-  }
-  return form.answer
+  if (isSingleChoice.value) return { selected_keys: singleAnswer.value ? [singleAnswer.value] : [] }
+  if (form.question_type === 'multiple_choice') return { selected_keys: multipleAnswers.value }
+  if (form.question_type === 'true_false') return { value: trueFalseValue.value }
+  if (form.question_type === 'fill_blank') return { blanks: blankAnswers.value }
+  if (form.question_type === 'ordering') return { order: orderingAnswers.value }
+  return {}
 }
-
+function validateAnswer() {
+  const answer = buildAnswer()
+  if (isSingleChoice.value && !answer.selected_keys.length) return '请选择正确选项'
+  if (form.question_type === 'multiple_choice' && answer.selected_keys.length < 2) return '多项选择题至少选择两个正确答案'
+  if (form.question_type === 'fill_blank' && !answer.blanks.some(item => item.trim())) return '请输入标准填空答案'
+  if (form.question_type === 'ordering' && answer.order.length !== options.value.length) return '请设置完整的正确顺序'
+  return ''
+}
 async function handleSave() {
   if (!formRef.value) return
-  await formRef.value.validate(async (valid) => {
+  await formRef.value.validate(async valid => {
     if (!valid) return
+    const answerError = validateAnswer(); if (answerError) return ElMessage.warning(answerError)
     saving.value = true
     try {
-      const payload = {
-        ...form,
-        options: ['single_choice', 'multiple_choice'].includes(form.question_type) ? options.value : [],
-        answer: buildAnswer(),
-        tags: tagsInput.value.split(',').map(s => s.trim()).filter(Boolean),
-      }
-      if (isEdit.value) {
-        await updateQuestion(route.params.id, payload)
-        ElMessage.success('更新成功')
-      } else {
-        await createQuestion(payload)
-        ElMessage.success('创建成功')
-      }
+      const payload = { workshop_id: form.workshop_id, question_type: form.question_type, stem: form.stem, options: usesOptions.value ? options.value : [], answer: JSON.stringify(buildAnswer()), accepted_answers: acceptedAnswers.value, analysis: form.analysis, difficulty: form.difficulty, score: form.score, tags: form.tags, knowledge_point_ids: [] }
+      if (isEdit.value) { await updateQuestion(route.params.id, payload); ElMessage.success('题目已更新') } else { await createQuestion(payload); ElMessage.success('题目已创建') }
       router.push('/question')
-    } catch (e) {
-      // 错误已处理
-    } finally {
-      saving.value = false
-    }
+    } finally { saving.value = false }
   })
 }
-
+function applyAnswer(question) {
+  let answer = {}; try { answer = JSON.parse(question.answer || '{}') } catch { answer = {} }
+  if (isSingleChoice.value) singleAnswer.value = answer.selected_keys?.[0] || ''
+  if (form.question_type === 'multiple_choice') multipleAnswers.value = answer.selected_keys || []
+  if (form.question_type === 'true_false') trueFalseValue.value = typeof answer.value === 'boolean' ? answer.value : true
+  if (form.question_type === 'fill_blank') blankAnswers.value = answer.blanks || []
+  if (form.question_type === 'ordering') orderingAnswers.value = answer.order || []
+  acceptedAnswers.value = question.accepted_answers || []
+}
 onMounted(async () => {
-  if (isEdit.value) {
-    try {
-      const res = await getQuestion(route.params.id)
-      const q = res.data
-      form.question_type = q.question_type
-      form.stem = q.stem
-      form.analysis = q.analysis
-      form.difficulty = q.difficulty
-      form.cognitive_level = q.cognitive_level
-      form.score = q.score
-      if (q.options && q.options.length > 0) {
-        options.value = q.options
-      }
-      tagsInput.value = (q.tags || []).join(', ')
-
-      // 解析答案
-      try {
-        const ans = JSON.parse(q.answer)
-        if (ans.selected_keys) {
-          correctKeys.value = ans.selected_keys
-        } else if (ans.value !== undefined) {
-          trueFalseValue.value = ans.value
-        } else if (ans.blanks) {
-          blanks.value = ans.blanks
-        } else {
-          form.answer = q.answer
-        }
-      } catch {
-        form.answer = q.answer
-      }
-    } catch (e) {
-      // 新建模式
-    }
-  }
+  loading.value = true
+  try {
+    const [workshopRes, documentRes] = await Promise.all([listWorkshops(), listTrainingDocuments()]); workshops.value = workshopRes.data || []; documents.value = documentRes.data || []; form.workshop_id = workshops.value[0]?.id || ''
+    if (isEdit.value) { const question = (await getQuestion(route.params.id)).data; Object.assign(form, { workshop_id: question.workshop_id, question_type: question.question_type, stem: question.stem, analysis: question.analysis || '', difficulty: normalizeDifficulty(question.difficulty), score: question.score, tags: question.tags || [], source_document_id: question.source_document_id, source_page: question.source_page, source_quote: question.source_quote }); options.value = question.options?.length ? question.options : defaultOptions(); applyAnswer(question) }
+  } finally { loading.value = false }
 })
 </script>
 
 <style scoped>
-.option-row {
-  display: flex;
-  align-items: center;
-  margin-bottom: 8px;
-}
-
-@media (max-width: 768px) {
-  .option-row {
-    align-items: stretch;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .option-row :deep(.el-input:first-of-type) {
-    width: 64px !important;
-  }
-
-  .option-row :deep(.el-input:nth-of-type(2)) {
-    flex: 1 1 calc(100% - 112px) !important;
-    margin: 0 !important;
-  }
-}
+.page-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}.title-wrap{display:flex;align-items:center;gap:12px}.page-toolbar h2{margin:0;font-size:22px}.page-toolbar p{margin:4px 0 0;color:#606266}.source-band{display:grid;grid-template-columns:1fr 140px 2fr;gap:20px;margin-bottom:16px;padding:16px;border:1px solid #dcdfe6;background:#fff}.source-band div{display:flex;flex-direction:column;gap:6px}.source-band span{font-size:13px;color:#909399}.source-band p{margin:0;line-height:1.6;color:#606266}.editor-band{max-width:980px;padding:20px;border:1px solid #dcdfe6;background:#fff}.form-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:0 16px}.editor-band :deep(.el-select){width:100%}.option-list{width:100%}.option-row{display:grid;grid-template-columns:64px 1fr 34px;gap:8px;margin-bottom:8px}.option-key{width:64px}
+@media(max-width:768px){.page-toolbar{align-items:stretch;flex-direction:column}.page-toolbar>.el-button{width:100%;margin:0}.source-band{grid-template-columns:1fr}.editor-band{padding:14px}.form-grid{grid-template-columns:1fr 1fr;gap:0 10px}.option-row{grid-template-columns:52px minmax(0,1fr) 34px}.option-key{width:52px}}
 </style>
