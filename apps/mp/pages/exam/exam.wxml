@@ -1,8 +1,8 @@
 <view class="exam-page" wx:if="{{questions.length}}">
-  <view class="exam-header"><text class="exam-title">生产培训考试</text><text class="exam-timer">剩余 {{remainingSeconds}} 秒</text></view>
+  <view class="exam-header"><text class="exam-title">生产培训考试</text><text class="exam-timer">剩余 {{remainingText}}</text></view>
   <view class="progress-bar"><text>第 {{currentIndex + 1}} / {{questions.length}} 题</text></view>
   <view class="question-card">
-    <view class="question-type"><text class="tag tag-blue">{{questions[currentIndex].question.question_type === 'single_choice' ? '单选题' : questions[currentIndex].question.question_type === 'multiple_choice' ? '多选题' : questions[currentIndex].question.question_type === 'true_false' ? '判断题' : questions[currentIndex].question.question_type === 'fill_blank' ? '填空题' : questions[currentIndex].question.question_type === 'ordering' ? '排序题' : '情境选择题'}}</text><text class="question-score">{{questions[currentIndex].score}} 分</text></view>
+    <view class="question-type"><text class="tag tag-blue">{{questions[currentIndex].question.question_type_label}}</text><text class="question-score">{{questions[currentIndex].score}} 分</text></view>
     <view class="question-stem">{{questions[currentIndex].question.stem}}</view>
     <view wx:if="{{questions[currentIndex].question.question_type === 'single_choice' || questions[currentIndex].question.question_type === 'multiple_choice' || questions[currentIndex].question.question_type === 'scenario_choice'}}">
       <view wx:for="{{questions[currentIndex].question.options}}" wx:key="key" class="option-item {{answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}}" bindtap="onSelectOption" data-index="{{currentIndex}}" data-key="{{item.key}}"><text class="option-key">{{item.key}}</text><text class="option-text">{{item.text}}</text></view>

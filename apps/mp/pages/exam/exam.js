@@ -1,18 +1,20 @@
 const api = require('../../utils/api')
+const typeLabels = { single_choice:'单项选择题', multiple_choice:'多项选择题', true_false:'判断题', fill_blank:'填空题', ordering:'排序题', scenario_choice:'情境选择题' }
+const formatRemaining = seconds => `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, '0')} 秒`
 
 Page({
-  data: { examId:'', attemptId:'', questions:[], currentIndex:0, answers:{}, remainingSeconds:0, loading:false, submitted:false, clientSeq:0 },
+  data: { examId:'', attemptId:'', questions:[], currentIndex:0, answers:{}, remainingSeconds:0, remainingText:'0 分 00 秒', loading:false, submitted:false, clientSeq:0 },
   onLoad(options) { if (!api.checkLogin()) return; this.setData({ examId: options.id }); this.startExam(); this.networkListener = status => { if (status.isConnected) this.flushAnswers() }; wx.onNetworkStatusChange(this.networkListener) },
   async startExam() {
     this.setData({loading:true})
     try {
       const res=await api.post(`/worker/exams/${this.data.examId}/start`), detail=res.data, answers={}
-      detail.questions.forEach((item,index)=>{ const saved=detail.saved_answers[item.paper_question_id]; if(saved&&Object.keys(saved).length)answers[index]=saved })
+      detail.questions.forEach((item,index)=>{ item.question.question_type_label=typeLabels[item.question.question_type]||'客观题';const saved=detail.saved_answers[item.paper_question_id];if(saved&&Object.keys(saved).length)answers[index]=saved })
       const deadline=new Date(detail.deadline).getTime(), remaining=Math.max(0,Math.floor((deadline-Date.now())/1000))
-      this.setData({attemptId:detail.attempt_id,questions:detail.questions,answers,remainingSeconds:remaining}); this.startTimer()
+      this.setData({attemptId:detail.attempt_id,questions:detail.questions,answers,remainingSeconds:remaining,remainingText:formatRemaining(remaining)}); this.startTimer()
     } catch(e) { wx.showToast({title:'考试暂不可用',icon:'none'}) } finally { this.setData({loading:false}) }
   },
-  startTimer() { if(this.timer)clearInterval(this.timer); this.timer=setInterval(()=>{const left=this.data.remainingSeconds-1;if(left<=0){clearInterval(this.timer);this.setData({remainingSeconds:0});this.doSubmit(true)}else this.setData({remainingSeconds:left})},1000) },
+  startTimer() { if(this.timer)clearInterval(this.timer); this.timer=setInterval(()=>{const left=this.data.remainingSeconds-1;if(left<=0){clearInterval(this.timer);this.setData({remainingSeconds:0,remainingText:'0 分 00 秒'});this.doSubmit(true)}else this.setData({remainingSeconds:left,remainingText:formatRemaining(left)})},1000) },
   queueSave(index,answer) { const seq=this.data.clientSeq+1; this.setData({[`answers.${index}`]:answer,clientSeq:seq}); clearTimeout(this.saveTimer); this.saveTimer=setTimeout(()=>this.saveAnswer(index,seq),600) },
   onSelectOption(e) { const index=e.currentTarget.dataset.index,key=e.currentTarget.dataset.key,q=this.data.questions[index].question,type=q.question_type,current=this.data.answers[index]||{selected_keys:[]};let keys=current.selected_keys||[];if(type==='single_choice'||type==='scenario_choice')keys=[key];else keys=keys.includes(key)?keys.filter(item=>item!==key):keys.concat(key);this.queueSave(index,{selected_keys:keys}) },
   onTrueFalse(e){this.queueSave(e.currentTarget.dataset.index,{value:e.currentTarget.dataset.value==='true'})},

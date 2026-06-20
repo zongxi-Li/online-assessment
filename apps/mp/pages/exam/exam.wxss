@@ -96,6 +96,7 @@
 
 .answer-textarea {
   width: 100%;
+  box-sizing: border-box;
   min-height: 200rpx;
   border: 2rpx solid #e0e0e0;
   border-radius: 12rpx;
@@ -136,4 +137,12 @@
   text-align: center;
   padding: 100rpx 0;
   color: #999;
+}
+
+@media (min-width: 900px) {
+  .exam-title { font-size: 24px; }
+  .exam-timer { font-size: 20px; }
+  .question-stem { font-size: 22px; }
+  .option-text { font-size: 18px; }
+  .question-card { padding: 28px; }
 }

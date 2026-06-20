@@ -55,3 +55,14 @@ page {
 .tag-green { background: #E8F8E5; color: #52C41A; }
 .tag-orange { background: #FFF7E6; color: #FA8C16; }
 .tag-red { background: #FFF1F0; color: #F5222D; }
+
+@media (min-width: 900px) {
+  .container,
+  .exam-page,
+  .result-page {
+    width: 760px;
+    max-width: calc(100vw - 48px);
+    margin-right: auto;
+    margin-left: auto;
+  }
+}
