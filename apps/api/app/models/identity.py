@@ -93,8 +93,8 @@ class User(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     hashed_password: Mapped[str | None] = mapped_column(String(500), nullable=True)
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     avatar: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="active")  # active/disabled/pending
-    user_type: Mapped[str] = mapped_column(String(50), default="student")  # admin/teacher/student
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE/DISABLED/LOCKED
+    user_type: Mapped[str] = mapped_column(String(50), default="worker")
 
     # 微信
     wechat_openid: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
@@ -113,6 +113,8 @@ class User(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     role_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     permissions: Mapped[str] = mapped_column(Text, default="[]")  # JSON array of permission strings
     is_super_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # 学习相关
     total_exams: Mapped[int] = mapped_column(Integer, default=0)

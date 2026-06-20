@@ -42,6 +42,8 @@ class AuditLog(TimestampMixin, TenantMixin, Base):
     user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    result: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class FileRecord(TimestampMixin, TenantMixin, Base):

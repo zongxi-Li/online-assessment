@@ -1,5 +1,6 @@
 """模型包 - 导入所有模型供 Alembic 和应用使用"""
 
+from app.models.access import Invitation, InvitationWorkshopScope, WorkerProfile, WorkshopAdminScope
 from app.models.aiops import AICall, AITask, ModelRoute, PromptTemplate
 from app.models.content import (
     Chapter,
@@ -55,6 +56,10 @@ __all__ = [
     "Workshop",
     "Team",
     "Position",
+    "WorkerProfile",
+    "WorkshopAdminScope",
+    "Invitation",
+    "InvitationWorkshopScope",
     # content
     "Course",
     "Document",
