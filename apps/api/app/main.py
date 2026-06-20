@@ -13,12 +13,13 @@ from app.api import (
     exam_tasks_router,
     grading_router,
     identity_router,
+    invitations_router,
     learning_router,
     paper_router,
     paper_versions_router,
     question_router,
-    system_router,
     statistics_router,
+    system_router,
     training_router,
     workforce_router,
 )
@@ -68,6 +69,7 @@ routers = [
     (statistics_router, "/api"),
     (grading_router, "/api"),
     (learning_router, "/api"),
+    (invitations_router, "/api"),
     (system_router, "/api"),
 ]
 

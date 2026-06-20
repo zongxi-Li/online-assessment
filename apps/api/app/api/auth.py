@@ -1,19 +1,31 @@
 """认证路由"""
 
+from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import authenticate_user, get_current_user, normalized_role
+from app.core.errors import business_error
+from app.core.rate_limit import registration_limiter
 from app.core.security import create_access_token, create_refresh_token, decode_token
 from app.database import get_db
+from app.models.access import WorkerProfile
 from app.models.identity import User
 from app.schemas.common import success
 from app.schemas.identity import LoginRequest, RefreshTokenRequest, UserOut, WechatLoginRequest
+from app.schemas.invitation import InvitationRegister
+from app.services.invitation_service import register_with_invitation
 
 router = APIRouter(prefix="/auth", tags=["认证"])
+
+
+def _request_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
 
 
 def user_out(user: User) -> dict:
@@ -27,6 +39,11 @@ async def login(req: LoginRequest, db: Annotated[AsyncSession, Depends(get_db)])
     user = await authenticate_user(db, req.username, req.password)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
+    if normalized_role(user) == "WORKER":
+        profile = await db.scalar(select(WorkerProfile).where(WorkerProfile.user_id == user.id))
+        if profile and profile.employment_status in {"DISABLED", "RESIGNED"}:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="工人档案已停用或离职")
+    user.last_login_at = datetime.now(timezone.utc)
     access = create_access_token(user.id, {"tenant": user.tenant_id, "role": normalized_role(user)})
     refresh = create_refresh_token(user.id)
     return success(
@@ -37,6 +54,22 @@ async def login(req: LoginRequest, db: Annotated[AsyncSession, Depends(get_db)])
             "user": user_out(user),
         }
     )
+
+
+@router.post("/invitation-register")
+async def invitation_register(
+    req: InvitationRegister,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    request_ip = _request_ip(request)
+    registration_limiter.check(request_ip)
+    try:
+        user = await register_with_invitation(db, req, request_ip)
+    except IntegrityError:
+        await db.rollback()
+        raise business_error("REGISTRATION_CONFLICT", "用户名、手机号或工人档案已被占用", 409)
+    return success({"user": user_out(user), "registered": True})
 
 
 @router.post("/wechat/login")
@@ -65,7 +98,7 @@ async def wechat_login(req: WechatLoginRequest, db: Annotated[AsyncSession, Depe
     # 微信身份必须由管理员预先绑定到正式工人账号，禁止产生无组织归属的临时账号。
     result = await db.execute(select(User).where(User.wechat_openid == openid))
     user = result.scalar_one_or_none()
-    if user is None:
+    if user is None or user.status.upper() != "ACTIVE":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="微信身份尚未绑定工人账号")
     if normalized_role(user) != "WORKER":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号不是工人账号")
@@ -90,7 +123,7 @@ async def refresh_token(req: RefreshTokenRequest, db: Annotated[AsyncSession, De
     user_id = payload.get("sub")
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
-    if user is None or user.status != "active":
+    if user is None or user.status.upper() != "ACTIVE":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
     access = create_access_token(user.id, {"tenant": user.tenant_id, "role": normalized_role(user)})
     return success({"access_token": access, "token_type": "bearer"})
