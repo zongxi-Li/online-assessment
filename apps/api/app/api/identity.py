@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, require_roles
+from app.core.permissions import role_permissions
 from app.core.security import hash_password
 from app.database import get_db
 from app.models.identity import Class, ClassMember, Organization, Role, Tenant, User
@@ -149,11 +150,6 @@ async def create_user(
     }.get(requested_role.upper())
     if role_code is None:
         raise HTTPException(status_code=422, detail="角色必须为 ADMIN、WORKSHOP_MANAGER 或 WORKER")
-    role_perms = {
-        "ADMIN": ["*"],
-        "WORKSHOP_MANAGER": ["workshop.manage"],
-        "WORKER": ["exam.participate"],
-    }
     user_type = {"ADMIN": "admin", "WORKSHOP_MANAGER": "workshop_manager", "WORKER": "worker"}[role_code]
     new_user = User(
         tenant_id=user.tenant_id,
@@ -165,7 +161,7 @@ async def create_user(
         user_type=user_type,
         role_code=role_code,
         organization_id=data.organization_id,
-        permissions=json.dumps(role_perms[role_code]),
+        permissions=json.dumps(role_permissions(role_code)),
     )
     db.add(new_user)
     await db.flush()

@@ -1,5 +1,7 @@
 """Workshop, team, position and worker management with workshop data scope."""
 
+import json
+
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,6 +14,7 @@ from app.core.deps import (
     ensure_workshop_access,
     require_roles,
 )
+from app.core.permissions import role_permissions
 from app.core.security import hash_password
 from app.database import get_db
 from app.models.identity import User
@@ -190,7 +193,7 @@ async def _create_person(db: AsyncSession, actor: User, data: WorkerCreate, mana
         status=data.status,
         user_type="workshop_manager" if manager else "worker",
         role_code="WORKSHOP_MANAGER" if manager else "WORKER",
-        permissions='["exam.participate"]' if not manager else '["workshop.manage"]',
+        permissions=json.dumps(role_permissions("WORKSHOP_MANAGER" if manager else "WORKER")),
         created_by=actor.id,
     )
     db.add(person)

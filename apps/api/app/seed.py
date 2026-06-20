@@ -6,6 +6,7 @@ import json
 from sqlalchemy import select
 
 from app.config import settings
+from app.core.permissions import role_permissions
 from app.core.security import hash_password
 from app.database import Base, async_session_factory, engine
 from app.models.identity import Organization, Role, Tenant, User
@@ -44,27 +45,14 @@ async def seed() -> None:
             defaults={"name": "公司", "path": "/COMPANY", "org_type": "company", "status": "active"},
         )
         role_defs = [
-            ("ADMIN", "系统管理员", ["*"], True),
+            ("ADMIN", "系统管理员", role_permissions("ADMIN"), True),
             (
                 "WORKSHOP_MANAGER",
                 "车间负责人",
-                [
-                    "workshop.manage",
-                    "content.create",
-                    "content.parse",
-                    "question.create",
-                    "question.edit",
-                    "question.generate",
-                    "paper.create",
-                    "paper.publish",
-                    "exam.create",
-                    "exam.publish",
-                    "result.read",
-                    "result.export",
-                ],
+                role_permissions("WORKSHOP_MANAGER"),
                 False,
             ),
-            ("WORKER", "工人", ["exam.participate", "exam.result.read"], False),
+            ("WORKER", "工人", role_permissions("WORKER"), False),
         ]
         for code, name, permissions, system_role in role_defs:
             role, created = await get_or_create(
