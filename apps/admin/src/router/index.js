@@ -88,6 +88,32 @@ const routes = [
     ],
   },
   {
+    path: '/worker',
+    component: () => import('@/layouts/WorkerLayout.vue'),
+    redirect: '/worker/exams',
+    meta: { roles: ['WORKER'] },
+    children: [
+      {
+        path: 'exams',
+        name: 'WorkerExams',
+        component: () => import('@/views/worker/ExamList.vue'),
+        meta: { title: '我的考试', roles: ['WORKER'], permission: 'exam.participate' },
+      },
+      {
+        path: 'exams/:id',
+        name: 'WorkerExamAnswer',
+        component: () => import('@/views/worker/ExamAnswer.vue'),
+        meta: { title: '在线答题', roles: ['WORKER'], permission: 'exam.participate' },
+      },
+      {
+        path: 'results/:attemptId',
+        name: 'WorkerExamResult',
+        component: () => import('@/views/worker/ExamResult.vue'),
+        meta: { title: '考试结果', roles: ['WORKER'], permission: 'exam.result.read' },
+      },
+    ],
+  },
+  {
     path: '/:pathMatch(.*)*',
     redirect: '/dashboard',
   },
@@ -102,7 +128,7 @@ router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
   if (to.meta.public) {
     if (userStore.isLoggedIn && to.name === 'Login') {
-      next('/dashboard')
+      next(userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
     } else {
       next()
     }
@@ -116,13 +142,11 @@ router.beforeEach(async (to, from, next) => {
   if (!userStore.profileLoaded) {
     try { await userStore.fetchUserInfo() } catch { userStore.logout(); next('/login'); return }
   }
-  if (!userStore.isManagementRole) {
-    userStore.logout()
-    next({ path: '/login', query: { reason: 'worker' } })
-    return
-  }
+  const workerRoute = to.path.startsWith('/worker')
+  if (userStore.normalizedRole === 'WORKER' && !workerRoute) { next('/worker/exams'); return }
+  if (userStore.isManagementRole && workerRoute) { next('/dashboard'); return }
   if (!userStore.canAccess(to.meta)) {
-    next('/dashboard')
+    next(userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
     return
   }
   next()

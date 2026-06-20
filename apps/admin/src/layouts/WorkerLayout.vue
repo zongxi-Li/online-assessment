@@ -1,0 +1,27 @@
+<template>
+  <div class="worker-shell">
+    <header class="worker-header">
+      <button class="brand" type="button" @click="$router.push('/worker/exams')">生产培训考试</button>
+      <div class="account">
+        <span>{{ userStore.userInfo?.display_name }}</span>
+        <el-tag size="small" effect="plain">工人</el-tag>
+        <el-button :icon="SwitchButton" circle title="退出登录" @click="logout" />
+      </div>
+    </header>
+    <main><router-view /></main>
+  </div>
+</template>
+
+<script setup>
+import { SwitchButton } from '@element-plus/icons-vue'
+import { useRouter } from 'vue-router'
+import { useUserStore } from '@/stores/user'
+
+const router = useRouter()
+const userStore = useUserStore()
+function logout() { userStore.logout(); router.replace('/login') }
+</script>
+
+<style scoped>
+.worker-shell{height:100%;overflow:auto;background:#f3f5f7;color:#252a30}.worker-header{position:sticky;top:0;z-index:20;height:64px;padding:0 max(20px,calc((100vw - 1180px)/2));display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #dfe3e8;background:#fff}.brand{border:0;background:none;font-size:19px;font-weight:700;color:#1d3557;cursor:pointer}.account{display:flex;align-items:center;gap:10px}.worker-shell main{width:min(1180px,100%);min-height:calc(100% - 64px);margin:auto;padding:24px 20px}@media(max-width:700px){.worker-header{height:56px;padding:0 12px}.brand{font-size:17px}.account>span{display:none}.worker-shell main{padding:12px}}
+</style>

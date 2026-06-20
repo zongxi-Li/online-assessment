@@ -91,3 +91,10 @@ export const createExamTask = (data) => request.post('/exam-tasks', data)
 export const closeExamTask = (id) => request.post(`/exam-tasks/${id}/close`)
 export const getExamStatistics = (id) => request.get(`/exam-statistics/${id}`)
 export const exportExamStatistics = (id) => request.get(`/exam-statistics/${id}/export`, { responseType: 'blob' })
+
+// 工人考试端
+export const listWorkerExams = () => request.get('/worker/exams')
+export const startWorkerExam = (id) => request.post(`/worker/exams/${id}/start`)
+export const saveWorkerAnswers = (attemptId, data) => request.put(`/worker/attempts/${attemptId}/answers`, data)
+export const submitWorkerExam = (attemptId, data) => request.post(`/worker/attempts/${attemptId}/submit`, data)
+export const getWorkerExamResult = (attemptId) => request.get(`/worker/attempts/${attemptId}/result`)

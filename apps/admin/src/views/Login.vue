@@ -4,7 +4,7 @@
       <template #header>
         <div class="login-header">
           <h2>生产培训考试系统</h2>
-          <p>系统管理员与车间负责人管理端</p>
+          <p>负责人管理与工人在线考试</p>
         </div>
       </template>
       <el-form ref="formRef" :model="form" :rules="rules" label-width="0" @submit.prevent="handleLogin">
@@ -20,7 +20,7 @@
           </el-button>
         </el-form-item>
       </el-form>
-      <div class="login-note">工人账号请在微信小程序登录</div>
+      <div class="login-note">管理员、车间负责人和工人均可登录</div>
     </el-card>
   </div>
 </template>
@@ -54,13 +54,8 @@ async function handleLogin() {
     loading.value = true
     try {
       await userStore.login(form)
-      if (!userStore.isManagementRole) {
-        userStore.logout()
-        ElMessage.warning('工人账号请使用微信小程序答题')
-        return
-      }
       ElMessage.success('登录成功')
-      router.push('/dashboard')
+      router.push(userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
     } catch (e) {
       // 错误已在拦截器处理
     } finally {
