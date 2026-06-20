@@ -34,12 +34,6 @@ Page({
 
       // 获取用户信息
       const meRes = await api.get('/auth/me')
-      if (meRes.data.role_code !== 'WORKER') {
-        app.globalData.token = ''
-        wx.removeStorageSync('token')
-        wx.showModal({ title: '账号入口不匹配', content: '管理员和车间负责人请使用 Web 管理端。', showCancel: false })
-        return
-      }
       app.globalData.userInfo = meRes.data
       wx.setStorageSync('userInfo', meRes.data)
 

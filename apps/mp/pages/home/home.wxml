@@ -1,4 +1,4 @@
-<view class="container">
+<view class="container" wx:if="{{!isManager}}">
   <view class="worker-header" wx:if="{{userInfo}}"><view class="avatar">{{userInfo.display_name ? userInfo.display_name[0] : '工'}}</view><view><text class="worker-name">{{userInfo.display_name}}</text><text class="worker-meta">{{userInfo.employee_no || '生产培训考试'}}</text></view></view>
   <view class="exam-tabs"><view wx:for="{{tabs}}" wx:key="key" class="exam-tab {{activeTab === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="selectTab">{{item.label}}</view></view>
   <view wx:if="{{loading}}" class="empty">正在加载...</view>
@@ -8,4 +8,10 @@
     <view class="exam-result" wx:if="{{item.result}}"><text class="score">{{item.result.score}}</text><text class="pass {{item.result.is_passed ? 'yes' : 'no'}}">{{item.result.is_passed ? '合格' : '不合格'}}</text></view>
     <text class="arrow" wx:else>›</text>
   </view>
+</view>
+<view class="container manager-home" wx:else>
+  <view class="worker-header"><view class="avatar">{{userInfo.display_name ? userInfo.display_name[0] : '管'}}</view><view><text class="worker-name">{{userInfo.display_name}}</text><text class="worker-meta">{{userInfo.role_code === 'ADMIN' ? '系统管理员' : '车间负责人'}}</text></view></view>
+  <view class="manager-title"><text>移动工作台</text><text>查看本车间培训与考试进展</text></view>
+  <view class="metric-grid"><view wx:for="{{metrics}}" wx:key="label" class="metric"><strong>{{item.value}}</strong><text>{{item.label}}</text></view></view>
+  <button class="manager-entry" bindtap="openManager">进入移动管理</button>
 </view>

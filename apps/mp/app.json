@@ -4,6 +4,7 @@
     "pages/exam/exam",
     "pages/report/report",
     "pages/profile/profile",
+    "pages/manager/manager",
     "pages/login/login"
   ],
   "window": {

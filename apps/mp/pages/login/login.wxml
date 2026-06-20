@@ -1,7 +1,7 @@
 <view class="login-page">
   <view class="logo">
     <text class="logo-title">生产培训考试</text>
-    <text class="logo-subtitle">工人答题端</text>
+    <text class="logo-subtitle">移动管理与在线答题</text>
   </view>
 
   <view class="form">
@@ -14,5 +14,5 @@
     <button class="btn-primary" bindtap="handleLogin" loading="{{loading}}" disabled="{{loading}}">登 录</button>
   </view>
 
-  <view class="tips"><text>请使用工号账号登录</text></view>
+  <view class="tips"><text>负责人和工人均可使用账号登录</text></view>
 </view>

@@ -54,6 +54,24 @@ function del(url, data) {
   return request({ url, method: 'DELETE', data })
 }
 
+function upload(url, filePath, formData = {}) {
+  return new Promise((resolve, reject) => {
+    wx.uploadFile({
+      url: app.globalData.baseUrl + url,
+      filePath,
+      name: 'file',
+      formData,
+      header: { 'Authorization': app.globalData.token ? `Bearer ${app.globalData.token}` : '' },
+      success(res) {
+        const body = JSON.parse(res.data || '{}')
+        if (res.statusCode >= 200 && res.statusCode < 300) resolve(body)
+        else { const msg = body.detail || body.message || '上传失败'; wx.showToast({ title: msg, icon: 'none' }); reject(new Error(msg)) }
+      },
+      fail(err) { wx.showToast({ title: '上传失败', icon: 'none' }); reject(err) },
+    })
+  })
+}
+
 function login(username, password) {
   return post('/auth/login', { username, password })
 }
@@ -72,6 +90,7 @@ module.exports = {
   post,
   put,
   del,
+  upload,
   login,
   checkLogin,
 }

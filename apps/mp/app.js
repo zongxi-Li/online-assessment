@@ -1,6 +1,6 @@
 App({
   globalData: {
-    baseUrl: 'http://localhost:8000/api',
+    baseUrl: wx.getStorageSync('apiBaseUrl') || 'http://localhost:8000/api',
     token: '',
     userInfo: null,
   },
