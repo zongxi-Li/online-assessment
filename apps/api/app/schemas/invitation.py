@@ -70,6 +70,11 @@ class UserDisableRequest(StrictModel):
     worker_status: Literal["DISABLED", "RESIGNED"] = Field(default="DISABLED", alias="workerStatus")
 
 
+class WorkerProfileStatusUpdate(StrictModel):
+    employment_status: Literal["ACTIVE", "DISABLED", "RESIGNED"] = Field(alias="employmentStatus")
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class InvitationOut(BaseModel):
     id: str
     target_role: str

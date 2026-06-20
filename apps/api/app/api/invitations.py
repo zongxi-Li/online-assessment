@@ -1,6 +1,6 @@
 """Closed invitation, worker profile and administrator management APIs."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -21,6 +21,7 @@ from app.schemas.invitation import (
     WorkerInvitationCreate,
     WorkerProfileCreate,
     WorkerProfileImport,
+    WorkerProfileStatusUpdate,
     WorkshopAdminInvitationCreate,
     WorkshopScopeUpdate,
 )
@@ -188,6 +189,30 @@ async def invite_worker(
     return success({**invitation_record(invitation), "invitation_code": raw})
 
 
+@router.patch("/workers/{worker_profile_id}/status")
+async def update_worker_profile_status(
+    worker_profile_id: str, data: WorkerProfileStatusUpdate, request: Request, user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)], _: Annotated[User, Depends(require_admin_role)],
+):
+    profile = await db.get(WorkerProfile, worker_profile_id)
+    if profile is None or profile.tenant_id != user.tenant_id or profile.deleted_at is not None:
+        raise business_error("WORKER_PROFILE_NOT_FOUND", "工人档案不存在", 404)
+    await require_workshop_access(db, user, profile.workshop_id)
+    before = profile.employment_status
+    profile.employment_status = data.employment_status
+    profile.updated_by = user.id
+    if profile.user_id and data.employment_status in {"DISABLED", "RESIGNED"}:
+        account = await db.get(User, profile.user_id)
+        if account:
+            account.status = "DISABLED"
+    add_audit_log(
+        db, user, "update_status", "worker_profile", profile.id,
+        before={"employment_status": before}, after={"employment_status": profile.employment_status},
+        reason=data.reason, request_ip=_ip(request),
+    )
+    return success(_profile_record(profile))
+
+
 @router.post("/workers/invitations/batch")
 async def batch_invite_workers(
     data: WorkerInvitationBatch, request: Request, user: CurrentUser,
@@ -261,6 +286,11 @@ async def list_invitations(
             InvitationWorkshopScope, InvitationWorkshopScope.invitation_id == Invitation.id
         ).where(or_(WorkerProfile.workshop_id == workshop_id, InvitationWorkshopScope.workshop_id == workshop_id))
     rows = (await db.execute(query.distinct().order_by(Invitation.created_at.desc()))).scalars().all()
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        expires_at = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+        if row.status == "UNUSED" and expires_at <= now:
+            row.status = "EXPIRED"
     return success([invitation_record(row) for row in rows])
 
 

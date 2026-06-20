@@ -42,7 +42,7 @@ async def bootstrap_initial_admin(
     _validate_inputs(username, phone, password)
     existing_count = await db.scalar(
         select(func.count()).select_from(User).where(
-            User.role_code == "SYSTEM_ADMIN", User.status == "ACTIVE", User.deleted_at.is_(None)
+            User.role_code == "SYSTEM_ADMIN", User.deleted_at.is_(None)
         )
     ) or 0
     if existing_count:

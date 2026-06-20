@@ -13,6 +13,7 @@ class WorkerProfile(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Ba
     __tablename__ = "worker_profiles"
     __table_args__ = (
         UniqueConstraint("tenant_id", "employee_no", name="uq_worker_profiles_tenant_employee_no"),
+        UniqueConstraint("tenant_id", "phone", name="uq_worker_profiles_tenant_phone"),
         UniqueConstraint("user_id", name="uq_worker_profiles_user_id"),
     )
 

@@ -69,6 +69,8 @@ class UserOut(BaseModel):
     position_id: str | None = None
     employee_no: str | None = None
     permissions: list[str] = Field(default_factory=list)
+    must_change_password: bool = False
+    last_login_at: datetime | None = None
     created_at: datetime | None = None
 
     @field_validator("permissions", mode="before")
