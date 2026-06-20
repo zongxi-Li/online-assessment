@@ -113,7 +113,7 @@ router.beforeEach(async (to, from, next) => {
     next('/login')
     return
   }
-  if (!userStore.userInfo) {
+  if (!userStore.profileLoaded) {
     try { await userStore.fetchUserInfo() } catch { userStore.logout(); next('/login'); return }
   }
   if (!userStore.isManagementRole) {

@@ -5,6 +5,7 @@ import { login as loginApi, getMe } from '@/api'
 export const useUserStore = defineStore('user', () => {
   const token = ref(localStorage.getItem('token') || '')
   const userInfo = ref(JSON.parse(localStorage.getItem('userInfo') || 'null'))
+  const profileLoaded = ref(false)
 
   const isLoggedIn = computed(() => !!token.value)
   const permissions = computed(() => userInfo.value?.permissions || [])
@@ -27,6 +28,7 @@ export const useUserStore = defineStore('user', () => {
   async function fetchUserInfo() {
     const res = await getMe()
     userInfo.value = res.data
+    profileLoaded.value = true
     localStorage.setItem('userInfo', JSON.stringify(res.data))
     return res.data
   }
@@ -34,6 +36,7 @@ export const useUserStore = defineStore('user', () => {
   function logout() {
     token.value = ''
     userInfo.value = null
+    profileLoaded.value = false
     localStorage.removeItem('token')
     localStorage.removeItem('userInfo')
   }
@@ -59,6 +62,7 @@ export const useUserStore = defineStore('user', () => {
   return {
     token,
     userInfo,
+    profileLoaded,
     isLoggedIn,
     permissions,
     isSuperAdmin,
