@@ -7,7 +7,7 @@
 ## 项目简介
 
 本项目围绕“上传培训资料 → AI 生成资料内试题 → 审核发布 → 定向下发 → 工人答题 → 自动判题和统计导出”构建，包含：
-- **FastAPI 后端**：提供 RESTful API、三角色权限、车间数据范围、资料解析和考试闭环
+- **FastAPI 后端**：提供 RESTful API、封闭邀请注册、三角色权限、车间数据范围、资料解析和考试闭环
 - **Vue3 管理后台**：系统管理员和车间负责人共用，根据角色显示不同数据与操作
 - **微信小程序**：工人答题端，只保留考试相关功能
 - **基础设施**：PostgreSQL + Redis + MinIO + Celery
@@ -112,8 +112,11 @@ docker compose up -d postgres redis
 # 运行数据库迁移
 make db-migrate
 
-# 初始化演示数据
+# 初始化基础租户和固定角色（不会创建默认管理员）
 make db-seed
+
+# 配置 .env 中的 INITIAL_ADMIN_* 后初始化首个系统管理员
+python -m app.cli.bootstrap_admin
 
 # 启动开发服务器
 make dev
@@ -150,17 +153,47 @@ make docker-up
 make docker-down
 ```
 
-## 初始账号与角色
+## 封闭邀请注册
 
-| 角色 | 用户名 | 密码 | 说明 |
-|------|--------|------|------|
-| 系统管理员 `ADMIN` | admin | admin123456 | 管理端全局权限，首次登录后应修改密码 |
+系统没有公开自由注册，也不会创建默认弱密码账号。固定角色为：
 
-管理员在“组织人员”中创建车间负责人和工人账号。车间负责人使用 Web 管理端，工人使用微信小程序。由旧版本迁移得到但尚未关联车间的账号，需要先由管理员补齐车间、班组和岗位归属。
+- `SYSTEM_ADMIN`：全局系统管理员
+- `WORKSHOP_ADMIN`：按数据库范围管理车间
+- `WORKER`：绑定工人档案的考试账号
+
+首次部署时在 `.env` 配置以下变量：
+
+```env
+INITIAL_ADMIN_USERNAME=your_admin
+INITIAL_ADMIN_PHONE=13800000000
+INITIAL_ADMIN_PASSWORD=请设置至少12位且包含大小写字母数字和特殊字符的密码
+```
+
+运行一次：
+
+```bash
+docker compose exec -T api python -m app.cli.bootstrap_admin
+```
+
+仅当系统不存在任何 `SYSTEM_ADMIN` 时命令才会成功。初始化后，所有新管理员、车间管理员和工人都必须使用一次性邀请完成注册；角色和车间范围完全由邀请记录决定。
+
+主要接口：
+
+```text
+POST /api/admin/invitations/system-admin
+POST /api/admin/invitations/workshop-admin
+POST /api/admin/workers
+POST /api/admin/workers/{worker_profile_id}/invitation
+POST /api/admin/workers/invitations/batch
+POST /api/admin/invitations/{invitation_id}/revoke
+POST /api/admin/invitations/{invitation_id}/regenerate
+GET  /api/admin/invitations
+POST /api/auth/invitation-register
+```
 
 ### 初始化测试数据
 
-Docker 服务启动后执行：
+封闭初始化完成后，可在测试环境执行：
 
 ```bash
 docker compose exec -T api python -m app.demo_seed
@@ -206,7 +239,7 @@ make test
 make lint
 ```
 
-当前测试覆盖认证与权限、车间数据范围、资料出题、试卷快照、定向考试、重复提交、客观题判分和 Excel 导出。
+当前测试覆盖邀请注册、角色注入拒绝、车间数据范围、并发单次注册、初始化保护、资料出题、试卷快照、定向考试、重复提交、客观题判分和 Excel 导出。
 
 ## 构建
 
