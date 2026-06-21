@@ -2,16 +2,20 @@
 
 import json
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_roles
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission, require_roles
 from app.database import get_db
+from app.models.content import Document
 from app.models.identity import User
-from app.models.operations import PaperQuestion, PaperVersion
+from app.models.operations import ExportRecord, PaperQuestion, PaperVersion
 from app.models.paper import Paper
 from app.models.question import Question, QuestionVersion
 from app.schemas.common import success
@@ -23,6 +27,7 @@ from app.schemas.workshop_training import (
 )
 from app.services.audit_service import add_audit_log
 from app.services.document_question_service import question_snapshot
+from app.services.paper_export_service import build_paper_docx
 from app.services.paper_version_service import current_options, parse_json, regenerate_paper_question
 
 router = APIRouter(tags=["试卷版本"])
@@ -193,6 +198,54 @@ async def preview_paper_version(
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     return success(await _version_detail(db, await _get_version(db, user, version_id)))
+
+
+@router.get("/paper-versions/{version_id}/export")
+async def export_paper_version(
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_permission("paper.export"))],
+):
+    version = await _get_version(db, user, version_id)
+    detail = await _version_detail(db, version)
+    source_ids = {
+        item["snapshot"].get("source_document_id")
+        for item in detail["questions"]
+        if item["snapshot"].get("source_document_id")
+    }
+    documents = (
+        await db.execute(
+            select(Document).where(Document.id.in_(source_ids), Document.tenant_id == user.tenant_id)
+        )
+    ).scalars().all() if source_ids else []
+    content = build_paper_docx(detail, {item.id: item.title for item in documents})
+    safe_name = "".join(char if char not in '\\/:*?\"<>|' else "_" for char in detail["name"]).strip() or "生产培训试卷"
+    file_name = f"{safe_name}-V{version.version_number}.docx"
+    record = ExportRecord(
+        tenant_id=user.tenant_id,
+        workshop_id=version.workshop_id,
+        export_type="PAPER_VERSION_WORD",
+        status="COMPLETED",
+        file_name=file_name,
+        row_count=len(detail["questions"]),
+        created_by=user.id,
+    )
+    db.add(record)
+    await db.flush()
+    add_audit_log(
+        db,
+        user,
+        "export",
+        "paper_version",
+        version.id,
+        after={"export_record_id": record.id, "question_count": len(detail["questions"]), "format": "docx"},
+    )
+    return StreamingResponse(
+        BytesIO(content),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_name)}"},
+    )
 
 
 @router.patch("/paper-versions/{version_id}/questions/{paper_question_id}")

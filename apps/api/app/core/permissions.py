@@ -12,6 +12,7 @@ ROLE_PERMISSIONS: dict[str, tuple[str, ...]] = {
         "question.submit",
         "paper.create",
         "paper.publish",
+        "paper.export",
         "exam.create",
         "exam.publish",
         "result.read",
