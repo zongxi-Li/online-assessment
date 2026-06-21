@@ -20,7 +20,11 @@
           </el-button>
         </el-form-item>
       </el-form>
-      <div class="login-note">管理员、车间负责人和工人均可登录</div>
+      <div class="login-actions">
+        <span>还没有账号？</span>
+        <el-link type="primary" @click="router.push('/invitation-register')">使用邀请码注册</el-link>
+      </div>
+      <div class="login-note">系统不开放自由注册，账号须由管理员邀请激活</div>
     </el-card>
   </div>
 </template>
@@ -94,6 +98,7 @@ async function handleLogin() {
   border-top: 1px solid #ebeef5;
   padding-top: 16px;
 }
+.login-actions { display: flex; justify-content: center; gap: 8px; margin: 4px 0 16px; color: #606266; font-size: 14px; }
 
 @media (max-width: 768px) {
   .login-container {

@@ -9,6 +9,12 @@ const routes = [
     meta: { public: true },
   },
   {
+    path: '/invitation-register',
+    name: 'InvitationRegister',
+    component: () => import('@/views/InvitationRegister.vue'),
+    meta: { public: true },
+  },
+  {
     path: '/',
     component: () => import('@/layouts/MainLayout.vue'),
     redirect: '/dashboard',
@@ -24,6 +30,12 @@ const routes = [
         name: 'Organization',
         component: () => import('@/views/organization/Index.vue'),
         meta: { title: '组织人员', icon: 'OfficeBuilding', permission: 'workshop.manage' },
+      },
+      {
+        path: 'invitations',
+        name: 'Invitations',
+        component: () => import('@/views/invitation/Index.vue'),
+        meta: { title: '邀请管理', icon: 'Key', roles: ['ADMIN', 'WORKSHOP_MANAGER'] },
       },
       {
         path: 'training',
@@ -127,7 +139,7 @@ const router = createRouter({
 router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
   if (to.meta.public) {
-    if (userStore.isLoggedIn && to.name === 'Login') {
+    if (userStore.isLoggedIn && ['Login', 'InvitationRegister'].includes(to.name)) {
       next(userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
     } else {
       next()

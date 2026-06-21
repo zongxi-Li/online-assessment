@@ -38,7 +38,8 @@ request.interceptors.response.use(
         const msg = data.detail?.map(e => e.msg).join(', ') || '参数错误'
         ElMessage.error(msg)
       } else {
-        ElMessage.error(data.detail || data.message || `请求失败 (${status})`)
+        const detail = typeof data.detail === 'object' ? data.detail?.message : data.detail
+        ElMessage.error(detail || data.message || `请求失败 (${status})`)
       }
     } else {
       ElMessage.error('网络错误')

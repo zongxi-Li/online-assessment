@@ -2,6 +2,7 @@ import request from './request'
 
 // 认证
 export const login = (data) => request.post('/auth/login', data)
+export const invitationRegister = (data) => request.post('/auth/invitation-register', data)
 export const getMe = () => request.get('/auth/me')
 export const getDashboard = () => request.get('/dashboard')
 
@@ -57,12 +58,23 @@ export const listTeams = (params) => request.get('/teams', { params })
 export const createTeam = (data) => request.post('/teams', data)
 export const listPositions = () => request.get('/positions')
 export const createPosition = (data) => request.post('/positions', data)
-export const listWorkers = (params) => request.get('/workers', { params })
-export const createWorker = (data) => request.post('/workers', data)
+export const listWorkers = (params) => request.get('/admin/workers', { params })
+export const createWorker = (data) => request.post('/admin/workers', data)
 export const listWorkshopManagers = () => request.get('/workshop-managers')
 export const createWorkshopManager = (data) => request.post('/workshop-managers', data)
 export const updateWorker = (id, data) => request.patch(`/workers/${id}`, data)
 export const batchImportWorkers = (data) => request.post('/workers/batch-import', data)
+
+// 封闭邀请与账号激活
+export const listInvitations = (params) => request.get('/admin/invitations', { params })
+export const createSystemAdminInvitation = (data) => request.post('/admin/invitations/system-admin', data)
+export const createWorkshopAdminInvitation = (data) => request.post('/admin/invitations/workshop-admin', data)
+export const createWorkerInvitation = (id, data) => request.post(`/admin/workers/${id}/invitation`, data)
+export const batchCreateWorkerInvitations = (data) => request.post('/admin/workers/invitations/batch', data)
+export const revokeInvitation = (id) => request.post(`/admin/invitations/${id}/revoke`)
+export const regenerateInvitation = (id) => request.post(`/admin/invitations/${id}/regenerate`)
+export const updateWorkerProfileStatus = (id, data) => request.patch(`/admin/workers/${id}/status`, data)
+export const importWorkerProfiles = (data) => request.post('/admin/workers/import', data)
 
 // 培训资料与资料出题
 export const listTrainingDocuments = () => request.get('/training-documents')
