@@ -308,6 +308,9 @@ def question_snapshot(question: Question, version: QuestionVersion, options: lis
 async def generate_document_paper(
     db: AsyncSession, user: User, request: DocumentQuestionGeneration
 ) -> tuple[Paper, PaperVersion, QuestionGenerationTask, list[Question]]:
+    from app.services.ai_config_service import configure_gateway_from_db
+
+    await configure_gateway_from_db(db)
     documents = (
         await db.execute(
             select(Document).where(

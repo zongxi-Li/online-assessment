@@ -261,12 +261,24 @@ class RealAIProvider:
         "v4pro": "deepseek-v4-pro",
     }
 
-    def __init__(self):
-        self.base_url = settings.MODEL_GATEWAY_URL.rstrip("/")
-        self.token = settings.MODEL_GATEWAY_TOKEN
-        self.timeout = settings.AI_REQUEST_TIMEOUT
-        self.reasoning_effort = settings.MODEL_REASONING_EFFORT.strip()
-        self.thinking_type = settings.MODEL_THINKING_TYPE.strip()
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        token: str | None = None,
+        default_model: str | None = None,
+        timeout: int | None = None,
+        reasoning_effort: str | None = None,
+        thinking_type: str | None = None,
+    ):
+        self.base_url = (base_url if base_url is not None else settings.MODEL_GATEWAY_URL).rstrip("/")
+        self.token = token if token is not None else settings.MODEL_GATEWAY_TOKEN
+        self.default_model = default_model or settings.DEFAULT_CHAT_MODEL
+        self.timeout = timeout or settings.AI_REQUEST_TIMEOUT
+        self.reasoning_effort = (
+            reasoning_effort if reasoning_effort is not None else settings.MODEL_REASONING_EFFORT
+        ).strip()
+        self.thinking_type = (thinking_type if thinking_type is not None else settings.MODEL_THINKING_TYPE).strip()
 
     @property
     def is_bigmodel_gateway(self) -> bool:
@@ -287,7 +299,7 @@ class RealAIProvider:
         return f"{self.base_url}/v1/chat/completions"
 
     def resolve_model(self, model: str | None = None) -> str:
-        model_name = model or settings.DEFAULT_CHAT_MODEL
+        model_name = model or self.default_model
         if self.is_bigmodel_gateway:
             return self.BIGMODEL_MODEL_ALIASES.get(model_name, model_name)
         if self.is_deepseek_gateway:
@@ -335,6 +347,26 @@ class ModelGateway:
     def __init__(self):
         self.mock = MockAIProvider()
         self.real = RealAIProvider() if settings.MODEL_GATEWAY_URL else None
+
+    def configure(
+        self,
+        *,
+        base_url: str,
+        token: str,
+        default_model: str,
+        timeout: int,
+        reasoning_effort: str = "",
+        thinking_type: str = "",
+    ) -> None:
+        """Apply shared runtime configuration before an AI operation."""
+        self.real = RealAIProvider(
+            base_url=base_url,
+            token=token,
+            default_model=default_model,
+            timeout=timeout,
+            reasoning_effort=reasoning_effort,
+            thinking_type=thinking_type,
+        ) if base_url and token else None
 
     @property
     def is_mock(self) -> bool:

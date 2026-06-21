@@ -108,6 +108,7 @@ const resourceLabels = {
   exam_task: '考试任务',
   exam_attempt: '答题记录',
   export_record: '导出记录',
+  ai_config: 'AI 接口配置',
 }
 
 export function displayLabel(value, fallback = '-') {

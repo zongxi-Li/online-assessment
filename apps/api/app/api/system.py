@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,7 +11,10 @@ from app.database import get_db
 from app.models.aiops import AICall, AITask
 from app.models.platform import AuditLog, Notification, SystemConfig
 from app.models.question import QuestionGenerationTask
+from app.schemas.ai_config import AIConfigTest, AIConfigUpdate
 from app.schemas.common import paginate, success
+from app.services.ai_config_service import public_ai_config, save_ai_config, test_ai_config
+from app.services.audit_service import add_audit_log
 
 router = APIRouter(tags=["系统管理"])
 
@@ -230,7 +233,7 @@ async def list_configs(
             {
                 "id": c.id,
                 "key": c.key,
-                "value": c.value,
+                "value": "********" if "api_key" in c.key or "token" in c.key or "secret" in c.key else c.value,
                 "value_type": c.value_type,
                 "description": c.description,
                 "category": c.category,
@@ -238,6 +241,46 @@ async def list_configs(
             for c in configs
         ]
     )
+
+
+@router.get("/system/ai-config")
+async def get_shared_ai_config(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    return success(await public_ai_config(db))
+
+
+@router.put("/system/ai-config")
+async def update_shared_ai_config(
+    data: AIConfigUpdate,
+    request: Request,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    before = await public_ai_config(db)
+    result = await save_ai_config(db, data)
+    forwarded = request.headers.get("x-forwarded-for")
+    request_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
+    add_audit_log(
+        db, user, "update", "ai_config", "shared", before=before, after=result, request_ip=request_ip,
+    )
+    return success(result)
+
+
+@router.post("/system/ai-config/test")
+async def test_shared_ai_config(
+    data: AIConfigTest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    try:
+        return success(await test_ai_config(db, data))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"模型连接失败：{str(exc)[:300]}") from exc
 
 
 # ===== 工作台 =====

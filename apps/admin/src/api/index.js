@@ -50,6 +50,9 @@ export const listKnowledgePoints = (params) => request.get('/knowledge-points', 
 export const getSystemHealth = () => request.get('/system/health')
 export const listAuditLogs = (params) => request.get('/audit-logs', { params })
 export const listAiTasks = (params) => request.get('/ai/tasks', { params })
+export const getAiConfig = () => request.get('/system/ai-config')
+export const updateAiConfig = (data) => request.put('/system/ai-config', data)
+export const testAiConfig = (data) => request.post('/system/ai-config/test', data, { timeout: 320000 })
 
 // 生产组织与人员
 export const listWorkshops = () => request.get('/workshops')
