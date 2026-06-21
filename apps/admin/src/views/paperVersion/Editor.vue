@@ -2,7 +2,7 @@
   <div class="editor-page" v-loading="loading">
     <header class="editor-header">
       <div><el-button :icon="ArrowLeft" circle title="返回试卷列表" @click="$router.push('/paper-versions')" /><span class="paper-name">{{ paper.name }}</span><el-tag>{{ displayLabel(paper.status) }}</el-tag></div>
-      <div v-if="editable" class="header-actions"><el-button v-if="userStore.hasPermission('question.generate')" :icon="Refresh" @click="regenerateType">重新生成本题型</el-button><el-button v-if="userStore.hasPermission('question.generate')" :icon="RefreshRight" @click="regenerateAll">重新生成整卷</el-button><el-button type="primary" :icon="Check" :disabled="!selected" :loading="saving" @click="save">保存</el-button></div>
+      <div class="header-actions"><el-button v-if="userStore.hasPermission('paper.export')" :icon="Download" :loading="exporting" @click="exportWord">导出完整试卷</el-button><el-button v-if="editable && userStore.hasPermission('question.generate')" :icon="Refresh" @click="regenerateType">重新生成本题型</el-button><el-button v-if="editable && userStore.hasPermission('question.generate')" :icon="RefreshRight" @click="regenerateAll">重新生成整卷</el-button><el-button v-if="editable" type="primary" :icon="Check" :disabled="!selected" :loading="saving" @click="save">保存</el-button></div>
     </header>
     <main class="editor-grid" v-if="selected">
       <aside class="question-list">
@@ -44,13 +44,13 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ArrowLeft, Check, Delete, Plus, Refresh, RefreshRight } from '@element-plus/icons-vue'
+import { ArrowLeft, Check, Delete, Download, Plus, Refresh, RefreshRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
-import { deletePaperQuestion, getPaperVersion, listTrainingDocuments, regeneratePaper, regeneratePaperQuestion, regeneratePaperType, updatePaperQuestion } from '@/api'
+import { deletePaperQuestion, exportPaperVersion, getPaperVersion, listTrainingDocuments, regeneratePaper, regeneratePaperQuestion, regeneratePaperType, updatePaperQuestion } from '@/api'
 import { displayLabel, questionTypeLabel } from '@/utils/display'
-const route=useRoute(),userStore=useUserStore(),paper=reactive({name:'',status:'',questions:[]}),documents=ref([]),selected=ref(null),loading=ref(false),saving=ref(false)
+const route=useRoute(),userStore=useUserStore(),paper=reactive({name:'',status:'',questions:[]}),documents=ref([]),selected=ref(null),loading=ref(false),saving=ref(false),exporting=ref(false)
 const editor=reactive({stem:'',options:[],answer:{},accepted_answers:[],analysis:'',score:1,sort_order:0})
 const editable=computed(()=>paper.status==='DRAFT'&&userStore.hasPermission('paper.create')); const typeLabel=questionTypeLabel
 const singleAnswer=computed({get:()=>editor.answer.selected_keys?.[0]||'',set:value=>{editor.answer.selected_keys=value?[value]:[]}})
@@ -66,6 +66,7 @@ async function remove(){await ElMessageBox.confirm('确定从当前草稿删除�
 async function regenerateOne(){const overwrite=selected.value.manually_modified?await ElMessageBox.confirm('此题有手工修改，重新生成将覆盖当前内容。','覆盖确认',{type:'warning'}).then(()=>true):false;await regeneratePaperQuestion(paper.id,selected.value.id,{preserve_manual_changes:!overwrite});ElMessage.success('单题已重新生成');await load(selected.value.id)}
 async function regenerateType(){await regeneratePaperType(paper.id,selected.value.snapshot.question_type,{preserve_manual_changes:true});ElMessage.success('该题型已重新生成，手工修改题已跳过');await load(selected.value.id)}
 async function regenerateAll(){await ElMessageBox.confirm('整卷重新生成将跳过手工修改题，是否继续？','整卷重生',{type:'warning'});await regeneratePaper(paper.id,{preserve_manual_changes:true});ElMessage.success('整卷重新生成完成');await load(selected.value.id)}
+async function exportWord(){exporting.value=true;try{const blob=await exportPaperVersion(paper.id);const url=URL.createObjectURL(blob instanceof Blob?blob:new Blob([blob]));const link=document.createElement('a');link.href=url;link.download=`${paper.name.replace(/[\\/:*?\"<>|]/g,'_')}-V${paper.version_number}.docx`;link.click();URL.revokeObjectURL(url);ElMessage.success('完整试卷已导出')}finally{exporting.value=false}}
 onMounted(()=>load())
 </script>
 

@@ -91,6 +91,7 @@ export const generateFromDocuments = (data) => request.post('/ai/questions/gener
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')
 export const getPaperVersion = (id) => request.get(`/paper-versions/${id}`)
+export const exportPaperVersion = (id) => request.get(`/paper-versions/${id}/export`, { responseType: 'blob' })
 export const updatePaperQuestion = (versionId, itemId, data) => request.patch(`/paper-versions/${versionId}/questions/${itemId}`, data)
 export const deletePaperQuestion = (versionId, itemId) => request.delete(`/paper-versions/${versionId}/questions/${itemId}`)
 export const submitPaperReview = (id) => request.post(`/paper-versions/${id}/submit-review`)
