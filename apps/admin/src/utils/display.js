@@ -10,7 +10,7 @@ const labels = {
   REVIEWING: '审核中',
   PUBLISHED: '已发布',
   DISABLED: '已停用',
-  ACTIVE: '在职',
+  ACTIVE: '启用',
   RESIGNED: '已离职',
   PENDING_ACTIVATION: '待激活',
   UNUSED: '未使用',

@@ -27,7 +27,7 @@
       <el-table-column v-if="active==='workers'" label="班组" min-width="110" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{row}">{{ teamName(row.team_id) }}</template></el-table-column>
       <el-table-column v-if="active==='workers'" label="岗位" min-width="110" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{row}">{{ positionName(row.position_id) }}</template></el-table-column>
       <el-table-column v-if="active==='workers'" label="账号" width="90"><template #default="{row}"><el-tag :type="row.user_id?'success':'warning'">{{row.user_id?'已激活':'待激活'}}</el-tag></template></el-table-column>
-      <el-table-column label="状态" width="90"><template #default="{row}"><el-tag :type="statusType(row)">{{ displayLabel(active==='workers'?row.employment_status:row.status) }}</el-tag></template></el-table-column>
+      <el-table-column label="状态" width="90"><template #default="{row}"><el-tag :type="statusType(row)">{{ statusLabel(row) }}</el-tag></template></el-table-column>
       <el-table-column v-if="active==='workers'" label="操作" width="170" fixed="right"><template #default="{row}">
         <el-button v-if="!row.user_id && row.employment_status==='ACTIVE'" link type="primary" @click="inviteWorker(row)">生成邀请码</el-button>
         <el-dropdown v-if="row.employment_status==='ACTIVE'" @command="value=>changeStatus(row,value)"><el-button link type="danger">人员状态<el-icon><ArrowDown /></el-icon></el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="DISABLED">停用</el-dropdown-item><el-dropdown-item command="RESIGNED">标记离职</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
@@ -87,6 +87,7 @@ const filteredTeams=computed(()=>teams.value.filter(x=>!form.workshop_id||x.work
 const workshopName=id=>workshops.value.find(x=>x.id===id)?.name||'-',teamName=id=>teams.value.find(x=>x.id===id)?.name||'-',positionName=id=>positions.value.find(x=>x.id===id)?.name||'-'
 const phoneLabel=value=>/^1[3-9]\d{9}$/.test(value||'')?value:'未登记'
 const statusType=row=>(active.value==='workers'?row.employment_status:row.status)?.toUpperCase()==='ACTIVE'?'success':'info'
+const statusLabel=row=>active.value==='workers'?({ACTIVE:'在职',DISABLED:'停用',RESIGNED:'已离职'}[row.employment_status]||displayLabel(row.employment_status)):displayLabel(row.status)
 async function loadReferences(){const [w,t,p]=await Promise.all([listWorkshops(),listTeams(),listPositions()]);workshops.value=w.data||[];teams.value=t.data||[];positions.value=p.data||[]}
 async function loadData(){loading.value=true;try{await loadReferences();const calls={workshops:listWorkshops,managers:listWorkshopManagers,teams:listTeams,positions:listPositions,workers:()=>listWorkers({page_size:200})};const r=await calls[active.value]();rows.value=active.value==='workers'?(r.data?.items||[]):(r.data||[])}finally{loading.value=false}}
 function openCreate(){Object.assign(form,{name:'',code:'',employee_no:'',phone:'',workshop_id:workshops.value[0]?.id||'',team_id:'',position_id:'',generateInvitation:true});dialogVisible.value=true}
