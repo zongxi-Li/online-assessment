@@ -1,7 +1,7 @@
 .login-page {
   min-height: 100vh;
   background: linear-gradient(135deg, #4A90D9 0%, #357ABD 100%);
-  padding: 80rpx 40rpx;
+  padding: 52rpx 40rpx;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -9,7 +9,7 @@
 
 .logo {
   text-align: center;
-  margin-bottom: 80rpx;
+  margin-bottom: 44rpx;
 }
 
 .logo-title {
@@ -36,7 +36,7 @@
 }
 
 .form-item {
-  margin-bottom: 30rpx;
+  margin-bottom: 22rpx;
 }
 
 .input {
@@ -60,3 +60,4 @@
   color: rgba(255,255,255,0.8);
   font-size: 26rpx;
 }
+.mode-switch{display:grid;grid-template-columns:1fr 1fr;margin-bottom:30rpx;border-bottom:2rpx solid #e5e7eb}.mode{padding:18rpx 8rpx;text-align:center;color:#6b7280}.mode.active{color:#1769aa;font-weight:600;border-bottom:5rpx solid #1769aa}.security-note{padding:18rpx;margin-bottom:10rpx;background:#f1f6fa;color:#526170;font-size:24rpx;line-height:1.55;border-left:6rpx solid #4A90D9}

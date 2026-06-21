@@ -25,7 +25,8 @@ function request(options) {
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve(res.data)
         } else {
-          const msg = res.data.detail || res.data.message || '请求失败'
+          const detail = res.data.detail
+          const msg = (typeof detail === 'object' ? detail.message : detail) || res.data.message || '请求失败'
           wx.showToast({ title: msg, icon: 'none' })
           reject(new Error(msg))
         }
@@ -76,6 +77,10 @@ function login(username, password) {
   return post('/auth/login', { username, password })
 }
 
+function invitationRegister(data) {
+  return post('/auth/invitation-register', data)
+}
+
 function checkLogin() {
   if (!app.globalData.token) {
     wx.redirectTo({ url: '/pages/login/login' })
@@ -92,5 +97,6 @@ module.exports = {
   del,
   upload,
   login,
+  invitationRegister,
   checkLogin,
 }
