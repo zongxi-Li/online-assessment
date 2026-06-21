@@ -1,8 +1,10 @@
 """Core workshop training business flow and authorization tests."""
 
 import json
+from io import BytesIO
 
 import pytest
+from docx import Document as WordDocument
 
 from app.models.training import DocumentChunk
 from app.services.document_question_service import validate_generated_question
@@ -207,6 +209,20 @@ async def test_generate_all_supported_question_types(auth_client):
     assert len(questions) == len(question_types)
     assert {item["snapshot"]["question_type"] for item in questions} == set(question_types)
     assert all(item["snapshot"]["source_document_id"] == document_id for item in questions)
+    exported = await auth_client.get(
+        f"/api/paper-versions/{generated.json()['data']['paper_version_id']}/export"
+    )
+    assert exported.status_code == 200, exported.text
+    assert exported.content[:2] == b"PK"
+    assert exported.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    word = WordDocument(BytesIO(exported.content))
+    exported_text = "\n".join(paragraph.text for paragraph in word.paragraphs)
+    assert "多题型测试试卷" in exported_text
+    assert "参考答案与解析" in exported_text
+    assert "多题型测试资料" in exported_text
+    assert all(item["snapshot"]["stem"] in exported_text for item in questions)
     question_list = await auth_client.get(
         "/api/questions",
         params={"training_only": True, "workshop_id": workshop_id, "source_document_id": document_id},

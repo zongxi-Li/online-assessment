@@ -14,6 +14,7 @@ def test_workshop_manager_permission_template_covers_visible_workflow():
         "question.submit",
         "paper.create",
         "paper.publish",
+        "paper.export",
         "exam.create",
         "exam.publish",
         "result.read",
