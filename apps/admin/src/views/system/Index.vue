@@ -26,9 +26,9 @@
                 <el-tag :type="taskStatusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="model_name" label="模型" width="120" class-name="mobile-hidden" label-class-name="mobile-hidden" />
+            <el-table-column prop="model_used" label="模型" width="120" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{ row }">{{ row.model_used || '-' }}</template></el-table-column>
             <el-table-column prop="tokens_used" label="令牌用量" width="100" class-name="mobile-hidden" label-class-name="mobile-hidden" />
-            <el-table-column prop="duration_ms" label="耗时(毫秒)" width="110" />
+            <el-table-column prop="latency_ms" label="耗时(毫秒)" width="110"><template #default="{ row }">{{ row.latency_ms || '-' }}</template></el-table-column>
             <el-table-column label="创建时间" min-width="150" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{ row }">{{ formatDateTime(row.created_at) }}</template></el-table-column>
           </el-table>
         </el-card>

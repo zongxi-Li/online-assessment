@@ -3,13 +3,14 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, require_roles
 from app.database import get_db
 from app.models.aiops import AICall, AITask
 from app.models.platform import AuditLog, Notification, SystemConfig
+from app.models.question import QuestionGenerationTask
 from app.schemas.common import paginate, success
 
 router = APIRouter(tags=["系统管理"])
@@ -83,37 +84,40 @@ async def list_ai_tasks(
     status: str | None = None,
     _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
 ):
-    query = select(AITask).where(AITask.tenant_id == user.tenant_id)
-    if status:
-        query = query.where(AITask.status == status)
-    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
-    total = total_result.scalar()
-    result = await db.execute(query.order_by(AITask.created_at.desc()).offset((page - 1) * page_size).limit(page_size))
-    tasks = result.scalars().all()
-    return success(
-        paginate(
-            [
-                {
-                    "id": t.id,
-                    "task_type": t.task_type,
-                    "status": t.status,
-                    "progress": t.progress,
-                    "stage": t.stage,
-                    "model_used": t.model_used,
-                    "tokens_input": t.tokens_input,
-                    "tokens_output": t.tokens_output,
-                    "cost": t.cost,
-                    "latency_ms": t.latency_ms,
-                    "error_message": t.error_message,
-                    "created_at": t.created_at.isoformat() if t.created_at else None,
-                }
-                for t in tasks
-            ],
-            total,
-            page,
-            page_size,
-        )
+    common_tasks = select(
+        AITask.id.label("id"), AITask.task_type.label("task_type"), AITask.status.label("status"),
+        AITask.progress.label("progress"), AITask.stage.label("stage"), AITask.model_used.label("model_used"),
+        (AITask.tokens_input + AITask.tokens_output).label("tokens_used"), AITask.cost.label("cost"),
+        AITask.latency_ms.label("latency_ms"), AITask.error_message.label("error_message"),
+        AITask.created_at.label("created_at"),
+    ).where(AITask.tenant_id == user.tenant_id)
+    generation_tasks = select(
+        QuestionGenerationTask.id.label("id"), literal("question_generate").label("task_type"),
+        QuestionGenerationTask.status.label("status"), QuestionGenerationTask.progress.label("progress"),
+        QuestionGenerationTask.stage.label("stage"), QuestionGenerationTask.model_used.label("model_used"),
+        QuestionGenerationTask.tokens_used.label("tokens_used"), QuestionGenerationTask.cost.label("cost"),
+        literal(0).label("latency_ms"), QuestionGenerationTask.error_message.label("error_message"),
+        QuestionGenerationTask.created_at.label("created_at"),
+    ).where(
+        QuestionGenerationTask.tenant_id == user.tenant_id,
+        QuestionGenerationTask.deleted_at.is_(None),
     )
+    if status:
+        common_tasks = common_tasks.where(AITask.status == status)
+        generation_tasks = generation_tasks.where(QuestionGenerationTask.status == status)
+
+    combined = union_all(common_tasks, generation_tasks).subquery()
+    total = await db.scalar(select(func.count()).select_from(combined)) or 0
+    rows = (
+        await db.execute(
+            select(combined).order_by(combined.c.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+        )
+    ).mappings().all()
+    items = [
+        {**dict(row), "created_at": row["created_at"].isoformat() if row["created_at"] else None}
+        for row in rows
+    ]
+    return success(paginate(items, total, page, page_size))
 
 
 @router.get("/ai/calls")
