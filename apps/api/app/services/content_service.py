@@ -1,5 +1,6 @@
 """Training document parsing and source chunk persistence."""
 
+import asyncio
 import hashlib
 from datetime import datetime, timezone
 
@@ -39,7 +40,7 @@ async def run_parse_job_sync(db: AsyncSession, job_id: str, tenant_id: str) -> N
 
     try:
         content = await get_object(version.storage_key)
-        pages = extract_pages(content, document.file_type)
+        pages = await asyncio.to_thread(extract_pages, content, document.file_type)
         chunks = chunk_pages(pages)
         if not chunks:
             raise ValueError("未从文件中识别到可用于出题的文字")

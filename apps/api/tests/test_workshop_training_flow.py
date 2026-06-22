@@ -3,19 +3,21 @@
 import asyncio
 import json
 from io import BytesIO
+from zipfile import ZipFile
 
 import pytest
 from docx import Document as WordDocument
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.models.training import DocumentChunk
 from app.database import DATABASE_URL, async_session_factory
 from app.models.exam import Exam, ExamAttempt
 from app.models.operations import ExamResult
+from app.models.training import DocumentChunk
+from app.schemas.workshop_training import ExamTaskCreate
 from app.services.document_question_service import validate_generated_question
 from app.services.grading_service import grade_objective
-from app.schemas.workshop_training import ExamTaskCreate
+from app.services.statistics_service import build_statistics_workbook
 
 
 async def _login(client, username: str, password: str) -> str:
@@ -120,6 +122,49 @@ def test_objective_grading_modes_and_normalization():
     ) == (False, 0)
 
 
+def test_statistics_export_does_not_create_formulas_from_user_text():
+    summary = {
+        "expected_count": 1,
+        "attended_count": 0,
+        "absent_count": 1,
+        "passed_count": 0,
+        "failed_count": 0,
+        "pass_rate": 0,
+        "average_score": 0,
+        "highest_score": 0,
+        "lowest_score": 0,
+    }
+    content = build_statistics_workbook(
+        {
+            "exam": {"name": "=HYPERLINK(\"https://invalid.example\")"},
+            "summary": summary,
+            "by_team": [],
+            "people": [
+                {
+                    "employee_no": "+1+1",
+                    "name": "@危险文本",
+                    "team": "",
+                    "position": "",
+                    "status": "ABSENT",
+                    "score": None,
+                    "is_passed": None,
+                    "accuracy": None,
+                    "spent_seconds": None,
+                    "submitted_at": None,
+                }
+            ],
+            "questions": [],
+        }
+    )
+    with ZipFile(BytesIO(content)) as archive:
+        worksheet_xml = "".join(
+            archive.read(name).decode("utf-8")
+            for name in archive.namelist()
+            if name.startswith("xl/worksheets/")
+        )
+    assert "<f>" not in worksheet_xml
+
+
 def test_generated_source_quote_is_anchored_to_ocr_text():
     original = "检视人员视力需在\n1.0 以上（含矫正视力）。"
     chunk = DocumentChunk(
@@ -176,6 +221,34 @@ def test_exam_task_retake_configuration_is_consistent():
             allow_retake=False,
             max_attempts=2,
         )
+
+
+@pytest.mark.asyncio
+async def test_training_upload_rejects_disguised_and_duplicate_files(auth_client):
+    workshop = await auth_client.post(
+        "/api/workshops", json={"name": "文件安全车间", "code": "FILE-SAFE"}
+    )
+    workshop_id = workshop.json()["data"]["id"]
+    disguised = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "parse_immediately": "false"},
+        files={"file": ("fake.pdf", b"not-a-pdf", "application/pdf")},
+    )
+    assert disguised.status_code == 422
+
+    content = "设备检查前必须停机并确认安全状态。".encode()
+    first = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "parse_immediately": "false"},
+        files={"file": ("../培训资料.txt", content, "text/plain")},
+    )
+    assert first.status_code == 200, first.text
+    duplicate = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "parse_immediately": "false"},
+        files={"file": ("相同内容.txt", content, "text/plain")},
+    )
+    assert duplicate.status_code == 409
 
 
 def test_generated_question_rejects_duplicate_option_keys():

@@ -1,10 +1,13 @@
 """Training document upload, parsing and source chunk endpoints."""
 
+import asyncio
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import select
@@ -50,6 +53,28 @@ def _document_out(document: Document) -> dict:
     }
 
 
+def _validate_file_content(content: bytes, extension: str) -> None:
+    if extension == "pdf" and not content.startswith(b"%PDF-"):
+        raise ValueError("文件内容不是有效的 PDF")
+    if extension in {"docx", "xlsx", "pptx"}:
+        expected = {"docx": "word/", "xlsx": "xl/", "pptx": "ppt/"}[extension]
+        try:
+            with ZipFile(BytesIO(content)) as archive:
+                names = archive.namelist()
+        except BadZipFile as exc:
+            raise ValueError("Office 文件损坏或格式与扩展名不一致") from exc
+        if not any(name.startswith(expected) for name in names):
+            raise ValueError("Office 文件内容与扩展名不一致")
+    if extension in {"png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"}:
+        from PIL import Image
+
+        try:
+            with Image.open(BytesIO(content)) as image:
+                image.verify()
+        except Exception as exc:
+            raise ValueError("图片损坏或格式与扩展名不一致") from exc
+
+
 @router.get("")
 async def list_training_documents(
     user: CurrentUser,
@@ -90,11 +115,26 @@ async def upload_training_document(
         raise HTTPException(status_code=422, detail="适用岗位和产品型号必须是 JSON 数组") from None
 
     content = await file.read(settings.FILE_MAX_SIZE_MB * 1024 * 1024 + 1)
+    await file.close()
     if not content:
         raise HTTPException(status_code=400, detail="文件内容为空")
     if len(content) > settings.FILE_MAX_SIZE_MB * 1024 * 1024:
         raise HTTPException(status_code=413, detail=f"文件不能超过 {settings.FILE_MAX_SIZE_MB} MB")
+    try:
+        await asyncio.to_thread(_validate_file_content, content, extension)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     digest = hashlib.sha256(content).hexdigest()
+    duplicate = await db.scalar(
+        select(Document.id).where(
+            Document.tenant_id == user.tenant_id,
+            Document.workshop_id == workshop_id,
+            Document.file_hash == digest,
+            Document.deleted_at.is_(None),
+        )
+    )
+    if duplicate:
+        raise HTTPException(status_code=409, detail="该车间已上传内容相同的资料")
     storage_key = f"training/{user.tenant_id}/{workshop_id}/{uuid4()}.{extension}"
     await put_object(storage_key, content, file.content_type)
 

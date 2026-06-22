@@ -89,20 +89,23 @@ def extract_pages(content: bytes, file_type: str) -> list[tuple[int, str]]:
 
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
         pages: list[tuple[int, str]] = []
-        for index, sheet in enumerate(workbook.worksheets, start=1):
-            rows = []
-            for row in sheet.iter_rows(values_only=True):
-                values = ["" if value is None else str(value) for value in row]
-                if any(values):
-                    rows.append("\t".join(values))
-            pages.append((index, f"工作表：{sheet.title}\n" + "\n".join(rows)))
+        try:
+            for index, sheet in enumerate(workbook.worksheets, start=1):
+                rows = []
+                for row in sheet.iter_rows(values_only=True):
+                    values = ["" if value is None else str(value) for value in row]
+                    if any(values):
+                        rows.append("\t".join(values))
+                pages.append((index, f"工作表：{sheet.title}\n" + "\n".join(rows)))
+        finally:
+            workbook.close()
         return pages
     if extension in {"png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"}:
         import pytesseract
         from PIL import Image
 
-        image = Image.open(BytesIO(content))
-        text = pytesseract.image_to_string(image, lang="chi_sim+eng")
+        with Image.open(BytesIO(content)) as image:
+            text = pytesseract.image_to_string(image, lang="chi_sim+eng")
         return [(1, text)]
     if extension == "pptx":
         from pptx import Presentation

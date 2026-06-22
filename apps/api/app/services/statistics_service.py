@@ -127,7 +127,10 @@ async def exam_statistics(db: AsyncSession, exam: Exam) -> dict:
 
 def build_statistics_workbook(stats: dict) -> bytes:
     output = BytesIO()
-    workbook = xlsxwriter.Workbook(output, {"in_memory": True})
+    workbook = xlsxwriter.Workbook(
+        output,
+        {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False},
+    )
     header = workbook.add_format({"bold": True, "bg_color": "#D9EAF7", "border": 1})
     percent = workbook.add_format({"num_format": "0.00%"})
 
