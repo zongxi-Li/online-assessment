@@ -5,9 +5,15 @@ import os
 import sys
 from pathlib import Path
 
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 # 设置测试环境变量
 os.environ["APP_ENV"] = "test"
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///file::memory:?cache=shared&uri=true"
+os.environ["DATABASE_URL"] = os.environ.get(
+    "TEST_DATABASE_URL",
+    "sqlite+aiosqlite:///file::memory:?cache=shared&uri=true",
+)
 os.environ["MODEL_GATEWAY_URL"] = ""  # 强制 Mock AI
 os.environ["APP_SECRET_KEY"] = "test-secret-key"
 

@@ -8,9 +8,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, is_admin, require_permission
+from app.core.deps import (
+    CurrentUser,
+    apply_workshop_scope,
+    ensure_workshop_access,
+    require_permission,
+    require_roles,
+)
 from app.database import get_db
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
+from app.models.identity import User
 from app.models.operations import ExamParticipant
 from app.models.paper import Paper, PaperItem
 from app.models.question import Question
@@ -36,7 +43,9 @@ async def create_exam(
     _: Annotated[CurrentUser, Depends(require_permission("exam.create"))],
 ):
     # 获取试卷并创建快照
-    paper_result = await db.execute(select(Paper).where(Paper.id == data.paper_id))
+    paper_result = await db.execute(
+        select(Paper).where(Paper.id == data.paper_id, Paper.tenant_id == user.tenant_id)
+    )
     paper = paper_result.scalar_one_or_none()
     if paper is None:
         raise HTTPException(status_code=404, detail="试卷不存在")
@@ -100,6 +109,7 @@ async def publish_exam(
 async def list_exams(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     status: str | None = None,
@@ -119,6 +129,7 @@ async def list_exams(
 async def my_exams(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     """考生 - 我的考试列表"""
     query = select(Exam).where(
@@ -126,11 +137,10 @@ async def my_exams(
         Exam.status.in_(["published", "in_progress", "completed", "NOT_STARTED", "IN_PROGRESS", "FINISHED"]),
         Exam.deleted_at.is_(None),
     )
-    if not is_admin(user):
-        query = query.join(ExamParticipant, ExamParticipant.exam_id == Exam.id).where(
-            ExamParticipant.user_id == user.id,
-            ExamParticipant.deleted_at.is_(None),
-        )
+    query = query.join(ExamParticipant, ExamParticipant.exam_id == Exam.id).where(
+        ExamParticipant.user_id == user.id,
+        ExamParticipant.deleted_at.is_(None),
+    )
     result = await db.execute(query)
     exams = result.scalars().all()
     # 查询用户是否有尝试
@@ -160,6 +170,7 @@ async def create_attempt(
     exam_id: str,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     """创建或恢复考试尝试"""
     exam_result = await db.execute(
@@ -168,16 +179,17 @@ async def create_attempt(
     exam = exam_result.scalar_one_or_none()
     if exam is None:
         raise HTTPException(status_code=404, detail="考试不存在")
-    if not is_admin(user):
-        participant = await db.scalar(
-            select(ExamParticipant).where(
-                ExamParticipant.exam_id == exam.id,
-                ExamParticipant.user_id == user.id,
-                ExamParticipant.deleted_at.is_(None),
-            )
+    participant = await db.scalar(
+        select(ExamParticipant)
+        .where(
+            ExamParticipant.exam_id == exam.id,
+            ExamParticipant.user_id == user.id,
+            ExamParticipant.deleted_at.is_(None),
         )
-        if participant is None:
-            raise HTTPException(status_code=403, detail="该考试未下发给当前用户")
+        .with_for_update()
+    )
+    if participant is None:
+        raise HTTPException(status_code=403, detail="该考试未下发给当前用户")
     # 检查是否有进行中的尝试
     existing = await db.execute(
         select(ExamAttempt).where(
@@ -245,13 +257,14 @@ async def get_attempt(
     attempt_id: str,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     """获取尝试快照 - 包含题目和已答内容"""
     attempt_result = await db.execute(select(ExamAttempt).where(ExamAttempt.id == attempt_id))
     attempt = attempt_result.scalar_one_or_none()
     if attempt is None:
         raise HTTPException(status_code=404, detail="尝试不存在")
-    if attempt.user_id != user.id and not user.is_super_admin:
+    if attempt.user_id != user.id:
         raise HTTPException(status_code=403, detail="无权访问")
     exam_result = await db.execute(select(Exam).where(Exam.id == attempt.exam_id))
     exam = exam_result.scalar_one()
@@ -331,9 +344,12 @@ async def save_answer(
     data: AnswerSave,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     """保存答案 - 幂等"""
-    attempt_result = await db.execute(select(ExamAttempt).where(ExamAttempt.id == attempt_id))
+    attempt_result = await db.execute(
+        select(ExamAttempt).where(ExamAttempt.id == attempt_id).with_for_update()
+    )
     attempt = attempt_result.scalar_one_or_none()
     if attempt is None:
         raise HTTPException(status_code=404, detail="尝试不存在")
@@ -346,13 +362,9 @@ async def save_answer(
     )
     answer = answer_result.scalar_one_or_none()
     if answer is None:
-        answer = ExamAnswer(
-            tenant_id=user.tenant_id,
-            attempt_id=attempt_id,
-            paper_item_id=item_id,
-            question_id="",  # 将从 paper_item 获取
-        )
-        db.add(answer)
+        raise HTTPException(status_code=404, detail="题目不属于本次考试")
+    if data.client_seq < answer.client_seq:
+        return success({"saved": False, "answer_version": attempt.answer_version})
     answer.answer = json.dumps(data.answer)
     answer.is_marked = data.marked
     answer.client_seq = data.client_seq
@@ -371,8 +383,18 @@ async def report_event(
     data: ExamEventCreate,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     """上报异常行为"""
+    attempt = await db.scalar(
+        select(ExamAttempt).where(
+            ExamAttempt.id == attempt_id,
+            ExamAttempt.tenant_id == user.tenant_id,
+            ExamAttempt.user_id == user.id,
+        )
+    )
+    if attempt is None:
+        raise HTTPException(status_code=404, detail="尝试不存在")
     event = ExamEvent(
         tenant_id=user.tenant_id,
         attempt_id=attempt_id,
@@ -392,9 +414,12 @@ async def submit_exam(
     data: SubmitExam,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     """交卷 - 幂等"""
-    attempt_result = await db.execute(select(ExamAttempt).where(ExamAttempt.id == attempt_id))
+    attempt_result = await db.execute(
+        select(ExamAttempt).where(ExamAttempt.id == attempt_id).with_for_update()
+    )
     attempt = attempt_result.scalar_one_or_none()
     if attempt is None:
         raise HTTPException(status_code=404, detail="尝试不存在")

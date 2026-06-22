@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_admin_role, require_permission
 from app.database import get_db
 from app.models.paper import Paper, PaperBlueprint, PaperItem
 from app.models.question import Question
@@ -21,7 +21,7 @@ from app.schemas.business import (
 from app.schemas.common import paginate, success
 from app.services.question_service import build_question_snapshot, get_question_options
 
-router = APIRouter(tags=["试卷管理"])
+router = APIRouter(tags=["试卷管理"], dependencies=[Depends(require_admin_role)])
 
 
 @router.post("/paper-blueprints")
@@ -72,7 +72,12 @@ async def generate_paper(
     _: Annotated[CurrentUser, Depends(require_permission("paper.generate"))],
 ):
     # 获取蓝图
-    bp_result = await db.execute(select(PaperBlueprint).where(PaperBlueprint.id == data.blueprint_id))
+    bp_result = await db.execute(
+        select(PaperBlueprint).where(
+            PaperBlueprint.id == data.blueprint_id,
+            PaperBlueprint.tenant_id == user.tenant_id,
+        )
+    )
     bp = bp_result.scalar_one_or_none()
     if bp is None:
         raise HTTPException(status_code=404, detail="试卷蓝图不存在")

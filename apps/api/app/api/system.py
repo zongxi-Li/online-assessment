@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, require_roles
+from app.core.deps import CurrentUser, apply_workshop_scope, normalized_role, require_admin_role, require_roles
 from app.database import get_db
 from app.models.aiops import AICall, AITask
 from app.models.platform import AuditLog, Notification, SystemConfig
@@ -288,7 +288,7 @@ async def test_shared_ai_config(
 async def dashboard(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))],
+    _: Annotated[CurrentUser, Depends(require_admin_role)],
 ):
     """管理后台工作台 - 统计概览"""
     from app.models.content import Document, KnowledgePoint
@@ -297,78 +297,110 @@ async def dashboard(
     from app.models.question import Question, QuestionGenerationTask
 
     # 题目统计
+    question_query = apply_workshop_scope(
+        select(Question).where(Question.tenant_id == user.tenant_id), Question.workshop_id, user
+    )
     q_count = (
         await db.execute(
-            select(func.count()).select_from(select(Question).where(Question.tenant_id == user.tenant_id).subquery())
+            select(func.count()).select_from(question_query.subquery())
         )
     ).scalar()
     q_published = (
         await db.execute(
             select(func.count()).select_from(
-                select(Question).where(Question.tenant_id == user.tenant_id, Question.status == "published").subquery()
+                apply_workshop_scope(
+                    select(Question).where(
+                        Question.tenant_id == user.tenant_id,
+                        Question.status == "published",
+                    ),
+                    Question.workshop_id,
+                    user,
+                ).subquery()
             )
         )
     ).scalar()
     q_pending = (
         await db.execute(
             select(func.count()).select_from(
-                select(Question)
-                .where(Question.tenant_id == user.tenant_id, Question.status == "pending_review")
-                .subquery()
+                apply_workshop_scope(
+                    select(Question).where(
+                        Question.tenant_id == user.tenant_id,
+                        Question.status == "pending_review",
+                    ),
+                    Question.workshop_id,
+                    user,
+                ).subquery()
             )
         )
     ).scalar()
 
     # 考试统计
+    exam_query = apply_workshop_scope(
+        select(Exam).where(Exam.tenant_id == user.tenant_id), Exam.workshop_id, user
+    )
     exam_count = (
         await db.execute(
-            select(func.count()).select_from(select(Exam).where(Exam.tenant_id == user.tenant_id).subquery())
+            select(func.count()).select_from(exam_query.subquery())
         )
     ).scalar()
     exam_active = (
         await db.execute(
             select(func.count()).select_from(
-                select(Exam)
-                .where(Exam.tenant_id == user.tenant_id, Exam.status.in_(["published", "in_progress"]))
-                .subquery()
+                apply_workshop_scope(
+                    select(Exam).where(
+                        Exam.tenant_id == user.tenant_id,
+                        Exam.status.in_(["published", "in_progress", "NOT_STARTED", "IN_PROGRESS"]),
+                    ),
+                    Exam.workshop_id,
+                    user,
+                ).subquery()
             )
         )
     ).scalar()
 
     # 文档统计
+    document_query = apply_workshop_scope(
+        select(Document).where(Document.tenant_id == user.tenant_id), Document.workshop_id, user
+    )
     doc_count = (
         await db.execute(
-            select(func.count()).select_from(select(Document).where(Document.tenant_id == user.tenant_id).subquery())
+            select(func.count()).select_from(document_query.subquery())
         )
     ).scalar()
 
     # 知识点统计
-    kp_count = (
-        await db.execute(
-            select(func.count()).select_from(
-                select(KnowledgePoint).where(KnowledgePoint.tenant_id == user.tenant_id).subquery()
+    kp_count = 0
+    if normalized_role(user) == "SYSTEM_ADMIN":
+        kp_count = (
+            await db.execute(
+                select(func.count()).select_from(
+                    select(KnowledgePoint).where(KnowledgePoint.tenant_id == user.tenant_id).subquery()
+                )
             )
-        )
-    ).scalar()
+        ).scalar()
 
     # 用户统计
+    user_query = apply_workshop_scope(
+        select(UserModel).where(UserModel.tenant_id == user.tenant_id), UserModel.workshop_id, user
+    )
     user_count = (
         await db.execute(
-            select(func.count()).select_from(select(UserModel).where(UserModel.tenant_id == user.tenant_id).subquery())
+            select(func.count()).select_from(user_query.subquery())
         )
     ).scalar()
 
     # AI 任务统计
+    task_query = apply_workshop_scope(
+        select(QuestionGenerationTask).where(
+            QuestionGenerationTask.tenant_id == user.tenant_id,
+            QuestionGenerationTask.status.in_(["queued", "running"]),
+        ),
+        QuestionGenerationTask.workshop_id,
+        user,
+    )
     ai_running = (
         await db.execute(
-            select(func.count()).select_from(
-                select(QuestionGenerationTask)
-                .where(
-                    QuestionGenerationTask.tenant_id == user.tenant_id,
-                    QuestionGenerationTask.status.in_(["queued", "running"]),
-                )
-                .subquery()
-            )
+            select(func.count()).select_from(task_query.subquery())
         )
     ).scalar()
 

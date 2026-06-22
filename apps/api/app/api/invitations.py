@@ -205,6 +205,10 @@ async def update_worker_profile_status(
         account = await db.get(User, profile.user_id)
         if account:
             account.status = "DISABLED"
+    elif profile.user_id and data.employment_status == "ACTIVE":
+        account = await db.get(User, profile.user_id)
+        if account:
+            account.status = "ACTIVE"
     add_audit_log(
         db, user, "update_status", "worker_profile", profile.id,
         before={"employment_status": before}, after={"employment_status": profile.employment_status},

@@ -129,6 +129,8 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
     token = await login(auth_client, "worker-201", "WorkerPass123!")
     auth_client.headers["Authorization"] = f"Bearer {token}"
     assert (await auth_client.get("/api/admin/invitations")).status_code == 403
+    assert (await auth_client.get("/api/questions")).status_code == 403
+    assert (await auth_client.get("/api/papers")).status_code == 403
     assert (await auth_client.post("/api/admin/invitations/system-admin", json={
         "phone": "13800000299", "expiresInHours": 12,
     })).status_code == 403
@@ -186,6 +188,13 @@ async def test_disabled_worker_cannot_login(auth_client):
     assert (await auth_client.post("/api/auth/login", json={
         "username": "disabled-worker", "password": "WorkerPass123!",
     })).status_code == 401
+    restored = await auth_client.patch(
+        f"/api/admin/workers/{profile['id']}/status", json={"employmentStatus": "ACTIVE"}
+    )
+    assert restored.status_code == 200
+    assert (await auth_client.post("/api/auth/login", json={
+        "username": "disabled-worker", "password": "WorkerPass123!",
+    })).status_code == 200
 
 
 @pytest.mark.asyncio

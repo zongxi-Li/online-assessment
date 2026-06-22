@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class LoginRequest(BaseModel):
@@ -18,6 +18,29 @@ class WechatLoginRequest(BaseModel):
 
 class RefreshTokenRequest(BaseModel):
     refresh_token: str
+
+
+class PasswordChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    current_password: str = Field(alias="currentPassword", min_length=1, max_length=128)
+    new_password: str = Field(alias="newPassword", min_length=12, max_length=128)
+    confirm_password: str = Field(alias="confirmPassword", min_length=12, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_new_password(self):
+        if self.new_password != self.confirm_password:
+            raise ValueError("两次输入的新密码不一致")
+        if not all(
+            (
+                any(ch.islower() for ch in self.new_password),
+                any(ch.isupper() for ch in self.new_password),
+                any(ch.isdigit() for ch in self.new_password),
+                any(not ch.isalnum() for ch in self.new_password),
+            )
+        ):
+            raise ValueError("新密码必须包含大小写字母、数字和特殊字符")
+        return self
 
 
 class UserCreate(BaseModel):

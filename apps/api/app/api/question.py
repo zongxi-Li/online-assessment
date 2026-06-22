@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_admin_role, require_permission
 from app.database import get_db
 from app.models.question import (
     Question,
@@ -32,7 +32,7 @@ from app.services.question_service import (
     parse_json_value,
 )
 
-router = APIRouter(tags=["题库与出题"])
+router = APIRouter(tags=["题库与出题"], dependencies=[Depends(require_admin_role)])
 
 
 async def question_to_out(db: AsyncSession, q: Question) -> dict:

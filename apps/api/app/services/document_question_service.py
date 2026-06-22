@@ -148,6 +148,9 @@ def validate_generated_question(
         raise ValueError("来源页码或原文片段无法在资料中核验")
 
     answer = _canonical_answer(expected_type, raw.get("correctAnswer", raw.get("answer")))
+    option_keys_list = [option["key"] for option in options]
+    if len(option_keys_list) != len(set(option_keys_list)):
+        raise ValueError("选项键不能重复")
     option_keys = {option["key"] for option in options}
     if expected_type in {"single_choice", "scenario_choice"}:
         keys = answer["selected_keys"]
@@ -155,13 +158,20 @@ def validate_generated_question(
             raise ValueError("单选题必须有且只有一个有效答案")
     elif expected_type == "multiple_choice":
         keys = answer["selected_keys"]
-        if len(keys) < 2 or not set(keys).issubset(option_keys):
+        if len(set(keys)) < 2 or len(keys) != len(set(keys)) or not set(keys).issubset(option_keys):
             raise ValueError("多选题至少需要两个有效答案")
+    elif expected_type == "true_false":
+        raw_answer = raw.get("correctAnswer", raw.get("answer"))
+        if isinstance(raw_answer, dict):
+            raw_answer = raw_answer.get("value")
+        valid_text = {"true", "false", "正确", "错误", "对", "错", "1", "0"}
+        if not isinstance(raw_answer, bool) and str(raw_answer).strip().lower() not in valid_text:
+            raise ValueError("判断题答案必须为明确的正确或错误")
     elif expected_type == "fill_blank" and not all(str(item).strip() for item in answer["blanks"]):
         raise ValueError("填空题缺少标准答案")
     elif expected_type == "ordering":
         order = answer["order"]
-        if len(order) < 2 or set(order) != option_keys:
+        if len(order) < 2 or len(order) != len(set(order)) or set(order) != option_keys:
             raise ValueError("排序题答案必须完整覆盖全部步骤")
 
     accepted = raw.get("acceptedAnswers", raw.get("accepted_answers", []))

@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class WorkshopCreate(BaseModel):
@@ -140,6 +140,12 @@ class ExamTaskCreate(BaseModel):
         if value and start and value <= start:
             raise ValueError("截止时间必须晚于开始时间")
         return value
+
+    @model_validator(mode="after")
+    def validate_retake_settings(self):
+        if not self.allow_retake and self.max_attempts != 1:
+            raise ValueError("不允许补考时最大考试次数必须为 1")
+        return self
 
 
 class SnapshotAnswerSave(BaseModel):

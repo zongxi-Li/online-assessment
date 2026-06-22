@@ -11,14 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import authenticate_user, get_current_user, normalized_role
 from app.core.errors import business_error
 from app.core.rate_limit import registration_limiter
-from app.core.security import create_access_token, create_refresh_token, decode_token
+from app.core.security import create_access_token, create_refresh_token, decode_token, hash_password, verify_password
 from app.database import get_db
 from app.models.access import WorkerProfile
 from app.models.identity import User
 from app.schemas.common import success
-from app.schemas.identity import LoginRequest, RefreshTokenRequest, UserOut, WechatLoginRequest
+from app.schemas.identity import LoginRequest, PasswordChangeRequest, RefreshTokenRequest, UserOut, WechatLoginRequest
 from app.schemas.invitation import InvitationRegister
 from app.services.invitation_service import register_with_invitation
+from app.services.audit_service import add_audit_log
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
@@ -127,6 +128,31 @@ async def refresh_token(req: RefreshTokenRequest, db: Annotated[AsyncSession, De
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
     access = create_access_token(user.id, {"tenant": user.tenant_id, "role": normalized_role(user)})
     return success({"access_token": access, "token_type": "bearer"})
+
+
+@router.post("/change-password")
+async def change_password(
+    data: PasswordChangeRequest,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    if not user.hashed_password or not verify_password(data.current_password, user.hashed_password):
+        raise business_error("CURRENT_PASSWORD_INVALID", "当前密码不正确", 400)
+    if verify_password(data.new_password, user.hashed_password):
+        raise business_error("PASSWORD_UNCHANGED", "新密码不能与当前密码相同", 422)
+    user.hashed_password = hash_password(data.new_password)
+    user.must_change_password = False
+    add_audit_log(
+        db,
+        user,
+        "change_password",
+        "user",
+        user.id,
+        request_ip=_request_ip(request),
+    )
+    await db.flush()
+    return success({"id": user.id, "must_change_password": False})
 
 
 @router.get("/me")

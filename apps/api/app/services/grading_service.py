@@ -43,12 +43,17 @@ def grade_objective(
     if question_type in {"single_choice", "scenario_choice"}:
         correct_keys = correct.get("selected_keys", [])
         student_keys = student.get("selected_keys", []) if isinstance(student, dict) else student
-        is_correct = set(correct_keys) == set(student_keys) if student_keys else False
+        if not isinstance(student_keys, list) or len(student_keys) != 1:
+            return False, 0.0
+        is_correct = len(correct_keys) == 1 and correct_keys == student_keys
         return is_correct, 1.0 if is_correct else 0.0
 
     elif question_type == "multiple_choice":
         correct_keys = set(correct.get("selected_keys", []))
-        student_keys = set(student.get("selected_keys", []) if isinstance(student, dict) else student)
+        raw_student_keys = student.get("selected_keys", []) if isinstance(student, dict) else student
+        if not isinstance(raw_student_keys, list) or len(raw_student_keys) != len(set(raw_student_keys)):
+            return False, 0.0
+        student_keys = set(raw_student_keys)
         if correct_keys == student_keys:
             return True, 1.0
         elif (
@@ -63,6 +68,8 @@ def grade_objective(
     elif question_type == "true_false":
         correct_val = correct.get("value", None)
         student_val = student.get("value", None) if isinstance(student, dict) else student
+        if not isinstance(student_val, bool) or not isinstance(correct_val, bool):
+            return False, 0.0
         is_correct = correct_val == student_val
         return is_correct, 1.0 if is_correct else 0.0
 
@@ -92,6 +99,8 @@ def grade_objective(
         correct_order = correct.get("order", correct.get("selected_keys", []))
         student_order = student.get("order", student.get("selected_keys", [])) if isinstance(student, dict) else student
         if not correct_order or not isinstance(student_order, list):
+            return False, 0.0
+        if len(student_order) != len(set(student_order)) or not set(student_order).issubset(set(correct_order)):
             return False, 0.0
         is_correct = correct_order == student_order
         if is_correct:

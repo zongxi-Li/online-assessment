@@ -76,42 +76,12 @@ async def test_create_exam(auth_client):
 
 
 @pytest.mark.asyncio
-async def test_exam_flow(auth_client):
-    """完整考试流程"""
-    exam_id, paper_id, questions = await _setup_exam(auth_client)
+async def test_admin_cannot_use_worker_exam_flow(auth_client):
+    """管理账号不能绕过下发关系代替工人答题。"""
+    exam_id, _, _ = await _setup_exam(auth_client)
 
-    # 列出可参加的考试
-    resp = await auth_client.get("/api/me/exams")
-    assert resp.status_code == 200
-    assert len(resp.json()["data"]) >= 1
-
-    # 创建考试尝试
-    resp = await auth_client.post(f"/api/exams/{exam_id}/attempts")
-    assert resp.status_code == 200, resp.text
-    attempt_id = resp.json()["data"]["id"]
-
-    # 获取尝试详情
-    resp = await auth_client.get(f"/api/attempts/{attempt_id}")
-    assert resp.status_code == 200
-    attempt_data = resp.json()["data"]
-    assert len(attempt_data["questions"]) == 5
-    assert attempt_data["questions"][0]["question"]["options"][0]["key"] == "A"
-
-    # 保存答案
-    for q in attempt_data["questions"]:
-        resp = await auth_client.put(
-            f"/api/attempts/{attempt_id}/answers/{q['item_id']}",
-            json={
-                "answer": {"selected_keys": ["A"]},
-            },
-        )
-        assert resp.status_code == 200, resp.text
-
-    # 提交考试
-    resp = await auth_client.post(f"/api/attempts/{attempt_id}/submit", json={})
-    assert resp.status_code == 200, resp.text
-    data = resp.json()["data"]
-    assert data["status"] == "submitted"
+    assert (await auth_client.get("/api/me/exams")).status_code == 403
+    assert (await auth_client.post(f"/api/exams/{exam_id}/attempts")).status_code == 403
 
 
 @pytest.mark.asyncio

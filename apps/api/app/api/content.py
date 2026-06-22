@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission
+from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_admin_role, require_permission
 from app.database import get_db
 from app.models.content import (
     Chapter,
@@ -31,7 +31,7 @@ from app.schemas.content import (
     ParseJobOut,
 )
 
-router = APIRouter(tags=["内容中心"])
+router = APIRouter(tags=["内容中心"], dependencies=[Depends(require_admin_role)])
 
 
 # ===== 课程 =====
@@ -253,7 +253,9 @@ async def update_knowledge_point(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("content.edit"))],
 ):
-    result = await db.execute(select(KnowledgePoint).where(KnowledgePoint.id == kp_id))
+    result = await db.execute(
+        select(KnowledgePoint).where(KnowledgePoint.id == kp_id, KnowledgePoint.tenant_id == user.tenant_id)
+    )
     kp = result.scalar_one_or_none()
     if kp is None:
         raise HTTPException(status_code=404, detail="知识点不存在")
@@ -282,7 +284,12 @@ async def merge_knowledge_points(
     _: Annotated[CurrentUser, Depends(require_permission("content.edit"))],
 ):
     for src_id in data.source_ids:
-        result = await db.execute(select(KnowledgePoint).where(KnowledgePoint.id == src_id))
+        result = await db.execute(
+            select(KnowledgePoint).where(
+                KnowledgePoint.id == src_id,
+                KnowledgePoint.tenant_id == user.tenant_id,
+            )
+        )
         kp = result.scalar_one_or_none()
         if kp:
             kp.status = "deprecated"

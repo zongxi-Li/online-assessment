@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, require_roles
+from app.core.errors import business_error
 from app.database import get_db
 from app.models.identity import Class, ClassMember, Organization, Role, Tenant, User
 from app.schemas.common import paginate, success
@@ -149,7 +150,14 @@ async def update_user(
     target = result.scalar_one_or_none()
     if target is None:
         raise HTTPException(status_code=404, detail="用户不存在")
-    for k, v in data.model_dump(exclude_unset=True).items():
+    values = data.model_dump(exclude_unset=True)
+    if "status" in values:
+        raise business_error(
+            "USER_STATUS_MANAGED_SEPARATELY",
+            "账号状态必须通过专用停用或恢复流程修改",
+            409,
+        )
+    for k, v in values.items():
         setattr(target, k, v)
     await db.flush()
     return success(UserOut.model_validate(target).model_dump())

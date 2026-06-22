@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_roles
@@ -16,6 +16,7 @@ from app.models.exam import Exam, ExamAnswer, ExamAttempt
 from app.models.identity import User
 from app.models.operations import ExamParticipant, ExamResult, ExamTarget, PaperQuestion, PaperVersion, QuestionResult
 from app.models.paper import Paper
+from app.models.workforce import Position, Team
 from app.schemas.common import success
 from app.schemas.workshop_training import ExamTaskCreate, SnapshotAnswerBatch, SnapshotSubmit
 from app.services.audit_service import add_audit_log
@@ -89,8 +90,29 @@ async def _target_users(db: AsyncSession, user: User, data: ExamTaskCreate) -> l
             if target.target_id != data.workshop_id:
                 raise HTTPException(status_code=400, detail="目标车间与考试归属车间不一致")
         elif target.target_type == "TEAM":
+            team = await db.scalar(
+                select(Team).where(
+                    Team.id == target.target_id,
+                    Team.tenant_id == user.tenant_id,
+                    Team.workshop_id == data.workshop_id,
+                    Team.status == "ACTIVE",
+                    Team.deleted_at.is_(None),
+                )
+            )
+            if team is None:
+                raise HTTPException(status_code=422, detail="目标班组不存在、已停用或不属于考试车间")
             query = query.where(User.team_id == target.target_id)
         elif target.target_type == "POSITION":
+            position = await db.scalar(
+                select(Position).where(
+                    Position.id == target.target_id,
+                    Position.tenant_id == user.tenant_id,
+                    Position.status == "ACTIVE",
+                    Position.deleted_at.is_(None),
+                )
+            )
+            if position is None:
+                raise HTTPException(status_code=422, detail="目标岗位不存在或已停用")
             query = query.where(User.position_id == target.target_id)
         else:
             query = query.where(User.id == target.target_id)
@@ -120,6 +142,8 @@ async def create_exam_task(
     )
     if version is None:
         raise HTTPException(status_code=400, detail="只能下发本车间已发布的试卷版本")
+    if data.passing_score > version.total_score:
+        raise HTTPException(status_code=422, detail="合格分数不能超过试卷总分")
     paper = await db.get(Paper, version.paper_id)
     rows = (
         await db.execute(
@@ -184,13 +208,14 @@ async def create_exam_task(
     )
     db.add(exam)
     await db.flush()
-    for target in data.targets:
+    unique_targets = {(target.target_type, target.target_id) for target in data.targets}
+    for target_type, target_id in unique_targets:
         db.add(
             ExamTarget(
                 tenant_id=user.tenant_id,
                 exam_id=exam.id,
-                target_type=target.target_type,
-                target_id=target.target_id,
+                target_type=target_type,
+                target_id=target_id,
                 created_by=user.id,
             )
         )
@@ -317,7 +342,7 @@ async def start_worker_exam(
             ExamParticipant.exam_id == exam.id,
             ExamParticipant.user_id == user.id,
             ExamParticipant.deleted_at.is_(None),
-        )
+        ).with_for_update()
     )
     if participant is None:
         raise HTTPException(status_code=403, detail="该考试未下发给当前用户")
@@ -335,7 +360,7 @@ async def start_worker_exam(
             ExamAttempt.user_id == user.id,
             ExamAttempt.status == "in_progress",
             ExamAttempt.deleted_at.is_(None),
-        )
+        ).with_for_update()
     )
     if attempt is None:
         attempt_count = await db.scalar(
@@ -409,7 +434,11 @@ async def _finalize_attempt(
     if attempt.started_at:
         attempt.spent_seconds = max(0, int((now - _aware(attempt.started_at)).total_seconds()))
     attempt.idempotency_key = idempotency_key
-    exam.submitted_count += 1
+    await db.execute(
+        update(Exam)
+        .where(Exam.id == exam.id)
+        .values(submitted_count=Exam.submitted_count + 1)
+    )
     return await grade_snapshot_attempt(db, attempt, exam)
 
 
@@ -422,7 +451,9 @@ async def save_worker_answers(
     _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     attempt = await db.scalar(
-        select(ExamAttempt).where(ExamAttempt.id == attempt_id, ExamAttempt.tenant_id == user.tenant_id)
+        select(ExamAttempt)
+        .where(ExamAttempt.id == attempt_id, ExamAttempt.tenant_id == user.tenant_id)
+        .with_for_update()
     )
     if attempt is None:
         raise HTTPException(status_code=404, detail="考试记录不存在")
@@ -453,14 +484,17 @@ async def save_worker_answers(
         )
         if answer is None:
             continue
-        if incoming.client_seq < answer.client_seq:
+        if incoming.client_seq < answer.client_seq or (
+            incoming.client_seq == answer.client_seq and answer.saved_at is not None
+        ):
             continue
         answer.answer = json.dumps(incoming.answer, ensure_ascii=False)
         answer.client_seq = incoming.client_seq
         answer.saved_at = now
         answer.updated_by = user.id
         saved += 1
-    attempt.answer_version += 1
+    if saved:
+        attempt.answer_version += 1
     return success({"saved": saved, "answer_version": attempt.answer_version, "saved_at": now})
 
 
@@ -473,7 +507,9 @@ async def submit_worker_exam(
     _: Annotated[User, Depends(require_roles("WORKER"))],
 ):
     attempt = await db.scalar(
-        select(ExamAttempt).where(ExamAttempt.id == attempt_id, ExamAttempt.tenant_id == user.tenant_id)
+        select(ExamAttempt)
+        .where(ExamAttempt.id == attempt_id, ExamAttempt.tenant_id == user.tenant_id)
+        .with_for_update()
     )
     if attempt is None:
         raise HTTPException(status_code=404, detail="考试记录不存在")

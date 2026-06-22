@@ -1,14 +1,21 @@
 """Core workshop training business flow and authorization tests."""
 
+import asyncio
 import json
 from io import BytesIO
 
 import pytest
 from docx import Document as WordDocument
+from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.models.training import DocumentChunk
+from app.database import DATABASE_URL, async_session_factory
+from app.models.exam import Exam, ExamAttempt
+from app.models.operations import ExamResult
 from app.services.document_question_service import validate_generated_question
 from app.services.grading_service import grade_objective
+from app.schemas.workshop_training import ExamTaskCreate
 
 
 async def _login(client, username: str, password: str) -> str:
@@ -99,6 +106,18 @@ def test_objective_grading_modes_and_normalization():
         {"order": ["A", "C", "B"]},
         ordering_mode="POSITION_RATIO",
     ) == (False, pytest.approx(1 / 3))
+    assert grade_objective(
+        "single_choice", {"selected_keys": ["A"]}, {"selected_keys": ["A", "A"]}
+    ) == (False, 0)
+    assert grade_objective(
+        "multiple_choice", {"selected_keys": ["A", "B"]}, {"selected_keys": ["A", "A", "B"]}
+    ) == (False, 0)
+    assert grade_objective(
+        "ordering",
+        {"order": ["A", "B", "C"]},
+        {"order": ["A", "A", "C"]},
+        ordering_mode="POSITION_RATIO",
+    ) == (False, 0)
 
 
 def test_generated_source_quote_is_anchored_to_ocr_text():
@@ -123,6 +142,63 @@ def test_generated_source_quote_is_anchored_to_ocr_text():
         [chunk],
     )
     assert validated["source_quote"] == "检视人员视力需在\n1.0 以上（含矫正视力）"
+
+
+def test_generated_question_rejects_invalid_boolean_and_duplicate_options():
+    chunk = DocumentChunk(
+        document_id="document",
+        document_version_id="version",
+        tenant_id="tenant",
+        page_number=1,
+        content="作业前必须停机并确认设备处于安全状态。",
+    )
+    with pytest.raises(ValueError, match="判断题"):
+        validate_generated_question(
+            {
+                "questionType": "true_false",
+                "content": "设备可以不停机检查吗？",
+                "correctAnswer": "无法判断",
+                "sourceQuote": chunk.content,
+                "sourcePage": 1,
+            },
+            "true_false",
+            [chunk],
+        )
+
+
+def test_exam_task_retake_configuration_is_consistent():
+    with pytest.raises(ValidationError, match="补考"):
+        ExamTaskCreate(
+            paper_version_id="paper-version",
+            workshop_id="workshop",
+            name="不允许补考却配置多次",
+            targets=[{"target_type": "WORKER", "target_id": "worker"}],
+            allow_retake=False,
+            max_attempts=2,
+        )
+
+
+def test_generated_question_rejects_duplicate_option_keys():
+    chunk = DocumentChunk(
+        document_id="document",
+        document_version_id="version",
+        tenant_id="tenant",
+        page_number=1,
+        content="作业前必须停机并确认设备处于安全状态。",
+    )
+    with pytest.raises(ValueError, match="选项键"):
+        validate_generated_question(
+            {
+                "questionType": "single_choice",
+                "content": "作业前首先应做什么？",
+                "options": [{"key": "A", "text": "停机"}, {"key": "A", "text": "直接检查"}],
+                "correctAnswer": "A",
+                "sourceQuote": chunk.content,
+                "sourcePage": 1,
+            },
+            "single_choice",
+            [chunk],
+        )
 
 
 @pytest.mark.asyncio
@@ -163,6 +239,9 @@ async def test_workshop_manager_scope(auth_client):
     assert (await auth_client.get("/api/workshop-managers")).status_code == 403
     assert (await auth_client.get("/api/users")).status_code == 403
     assert (await auth_client.get("/api/system/configs")).status_code == 403
+    dashboard = await auth_client.get("/api/dashboard")
+    assert dashboard.status_code == 200
+    assert dashboard.json()["data"]["questions"]["total"] == 1
 
 
 @pytest.mark.asyncio
@@ -285,13 +364,28 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     assert review.json()["data"]["status"] == "REVIEWING"
     assert publish.json()["data"]["status"] == "PUBLISHED"
 
+    invalid_score = await auth_client.post(
+        "/api/exam-tasks",
+        json={
+            "paper_version_id": generated["paper_version_id"],
+            "workshop_id": workshop_id,
+            "name": "合格分越界考试",
+            "targets": [{"target_type": "WORKER", "target_id": worker_id}],
+            "passing_score": 999,
+        },
+    )
+    assert invalid_score.status_code == 422
+
     task = await auth_client.post(
         "/api/exam-tasks",
         json={
             "paper_version_id": generated["paper_version_id"],
             "workshop_id": workshop_id,
             "name": "装配检验考试任务",
-            "targets": [{"target_type": "WORKER", "target_id": worker_id}],
+            "targets": [
+                {"target_type": "WORKER", "target_id": worker_id},
+                {"target_type": "WORKER", "target_id": worker_id},
+            ],
             "duration_minutes": 30,
             "passing_score": 10,
             "max_attempts": 1,
@@ -300,6 +394,7 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
         },
     )
     assert task.status_code == 200, task.text
+    assert task.json()["data"]["participant_count"] == 1
     exam_id = task.json()["data"]["id"]
 
     # Change the current question after dispatch. The exam must still use its publication snapshot.
@@ -319,8 +414,17 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     assert (await auth_client.get("/api/training-documents")).status_code == 403
     worker_exams = await auth_client.get("/api/worker/exams")
     assert [item["id"] for item in worker_exams.json()["data"]] == [exam_id]
-    started = await auth_client.post(f"/api/worker/exams/{exam_id}/start")
-    assert started.status_code == 200, started.text
+    if DATABASE_URL.startswith("postgresql"):
+        first_start, second_start = await asyncio.gather(
+            auth_client.post(f"/api/worker/exams/{exam_id}/start"),
+            auth_client.post(f"/api/worker/exams/{exam_id}/start"),
+        )
+        assert first_start.status_code == second_start.status_code == 200
+        assert first_start.json()["data"]["attempt_id"] == second_start.json()["data"]["attempt_id"]
+        started = first_start
+    else:
+        started = await auth_client.post(f"/api/worker/exams/{exam_id}/start")
+        assert started.status_code == 200, started.text
     attempt_id = started.json()["data"]["attempt_id"]
     delivered = started.json()["data"]["questions"][0]
     assert "answer" not in delivered["question"]
@@ -330,9 +434,30 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
         json={"answers": [{"paper_question_id": paper_question_id, "answer": {"value": True}, "client_seq": 1}]},
     )
     assert saved.json()["data"]["saved"] == 1
-    submitted = await auth_client.post(
-        f"/api/worker/attempts/{attempt_id}/submit", json={"idempotency_key": "submit-0001"}
+    stale = await auth_client.put(
+        f"/api/worker/attempts/{attempt_id}/answers",
+        json={"answers": [{"paper_question_id": paper_question_id, "answer": {"value": False}, "client_seq": 0}]},
     )
+    assert stale.json()["data"]["saved"] == 0
+    resumed = await auth_client.post(f"/api/worker/exams/{exam_id}/start")
+    assert resumed.json()["data"]["saved_answers"][paper_question_id] == {"value": True}
+    if DATABASE_URL.startswith("postgresql"):
+        submitted, concurrent = await asyncio.gather(
+            auth_client.post(
+                f"/api/worker/attempts/{attempt_id}/submit", json={"idempotency_key": "submit-0001"}
+            ),
+            auth_client.post(
+                f"/api/worker/attempts/{attempt_id}/submit", json={"idempotency_key": "submit-0002"}
+            ),
+        )
+        assert submitted.status_code == concurrent.status_code == 200
+        assert sorted(
+            [submitted.json()["data"]["already_submitted"], concurrent.json()["data"]["already_submitted"]]
+        ) == [False, True]
+    else:
+        submitted = await auth_client.post(
+            f"/api/worker/attempts/{attempt_id}/submit", json={"idempotency_key": "submit-0001"}
+        )
     assert submitted.status_code == 200, submitted.text
     assert submitted.json()["data"]["score"] == 10
     assert submitted.json()["data"]["is_passed"] is True
@@ -341,6 +466,16 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     )
     assert repeated.status_code == 200
     assert repeated.json()["data"]["score"] == 10
+
+    async with async_session_factory() as db:
+        attempts = await db.scalars(
+            select(ExamAttempt).where(ExamAttempt.exam_id == exam_id, ExamAttempt.user_id == worker_id)
+        )
+        results = await db.scalars(select(ExamResult).where(ExamResult.exam_id == exam_id))
+        stored_exam = await db.get(Exam, exam_id)
+        assert len(list(attempts)) == 1
+        assert len(list(results)) == 1
+        assert stored_exam.submitted_count == 1
 
     auth_client.headers["Authorization"] = admin_token
     statistics = await auth_client.get(f"/api/exam-statistics/{exam_id}")
