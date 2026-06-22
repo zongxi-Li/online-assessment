@@ -15,6 +15,12 @@ const routes = [
     meta: { public: true },
   },
   {
+    path: '/change-password',
+    name: 'ChangePassword',
+    component: () => import('@/views/ChangePassword.vue'),
+    meta: { title: '修改密码' },
+  },
+  {
     path: '/',
     component: () => import('@/layouts/MainLayout.vue'),
     redirect: '/dashboard',
@@ -140,7 +146,7 @@ router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
   if (to.meta.public) {
     if (userStore.isLoggedIn && ['Login', 'InvitationRegister'].includes(to.name)) {
-      next(userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
+      next(userStore.mustChangePassword ? '/change-password' : userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
     } else {
       next()
     }
@@ -153,6 +159,10 @@ router.beforeEach(async (to, from, next) => {
   }
   if (!userStore.profileLoaded) {
     try { await userStore.fetchUserInfo() } catch { userStore.logout(); next('/login'); return }
+  }
+  if (userStore.mustChangePassword && to.name !== 'ChangePassword') {
+    next('/change-password')
+    return
   }
   const workerRoute = to.path.startsWith('/worker')
   if (userStore.normalizedRole === 'WORKER' && !workerRoute) { next('/worker/exams'); return }

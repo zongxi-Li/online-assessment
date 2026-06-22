@@ -8,6 +8,7 @@ export const useUserStore = defineStore('user', () => {
   const profileLoaded = ref(false)
 
   const isLoggedIn = computed(() => !!token.value)
+  const mustChangePassword = computed(() => !!userInfo.value?.must_change_password)
   const permissions = computed(() => userInfo.value?.permissions || [])
   const isSuperAdmin = computed(() => userInfo.value?.is_super_admin || false)
   const normalizedRole = computed(() => {
@@ -64,6 +65,7 @@ export const useUserStore = defineStore('user', () => {
     userInfo,
     profileLoaded,
     isLoggedIn,
+    mustChangePassword,
     permissions,
     isSuperAdmin,
     normalizedRole,

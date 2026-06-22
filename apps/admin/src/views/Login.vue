@@ -59,7 +59,7 @@ async function handleLogin() {
     try {
       await userStore.login(form)
       ElMessage.success('登录成功')
-      router.push(userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
+      router.push(userStore.mustChangePassword ? '/change-password' : userStore.normalizedRole === 'WORKER' ? '/worker/exams' : '/dashboard')
     } catch (e) {
       // 错误已在拦截器处理
     } finally {

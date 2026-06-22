@@ -50,10 +50,19 @@
     </el-dialog>
 
     <el-dialog v-model="importVisible" title="批量导入工人档案" width="620px">
-      <el-alert title="每行填写：工号, 姓名, 手机号。导入到下方选择的同一车间。" type="info" :closable="false" show-icon />
       <el-form label-position="top" class="import-form">
-        <el-form-item label="所属车间"><el-select v-model="importForm.workshopId" style="width:100%"><el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
-        <el-form-item label="人员数据"><el-input v-model="importForm.text" type="textarea" :rows="8" placeholder="EMP001, 张三, 13800000000&#10;EMP002, 李四, 13800000001" /></el-form-item>
+        <el-form-item label="导入方式"><el-radio-group v-model="importForm.mode"><el-radio-button value="excel">Excel 文件</el-radio-button><el-radio-button value="text">手工粘贴</el-radio-button></el-radio-group></el-form-item>
+        <template v-if="importForm.mode==='excel'">
+          <div class="template-row"><span>按模板填写工号、姓名、手机号及组织编码</span><el-button link type="primary" @click="downloadTemplate">下载模板</el-button></div>
+          <el-upload drag accept=".xlsx" :auto-upload="false" :limit="1" :on-change="selectImportFile" :on-remove="()=>importFile=null">
+            <el-icon class="el-icon--upload"><Upload /></el-icon><div class="el-upload__text">拖入或选择 .xlsx 文件</div>
+          </el-upload>
+        </template>
+        <template v-else>
+          <el-alert title="每行填写：工号, 姓名, 手机号。所有人员导入到同一车间。" type="info" :closable="false" show-icon />
+          <el-form-item label="所属车间"><el-select v-model="importForm.workshopId" style="width:100%"><el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
+          <el-form-item label="人员数据"><el-input v-model="importForm.text" type="textarea" :rows="8" placeholder="EMP001, 张三, 13800000000&#10;EMP002, 李四, 13800000001" /></el-form-item>
+        </template>
         <el-checkbox v-model="importForm.generateInvitations">导入成功后立即生成邀请码</el-checkbox>
       </el-form>
       <template #footer><el-button @click="importVisible=false">取消</el-button><el-button type="primary" :loading="saving" @click="importWorkers">开始导入</el-button></template>
@@ -71,17 +80,17 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ArrowDown, CopyDocument, Key, Plus, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { batchCreateWorkerInvitations, createPosition, createTeam, createWorker, createWorkerInvitation, createWorkshop, importWorkerProfiles, listPositions, listTeams, listWorkers, listWorkshops, listWorkshopManagers, updateWorkerProfileStatus } from '@/api'
+import { batchCreateWorkerInvitations, createPosition, createTeam, createWorker, createWorkerInvitation, createWorkshop, downloadWorkerImportTemplate, importWorkerProfiles, importWorkerProfilesFile, listPositions, listTeams, listWorkers, listWorkshops, listWorkshopManagers, updateWorkerProfileStatus } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { displayLabel } from '@/utils/display'
 
 const userStore=useUserStore(),isSystemAdmin=computed(()=>userStore.normalizedRole==='ADMIN')
-const active=ref('workshops'),rows=ref([]),workshops=ref([]),teams=ref([]),positions=ref([]),selectedWorkers=ref([]),loading=ref(false),saving=ref(false),dialogVisible=ref(false),importVisible=ref(false),codeVisible=ref(false),generatedCode=ref(''),formRef=ref()
+const active=ref('workshops'),rows=ref([]),workshops=ref([]),teams=ref([]),positions=ref([]),selectedWorkers=ref([]),loading=ref(false),saving=ref(false),dialogVisible=ref(false),importVisible=ref(false),codeVisible=ref(false),generatedCode=ref(''),formRef=ref(),importFile=ref(null)
 const labels={workshops:'车间',managers:'车间管理员',teams:'班组',positions:'岗位',workers:'工人档案'}
 const activeLabel=computed(()=>labels[active.value])
 const canCreate=computed(()=>active.value!=='managers'&&(isSystemAdmin.value||['teams','workers'].includes(active.value)))
 const form=reactive({name:'',code:'',employee_no:'',phone:'',workshop_id:'',team_id:'',position_id:'',generateInvitation:true})
-const importForm=reactive({workshopId:'',text:'',generateInvitations:true})
+const importForm=reactive({mode:'excel',workshopId:'',text:'',generateInvitations:true})
 const rules={name:[{required:true,message:'请输入名称',trigger:'blur'}],code:[{required:true,message:'请输入编码',trigger:'blur'}],employee_no:[{required:true,message:'请输入工号',trigger:'blur'}],phone:[{required:true,message:'请输入手机号',trigger:'blur'},{pattern:/^1[3-9]\d{9}$/,message:'手机号格式不正确',trigger:'blur'}],workshop_id:[{required:true,message:'请选择车间',trigger:'change'}]}
 const filteredTeams=computed(()=>teams.value.filter(x=>!form.workshop_id||x.workshop_id===form.workshop_id))
 const workshopName=id=>workshops.value.find(x=>x.id===id)?.name||'-',teamName=id=>teams.value.find(x=>x.id===id)?.name||'-',positionName=id=>positions.value.find(x=>x.id===id)?.name||'-'
@@ -94,7 +103,9 @@ function openCreate(){Object.assign(form,{name:'',code:'',employee_no:'',phone:'
 async function save(){if(!await formRef.value?.validate().catch(()=>false))return;saving.value=true;try{let profile;if(active.value==='workshops')await createWorkshop({name:form.name,code:form.code});if(active.value==='teams')await createTeam({name:form.name,code:form.code,workshop_id:form.workshop_id});if(active.value==='positions')await createPosition({name:form.name,code:form.code});if(active.value==='workers'){const r=await createWorker({employeeNo:form.employee_no,realName:form.name,phone:form.phone,workshopId:form.workshop_id,teamId:form.team_id||null,positionId:form.position_id||null});profile=r.data;if(form.generateInvitation){const invite=await createWorkerInvitation(profile.id,{expiresInHours:72});showCode(invite.data.invitation_code)}}ElMessage.success('保存成功');dialogVisible.value=false;await loadData()}finally{saving.value=false}}
 async function inviteWorker(row){const r=await createWorkerInvitation(row.id,{expiresInHours:72});showCode(r.data.invitation_code);await loadData()}
 async function batchInvite(){const r=await batchCreateWorkerInvitations({workerProfileIds:selectedWorkers.value.map(x=>x.id),expiresInHours:72});const codes=(r.data.items||[]).filter(x=>x.success).map(x=>`${rows.value.find(row=>row.id===x.worker_profile_id)?.real_name||x.worker_profile_id}：${x.invitation_code}`);showCode(codes.join('\n'));ElMessage.success(`成功生成 ${r.data.success_count} 个邀请码`);loadData()}
-async function importWorkers(){if(!importForm.workshopId)return ElMessage.warning('请选择车间');const workers=importForm.text.split(/\r?\n/).filter(Boolean).map(line=>line.split(/[,，]/).map(x=>x.trim())).map(([employeeNo,realName,phone])=>({employeeNo,realName,phone,workshopId:importForm.workshopId,teamId:null,positionId:null}));if(!workers.length||workers.some(x=>!x.employeeNo||!x.realName||!/^1[3-9]\d{9}$/.test(x.phone)))return ElMessage.warning('请检查每行的工号、姓名和手机号');saving.value=true;try{const r=await importWorkerProfiles({workers,generateInvitations:importForm.generateInvitations,expiresInHours:72});const codes=(r.data.items||[]).filter(x=>x.success&&x.invitation_code).map(x=>`${x.worker_profile.real_name}：${x.invitation_code}`);importVisible.value=false;importForm.text='';ElMessage.success(`导入成功 ${r.data.success_count} 条，失败 ${r.data.failed_count} 条`);if(codes.length)showCode(codes.join('\n'));loadData()}finally{saving.value=false}}
+function selectImportFile(file){importFile.value=file.raw}
+async function downloadTemplate(){const r=await downloadWorkerImportTemplate();const url=URL.createObjectURL(r.data),link=document.createElement('a');link.href=url;link.download='工人导入模板.xlsx';link.click();URL.revokeObjectURL(url)}
+async function importWorkers(){let request;if(importForm.mode==='excel'){if(!importFile.value)return ElMessage.warning('请选择 Excel 文件');const data=new FormData();data.append('file',importFile.value);data.append('generate_invitations',String(importForm.generateInvitations));data.append('expires_in_hours','72');request=()=>importWorkerProfilesFile(data)}else{if(!importForm.workshopId)return ElMessage.warning('请选择车间');const workers=importForm.text.split(/\r?\n/).filter(Boolean).map(line=>line.split(/[,，]/).map(x=>x.trim())).map(([employeeNo,realName,phone])=>({employeeNo,realName,phone,workshopId:importForm.workshopId,teamId:null,positionId:null}));if(!workers.length||workers.some(x=>!x.employeeNo||!x.realName||!/^1[3-9]\d{9}$/.test(x.phone)))return ElMessage.warning('请检查每行的工号、姓名和手机号');request=()=>importWorkerProfiles({workers,generateInvitations:importForm.generateInvitations,expiresInHours:72})}saving.value=true;try{const r=await request();const codes=(r.data.items||[]).filter(x=>x.success&&x.invitation_code).map(x=>`${x.worker_profile.real_name}：${x.invitation_code}`);importVisible.value=false;importForm.text='';importFile.value=null;ElMessage.success(`导入成功 ${r.data.success_count} 条，失败 ${r.data.failed_count} 条`);if(codes.length)showCode(codes.join('\n'));loadData()}finally{saving.value=false}}
 async function changeStatus(row,status){const text=status==='ACTIVE'?'恢复该工人为在职状态？':status==='RESIGNED'?'确认将该工人标记为离职？':'停用后该工人将不能登录，确定继续？';await ElMessageBox.confirm(text,'变更人员状态',{type:'warning'});await updateWorkerProfileStatus(row.id,{employmentStatus:status});ElMessage.success('状态已更新');loadData()}
 function showCode(code){generatedCode.value=code;codeVisible.value=true}
 async function copyCode(){await navigator.clipboard.writeText(generatedCode.value);ElMessage.success('邀请码已复制')}
@@ -102,6 +113,6 @@ onMounted(loadData)
 </script>
 
 <style scoped>
-.page-toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}.toolbar-actions{display:flex;gap:10px}h2{margin:0;font-size:22px}p{margin:6px 0 0;color:#606266}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.import-form{margin-top:18px}.code-box{display:flex;align-items:center;gap:12px;margin-top:18px;padding:16px;background:#f4f6f8;border:1px solid #dfe4ea}.code-box code{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}.organization-page :deep(.el-dialog){max-width:calc(100vw - 24px)}
+.page-toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}.toolbar-actions{display:flex;gap:10px}h2{margin:0;font-size:22px}p{margin:6px 0 0;color:#606266}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.import-form{margin-top:4px}.template-row{display:flex;align-items:center;justify-content:space-between;margin:4px 0 12px;color:#606266;font-size:14px}.code-box{display:flex;align-items:center;gap:12px;margin-top:18px;padding:16px;background:#f4f6f8;border:1px solid #dfe4ea}.code-box code{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}.organization-page :deep(.el-dialog){max-width:calc(100vw - 24px)}
 @media(max-width:768px){.page-toolbar{align-items:stretch;flex-direction:column;gap:12px}.toolbar-actions{display:grid;grid-template-columns:1fr 1fr}.toolbar-actions .el-button:last-child{grid-column:1/-1}.form-grid{grid-template-columns:1fr}.organization-page :deep(.el-table__header-wrapper .mobile-hidden),.organization-page :deep(.el-table__body-wrapper .mobile-hidden){display:none}.code-box{align-items:stretch;flex-direction:column}}
 </style>

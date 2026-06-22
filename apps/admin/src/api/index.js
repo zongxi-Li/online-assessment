@@ -4,6 +4,7 @@ import request from './request'
 export const login = (data) => request.post('/auth/login', data)
 export const invitationRegister = (data) => request.post('/auth/invitation-register', data)
 export const getMe = () => request.get('/auth/me')
+export const changePassword = (data) => request.post('/auth/change-password', data)
 export const getDashboard = () => request.get('/dashboard')
 
 // 题库
@@ -78,6 +79,11 @@ export const revokeInvitation = (id) => request.post(`/admin/invitations/${id}/r
 export const regenerateInvitation = (id) => request.post(`/admin/invitations/${id}/regenerate`)
 export const updateWorkerProfileStatus = (id, data) => request.patch(`/admin/workers/${id}/status`, data)
 export const importWorkerProfiles = (data) => request.post('/admin/workers/import', data)
+export const downloadWorkerImportTemplate = () => request.get('/admin/workers/import-template', { responseType: 'blob' })
+export const importWorkerProfilesFile = (data) => request.post('/admin/workers/import-file', data, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+  timeout: 120000,
+})
 
 // 培训资料与资料出题
 export const listTrainingDocuments = () => request.get('/training-documents')

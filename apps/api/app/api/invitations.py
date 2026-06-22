@@ -269,7 +269,6 @@ async def download_worker_import_template(
     sheet = workbook.active
     sheet.title = "工人导入"
     sheet.append(IMPORT_HEADERS)
-    sheet.append(["EMP-001", "张三", "13800000001", "WS-01", "TEAM-01", "POS-01"])
     sheet.freeze_panes = "A2"
     for column, width in zip("ABCDEF", [18, 16, 18, 20, 20, 20], strict=True):
         sheet.column_dimensions[column].width = width

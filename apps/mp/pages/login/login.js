@@ -52,7 +52,7 @@ Page({
 
       wx.showToast({ title: '登录成功', icon: 'success' })
       setTimeout(() => {
-        wx.switchTab({ url: '/pages/home/home' })
+        wx.switchTab({ url: meRes.data.must_change_password ? '/pages/profile/profile' : '/pages/home/home' })
       }, 1000)
     } catch (e) {
       // 错误已处理
