@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     APP_PORT: int = 8000
     APP_DEBUG: bool = True
     APP_SECRET_KEY: str = "change-me-in-production"
+    CORS_ALLOWED_ORIGINS: str = "http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173"
 
     # 数据库
     DATABASE_URL: str = "postgresql+psycopg://smartexam:smartexam@localhost:5432/smartexam"
@@ -84,6 +85,10 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.APP_ENV == "dev"
+
+    @property
+    def cors_allowed_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
 
 
 @lru_cache

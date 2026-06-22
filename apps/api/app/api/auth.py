@@ -18,8 +18,8 @@ from app.models.identity import User
 from app.schemas.common import success
 from app.schemas.identity import LoginRequest, PasswordChangeRequest, RefreshTokenRequest, UserOut, WechatLoginRequest
 from app.schemas.invitation import InvitationRegister
-from app.services.invitation_service import register_with_invitation
 from app.services.audit_service import add_audit_log
+from app.services.invitation_service import register_with_invitation
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 

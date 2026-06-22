@@ -28,6 +28,8 @@ from app.config import settings
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.APP_ENV == "prod" and settings.APP_SECRET_KEY.startswith("change-me"):
+        raise RuntimeError("生产环境必须配置高强度 APP_SECRET_KEY")
     # 启动
     print(
         f"[{settings.APP_NAME}] 启动中... 环境: {settings.APP_ENV}, AI 模式: {'Mock' if settings.is_mock_ai else 'Real'}"
@@ -42,13 +44,16 @@ app = FastAPI(
     description="培训资料解析、来源约束 AI 出题、版本化试卷、定向考试与车间成绩分析平台",
     version="1.0.0-rc.1",
     lifespan=lifespan,
+    docs_url=None if settings.APP_ENV == "prod" else "/docs",
+    redoc_url=None if settings.APP_ENV == "prod" else "/redoc",
+    openapi_url=None if settings.APP_ENV == "prod" else "/openapi.json",
 )
 
 # CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.cors_allowed_origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -94,13 +99,13 @@ async def api_root():
         "version": "1.0.0-rc.1",
         "endpoints": {
             "auth": "/api/auth",
-            "identity": "/api/organizations, /api/classes, /api/users, /api/roles",
-            "content": "/api/documents, /api/knowledge-points, /api/courses",
-            "question": "/api/questions, /api/question-generation-tasks, /api/style-profiles",
-            "paper": "/api/paper-blueprints, /api/papers",
-            "exam": "/api/exams, /api/me/exams, /api/attempts",
-            "grading": "/api/grading-tasks, /api/submissions",
-            "learning": "/api/me/wrong-questions, /api/me/learning-report, /api/me/recommendations",
+            "organization": "/api/workshops, /api/teams, /api/positions, /api/admin/workers",
+            "invitation": "/api/admin/invitations, /api/auth/invitation-register",
+            "content": "/api/training-documents",
+            "question": "/api/ai/questions/generate-from-documents, /api/questions",
+            "paper": "/api/paper-versions",
+            "exam": "/api/exam-tasks, /api/worker/exams",
+            "statistics": "/api/exam-statistics",
             "system": "/api/system/health, /api/audit-logs, /api/ai/tasks",
         },
     }

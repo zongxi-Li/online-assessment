@@ -8,7 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_admin_role, require_permission
+from app.core.deps import (
+    CurrentUser,
+    apply_workshop_scope,
+    ensure_workshop_access,
+    require_admin_role,
+    require_permission,
+)
 from app.database import get_db
 from app.models.paper import Paper, PaperBlueprint, PaperItem
 from app.models.question import Question

@@ -133,6 +133,20 @@ async def create_team(
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     await _get_workshop(db, user, data.workshop_id)
+    exists = await db.scalar(
+        select(Team.id).where(
+            Team.tenant_id == user.tenant_id,
+            Team.workshop_id == data.workshop_id,
+            Team.code == data.code,
+            Team.deleted_at.is_(None),
+        )
+    )
+    if exists:
+        raise HTTPException(status_code=409, detail="该车间的班组编码已存在")
+    if data.manager_id:
+        manager = await db.get(User, data.manager_id)
+        if manager is None or manager.tenant_id != user.tenant_id or normalized_role(manager) != "WORKSHOP_ADMIN":
+            raise HTTPException(status_code=422, detail="班组负责人必须是本租户车间管理员")
     team = Team(tenant_id=user.tenant_id, created_by=user.id, **data.model_dump())
     db.add(team)
     await db.flush()
@@ -161,6 +175,15 @@ async def create_position(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN"))],
 ):
+    exists = await db.scalar(
+        select(Position.id).where(
+            Position.tenant_id == user.tenant_id,
+            Position.code == data.code,
+            Position.deleted_at.is_(None),
+        )
+    )
+    if exists:
+        raise HTTPException(status_code=409, detail="岗位编码已存在")
     position = Position(tenant_id=user.tenant_id, created_by=user.id, **data.model_dump())
     db.add(position)
     await db.flush()

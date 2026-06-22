@@ -8,7 +8,7 @@ Page({
     this.setData({ loading: true })
     try {
       if(this.data.isManager){
-        const [documents,papers,tasks,workers]=await Promise.all([api.get('/training-documents'),api.get('/paper-versions'),api.get('/exam-tasks'),api.get('/workers',{page_size:200})])
+        const [documents,papers,tasks,workers]=await Promise.all([api.get('/training-documents'),api.get('/paper-versions'),api.get('/exam-tasks'),api.get('/admin/workers',{page_size:200})])
         this.setData({metrics:[{label:'培训资料',value:(documents.data||[]).length},{label:'试卷版本',value:(papers.data||[]).length},{label:'考试任务',value:(tasks.data||[]).length},{label:'在册工人',value:(workers.data?.items||[]).length}]})
       }else{const res = await api.get('/worker/exams'); this.setData({ exams: res.data || [] }); this.applyFilter()}
     }
