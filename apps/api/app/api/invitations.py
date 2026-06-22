@@ -1,11 +1,14 @@
 """Closed invitation, worker profile and administrator management APIs."""
 
 from datetime import datetime, timezone
+from io import BytesIO
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.responses import StreamingResponse
 
 from app.core.deps import CurrentUser, normalized_role, require_admin_role, require_system_admin
 from app.core.errors import business_error
@@ -97,6 +100,89 @@ async def _create_profile(db: AsyncSession, actor: User, data: WorkerProfileCrea
     return profile
 
 
+IMPORT_HEADERS = ["工号", "姓名", "手机号", "车间编码", "班组编码", "岗位编码"]
+IMPORT_HEADER_ALIASES = {
+    "工号": "employee_no",
+    "employee_no": "employee_no",
+    "姓名": "real_name",
+    "real_name": "real_name",
+    "手机号": "phone",
+    "phone": "phone",
+    "车间ID": "workshop_id",
+    "workshop_id": "workshop_id",
+    "车间编码": "workshop_code",
+    "workshop_code": "workshop_code",
+    "班组ID": "team_id",
+    "team_id": "team_id",
+    "班组编码": "team_code",
+    "team_code": "team_code",
+    "岗位ID": "position_id",
+    "position_id": "position_id",
+    "岗位编码": "position_code",
+    "position_code": "position_code",
+}
+
+
+def _cell_text(value) -> str:
+    return "" if value is None else str(value).strip()
+
+
+async def _profile_from_import_row(
+    db: AsyncSession, actor: User, values: dict[str, str]
+) -> WorkerProfileCreate:
+    workshop_value = values.get("workshop_id") or values.get("workshop_code")
+    workshop = await db.scalar(
+        select(Workshop).where(
+            Workshop.tenant_id == actor.tenant_id,
+            or_(Workshop.id == workshop_value, Workshop.code == workshop_value),
+            Workshop.status == "ACTIVE",
+            Workshop.deleted_at.is_(None),
+        )
+    )
+    if workshop is None:
+        raise business_error("WORKSHOP_NOT_FOUND", "车间编码或ID不存在、已停用", 422)
+
+    team_id = None
+    team_value = values.get("team_id") or values.get("team_code")
+    if team_value:
+        team = await db.scalar(
+            select(Team).where(
+                Team.tenant_id == actor.tenant_id,
+                Team.workshop_id == workshop.id,
+                or_(Team.id == team_value, Team.code == team_value),
+                Team.status == "ACTIVE",
+                Team.deleted_at.is_(None),
+            )
+        )
+        if team is None:
+            raise business_error("TEAM_NOT_FOUND", "班组编码或ID不存在，或不属于所选车间", 422)
+        team_id = team.id
+
+    position_id = None
+    position_value = values.get("position_id") or values.get("position_code")
+    if position_value:
+        position = await db.scalar(
+            select(Position).where(
+                Position.tenant_id == actor.tenant_id,
+                or_(Position.id == position_value, Position.code == position_value),
+                Position.status == "ACTIVE",
+                Position.deleted_at.is_(None),
+            )
+        )
+        if position is None:
+            raise business_error("POSITION_NOT_FOUND", "岗位编码或ID不存在、已停用", 422)
+        position_id = position.id
+
+    return WorkerProfileCreate(
+        employeeNo=values.get("employee_no", ""),
+        realName=values.get("real_name", ""),
+        phone=values.get("phone", ""),
+        workshopId=workshop.id,
+        teamId=team_id,
+        positionId=position_id,
+    )
+
+
 @router.post("/invitations/system-admin")
 async def invite_system_admin(
     data: SystemAdminInvitationCreate, request: Request, user: CurrentUser,
@@ -173,6 +259,118 @@ async def import_worker_profiles(
     success_count = sum(1 for item in results if item["success"])
     add_audit_log(db, user, "import", "worker_profile", None, after={"success": success_count, "failed": len(results)-success_count}, request_ip=_ip(request))
     return success({"success_count": success_count, "failed_count": len(results)-success_count, "items": results})
+
+
+@router.get("/workers/import-template")
+async def download_worker_import_template(
+    _: Annotated[User, Depends(require_admin_role)],
+):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "工人导入"
+    sheet.append(IMPORT_HEADERS)
+    sheet.append(["EMP-001", "张三", "13800000001", "WS-01", "TEAM-01", "POS-01"])
+    sheet.freeze_panes = "A2"
+    for column, width in zip("ABCDEF", [18, 16, 18, 20, 20, 20], strict=True):
+        sheet.column_dimensions[column].width = width
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    output.seek(0)
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename*=UTF-8''worker-import-template.xlsx"},
+    )
+
+
+@router.post("/workers/import-file")
+async def import_worker_profiles_file(
+    request: Request,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_role)],
+    file: Annotated[UploadFile, File()],
+    generate_invitations: Annotated[bool, Form()] = False,
+    expires_in_hours: Annotated[int, Form(ge=1, le=168)] = 72,
+):
+    filename = file.filename or ""
+    if not filename.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=415, detail="仅支持 .xlsx 格式的工人名单")
+    payload = await file.read(5 * 1024 * 1024 + 1)
+    await file.close()
+    if not payload:
+        raise HTTPException(status_code=422, detail="上传文件为空")
+    if len(payload) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="工人名单不能超过 5MB")
+    if not payload.startswith(b"PK"):
+        raise HTTPException(status_code=422, detail="文件不是有效的 Excel 工作簿")
+    try:
+        workbook = load_workbook(BytesIO(payload), read_only=True, data_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Excel 文件损坏或无法读取") from exc
+    try:
+        sheet = workbook.active
+        header_values = [_cell_text(value) for value in next(sheet.iter_rows(values_only=True), ())]
+        header_map = {
+            index: IMPORT_HEADER_ALIASES[value]
+            for index, value in enumerate(header_values)
+            if value in IMPORT_HEADER_ALIASES
+        }
+        present = set(header_map.values())
+        if not {"employee_no", "real_name", "phone"}.issubset(present) or not (
+            {"workshop_id", "workshop_code"} & present
+        ):
+            raise HTTPException(status_code=422, detail="表头必须包含工号、姓名、手机号和车间ID或车间编码")
+        parsed_rows: list[tuple[int, dict[str, str]]] = []
+        for row_number, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
+            values = {field: _cell_text(row[index] if index < len(row) else None) for index, field in header_map.items()}
+            if not any(values.values()):
+                continue
+            parsed_rows.append((row_number, values))
+            if len(parsed_rows) > 1000:
+                raise HTTPException(status_code=413, detail="单次最多导入 1000 名工人")
+    finally:
+        workbook.close()
+    if not parsed_rows:
+        raise HTTPException(status_code=422, detail="Excel 中没有可导入的数据")
+
+    results = []
+    for row_number, values in parsed_rows:
+        try:
+            async with db.begin_nested():
+                data = await _profile_from_import_row(db, user, values)
+                profile = await _create_profile(db, user, data)
+                result = {"row": row_number, "success": True, "worker_profile": _profile_record(profile)}
+                if generate_invitations:
+                    invitation, raw = await create_invitation(
+                        db,
+                        user,
+                        "WORKER",
+                        profile.phone,
+                        expires_in_hours,
+                        _ip(request),
+                        worker_profile=profile,
+                    )
+                    result.update({"invitation_id": invitation.id, "invitation_code": raw})
+                results.append(result)
+        except Exception as exc:
+            detail = getattr(exc, "detail", None)
+            message = detail.get("message") if isinstance(detail, dict) else str(detail or "导入失败")
+            results.append({"row": row_number, "success": False, "error": message})
+    success_count = sum(1 for item in results if item["success"])
+    add_audit_log(
+        db,
+        user,
+        "import_excel",
+        "worker_profile",
+        None,
+        after={"success": success_count, "failed": len(results) - success_count},
+        request_ip=_ip(request),
+    )
+    return success(
+        {"success_count": success_count, "failed_count": len(results) - success_count, "items": results}
+    )
 
 
 @router.post("/workers/{worker_profile_id}/invitation")

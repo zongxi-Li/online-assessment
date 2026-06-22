@@ -2,8 +2,10 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 
 import pytest
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
@@ -47,6 +49,18 @@ async def create_profile(client, workshop_id: str, suffix: str):
     })
     assert response.status_code == 200, response.text
     return response.json()["data"]
+
+
+def worker_import_file(rows: list[list[str]]) -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["工号", "姓名", "手机号", "车间编码", "班组编码", "岗位编码"])
+    for row in rows:
+        sheet.append(row)
+    output = BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
 
 
 @pytest.mark.asyncio
@@ -170,6 +184,72 @@ async def test_batch_worker_invitation_reports_partial_results(auth_client):
     assert body["success_count"] == 1
     assert body["failed_count"] == 1
     assert body["items"][0]["invitation_code"]
+
+
+@pytest.mark.asyncio
+async def test_worker_excel_template_and_partial_import(auth_client):
+    workshop_id = await create_workshop(auth_client, "XLSX")
+    team = await auth_client.post(
+        "/api/teams", json={"workshop_id": workshop_id, "name": "导入班组", "code": "XLSX-T"}
+    )
+    position = await auth_client.post("/api/positions", json={"name": "导入岗位", "code": "XLSX-P"})
+    assert team.status_code == position.status_code == 200
+
+    template = await auth_client.get("/api/admin/workers/import-template")
+    assert template.status_code == 200
+    workbook = load_workbook(BytesIO(template.content), read_only=True)
+    assert [cell.value for cell in next(workbook.active.iter_rows())] == [
+        "工号", "姓名", "手机号", "车间编码", "班组编码", "岗位编码"
+    ]
+    workbook.close()
+
+    payload = worker_import_file(
+        [
+            ["EMP-XLSX-1", "导入工人", "13800000701", "XLSX", "XLSX-T", "XLSX-P"],
+            ["EMP-XLSX-2", "错误车间", "13800000702", "MISSING", "", ""],
+            ["", "", "", "", "", ""],
+        ]
+    )
+    imported = await auth_client.post(
+        "/api/admin/workers/import-file",
+        data={"generate_invitations": "true", "expires_in_hours": "72"},
+        files={"file": ("工人名单.xlsx", payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert imported.status_code == 200, imported.text
+    result = imported.json()["data"]
+    assert result["success_count"] == 1
+    assert result["failed_count"] == 1
+    assert result["items"][0]["invitation_code"]
+    assert "车间" in result["items"][1]["error"]
+
+    broken = await auth_client.post(
+        "/api/admin/workers/import-file",
+        files={"file": ("broken.xlsx", b"PK-not-a-workbook", "application/octet-stream")},
+    )
+    assert broken.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_workshop_admin_excel_import_cannot_cross_scope(auth_client):
+    admin_token = auth_client.headers["Authorization"]
+    own = await create_workshop(auth_client, "XLSX-OWN")
+    await create_workshop(auth_client, "XLSX-OTHER")
+    await invite_and_register_admin(
+        auth_client, "WORKSHOP_ADMIN", "13800000703", "xlsx-scope-admin", [own]
+    )
+    token = await login(auth_client, "xlsx-scope-admin", "SecurePass123!")
+    auth_client.headers["Authorization"] = f"Bearer {token}"
+    payload = worker_import_file(
+        [["EMP-XLSX-3", "越权工人", "13800000704", "XLSX-OTHER", "", ""]]
+    )
+    imported = await auth_client.post(
+        "/api/admin/workers/import-file",
+        files={"file": ("workers.xlsx", payload, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert imported.status_code == 200
+    assert imported.json()["data"]["success_count"] == 0
+    assert imported.json()["data"]["failed_count"] == 1
+    auth_client.headers["Authorization"] = admin_token
 
 
 @pytest.mark.asyncio
