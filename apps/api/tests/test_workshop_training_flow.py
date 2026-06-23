@@ -211,6 +211,33 @@ def test_generated_question_rejects_invalid_boolean_and_duplicate_options():
         )
 
 
+def test_generated_multiple_choice_accepts_delimited_answer_text():
+    chunk = DocumentChunk(
+        document_id="document",
+        document_version_id="version",
+        tenant_id="tenant",
+        page_number=1,
+        content="Check fasteners before production. Confirm torque and visual marks.",
+    )
+    validated = validate_generated_question(
+        {
+            "questionType": "multiple_choice",
+            "content": "Which checks are required before production?",
+            "options": [
+                {"key": "A", "text": "Check fasteners"},
+                {"key": "B", "text": "Confirm torque"},
+                {"key": "C", "text": "Skip visual marks"},
+            ],
+            "correctAnswer": "A、B",
+            "sourceQuote": "Check fasteners before production.",
+            "sourcePage": 1,
+        },
+        "multiple_choice",
+        [chunk],
+    )
+    assert validated["answer"] == {"selected_keys": ["A", "B"]}
+
+
 def test_exam_task_retake_configuration_is_consistent():
     with pytest.raises(ValidationError, match="补考"):
         ExamTaskCreate(

@@ -37,6 +37,17 @@ def _canonical_answer(question_type: str, value: Any) -> dict[str, Any]:
     if question_type in {"single_choice", "multiple_choice", "scenario_choice"}:
         if isinstance(value, dict):
             value = value.get("selected_keys", value.get("selectedKeys", value.get("value", [])))
+        if isinstance(value, str):
+            normalized = unicodedata.normalize("NFKC", value).strip()
+            parts = [
+                part.strip(" .:：、,，;；")
+                for part in re.split(r"[,，、;；/\s]+|和|与|及", normalized)
+                if part.strip(" .:：、,，;；")
+            ]
+            if len(parts) <= 1:
+                letters = re.findall(r"(?<![A-Za-z0-9])([A-Z])(?![A-Za-z0-9])", normalized.upper())
+                parts = letters or [normalized]
+            value = parts
         keys = value if isinstance(value, list) else [value]
         return {"selected_keys": [str(key) for key in keys if key is not None]}
     if question_type == "true_false":
@@ -264,6 +275,31 @@ def _parse_ai_json(content: str) -> dict[str, Any]:
     return value
 
 
+def _strict_prompt_suffix(question_type: str) -> str:
+    type_rules = {
+        "single_choice": 'correctAnswer must be one option key string, for example "A".',
+        "scenario_choice": 'correctAnswer must be one option key string, for example "A".',
+        "multiple_choice": (
+            'correctAnswer must be a JSON array with at least two option keys, for example ["A","B"]. '
+            "Do not create a single-answer question. At least two correct options must be directly supported by the source."
+        ),
+        "true_false": "correctAnswer must be true or false.",
+        "fill_blank": 'correctAnswer must be a JSON array of accepted blank answers, for example ["10mm"].',
+        "ordering": (
+            "options must be ordered steps with keys. correctAnswer must be an array containing every option key "
+            'in the correct order, for example ["A","B","C"].'
+        ),
+    }
+    return f"""
+Strict JSON requirements:
+- questionType must be exactly "{question_type}".
+- options must be an array of objects like {{"key":"A","text":"option text"}}.
+- {type_rules[question_type]}
+- sourceQuote must be an exact consecutive quote copied from the supplied source text.
+- sourcePage must be the page number shown in the source marker.
+"""
+
+
 async def _generate_one(config: QuestionTypeConfig, chunks: list[DocumentChunk], index: int) -> dict[str, Any]:
     chunk = chunks[index % len(chunks)]
     if gateway.is_mock:
@@ -280,6 +316,7 @@ sourceQuote 必须逐字摘录资料，sourcePage 必须准确。不要返回 Ma
 资料：
 {sources}
 """
+    prompt += _strict_prompt_suffix(config.question_type)
     last_error: Exception | None = None
     for _ in range(3):
         response = await gateway.chat(
