@@ -1,0 +1,21 @@
+{
+  "name": "codex-image-question-task-files",
+  "version": "1.0.0",
+  "files": [
+    "AGENTS.md",
+    "INSTALL.md",
+    "START_CODEX.txt",
+    "docs/codex/image-question/00-baseline.md",
+    "docs/codex/image-question/01-channel-a.md",
+    "docs/codex/image-question/02-review-workbench.md",
+    "docs/codex/image-question/03-ai-question.md",
+    "docs/codex/image-question/04-channel-b-ocr.md",
+    "docs/codex/image-question/05-production-hardening.md",
+    "docs/codex/image-question/README.md",
+    "docs/codex/image-question/acceptance-matrix.md",
+    "docs/codex/image-question/known-issues.md",
+    "docs/codex/image-question/progress.md"
+  ],
+  "entrypoint": "START_CODEX.txt",
+  "task_readme": "docs/codex/image-question/README.md"
+}
