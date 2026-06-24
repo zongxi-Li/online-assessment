@@ -59,19 +59,19 @@ const routes = [
         path: 'question',
         name: 'QuestionList',
         component: () => import('@/views/question/List.vue'),
-        meta: { title: '题库', icon: 'Document', permissions: ['question.create', 'question.edit', 'question.submit', 'question.review', 'question.publish', 'question.disable', 'question.generate'] },
+        meta: { title: '题库', icon: 'Document', roles: ['ADMIN'] },
       },
       {
         path: 'question/create',
         name: 'QuestionCreate',
         component: () => import('@/views/question/Edit.vue'),
-        meta: { title: '创建题目', hidden: true, permission: 'question.create' },
+        meta: { title: '创建题目', hidden: true, roles: ['ADMIN'], permission: 'question.create' },
       },
       {
         path: 'question/edit/:id',
         name: 'QuestionEdit',
         component: () => import('@/views/question/Edit.vue'),
-        meta: { title: '编辑题目', hidden: true, permission: 'question.edit' },
+        meta: { title: '编辑题目', hidden: true, roles: ['ADMIN'], permission: 'question.edit' },
       },
       {
         path: 'paper-versions',
