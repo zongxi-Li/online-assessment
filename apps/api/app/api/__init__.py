@@ -15,6 +15,7 @@ from app.api.paper import router as paper_router
 from app.api.paper_versions import router as paper_versions_router
 from app.api.question import router as question_router
 from app.api.statistics import router as statistics_router
+from app.api.storage import router as storage_router
 from app.api.system import router as system_router
 from app.api.training import router as training_router
 from app.api.workforce import router as workforce_router
@@ -38,4 +39,5 @@ __all__ = [
     "document_images_router",
     "paper_versions_router",
     "statistics_router",
+    "storage_router",
 ]
