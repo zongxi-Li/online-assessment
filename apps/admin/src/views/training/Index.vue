@@ -11,7 +11,13 @@
       <el-table-column prop="file_version" label="版本" width="90" class-name="mobile-hidden" label-class-name="mobile-hidden" />
       <el-table-column prop="page_count" label="页数" width="80" class-name="mobile-hidden" label-class-name="mobile-hidden" />
       <el-table-column prop="status" label="解析状态" width="110"><template #default="{ row }"><el-tag :type="statusType(row.status)">{{ displayLabel(row.status) }}</el-tag></template></el-table-column>
-      <el-table-column v-if="userStore.hasPermission('content.parse')" label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button></template></el-table-column>
+      <el-table-column v-if="userStore.hasPermission('content.parse')" label="操作" width="240" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button>
+          <el-button v-if="row.file_type === 'pdf'" link type="primary" @click="extractImages(row)">提取图片</el-button>
+          <el-button v-if="row.file_type === 'pdf'" link type="primary" @click="openImageReview(row)">图片审核</el-button>
+        </template>
+      </el-table-column>
     </el-table>
     <el-dialog v-model="dialogVisible" title="上传培训资料" width="560px">
       <el-form label-width="92px">
@@ -28,12 +34,14 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { FolderOpened, Upload } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { listTrainingDocuments, listWorkshops, parseTrainingDocument, uploadTrainingDocument } from '@/api'
+import { extractDocumentImages, listTrainingDocuments, listWorkshops, parseTrainingDocument, uploadTrainingDocument } from '@/api'
 import { useUserStore } from '@/stores/user'
 import { displayLabel, fileTypeLabel } from '@/utils/display'
 const userStore = useUserStore()
+const router = useRouter()
 const documents = ref([]), workshops = ref([]), loading = ref(false), uploading = ref(false), dialogVisible = ref(false), selectedFile = ref(null)
 const form = reactive({ title: '', workshop_id: '', file_version: '1.0', product_models: [] })
 const workshopName = id => workshops.value.find(item => item.id === id)?.name || '-'
@@ -42,6 +50,8 @@ async function loadData() { loading.value = true; try { const [d, w] = await Pro
 function onFile(file) { selectedFile.value = file.raw; if (!form.title) form.title = file.name.replace(/\.[^.]+$/, '') }
 async function upload() { if (!selectedFile.value || !form.workshop_id) return ElMessage.warning('请选择文件和车间'); uploading.value = true; try { const data = new FormData(); data.append('file', selectedFile.value); data.append('title', form.title); data.append('workshop_id', form.workshop_id); data.append('file_version', form.file_version); data.append('position_ids', '[]'); data.append('product_models', JSON.stringify(form.product_models)); data.append('parse_immediately', 'true'); await uploadTrainingDocument(data); ElMessage.success('资料上传并解析完成'); dialogVisible.value = false; await loadData() } finally { uploading.value = false } }
 async function parseAgain(row) { await parseTrainingDocument(row.id); ElMessage.success('解析任务已完成'); await loadData() }
+async function extractImages(row) { await extractDocumentImages(row.id, {}); ElMessage.success('图片提取完成'); openImageReview(row) }
+function openImageReview(row) { router.push(`/training/${row.id}/images`) }
 onMounted(loadData)
 </script>
 

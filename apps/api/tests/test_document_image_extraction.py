@@ -4,7 +4,12 @@ from io import BytesIO
 
 import pytest
 from PIL import Image
+from sqlalchemy import select
 
+from app.core.security import hash_password
+from app.database import async_session_factory
+from app.models.identity import User
+from app.models.platform import AuditLog
 from app.services.document_image_service import filter_image_candidate
 
 
@@ -132,3 +137,143 @@ async def test_single_page_failure_does_not_stop_other_pages(auth_client, monkey
     pages = extracted.json()["data"]["summary"]["pages"]
     assert [page["status"] for page in pages] == ["FAILED", "SUCCEEDED"]
     assert extracted.json()["data"]["summary"]["accepted_image_count"] == 1
+
+
+async def _login(client, username: str, password: str) -> str:
+    response = await client.post("/api/auth/login", json={"username": username, "password": password})
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["access_token"]
+
+
+async def _prepare_extracted_document(auth_client, code: str = "IMG-RV") -> tuple[str, str, str]:
+    workshop = await auth_client.post("/api/workshops", json={"name": f"Image Review {code}", "code": code})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": f"Review PDF {code}", "parse_immediately": "false"},
+        files={"file": (f"review-{code}.pdf", _pdf_with_embedded_image(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    document_id = upload.json()["data"]["document"]["id"]
+    extracted = await auth_client.post(f"/api/admin/documents/{document_id}/extract-images", json={})
+    assert extracted.status_code == 200, extracted.text
+    asset_id = extracted.json()["data"]["summary"]["assets"][0]["id"]
+    return workshop_id, document_id, asset_id
+
+
+@pytest.mark.asyncio
+async def test_review_workspace_asset_actions_and_manual_crop(auth_client):
+    _, document_id, asset_id = await _prepare_extracted_document(auth_client)
+
+    preview = await auth_client.get(f"/api/admin/documents/{document_id}/pages/1/preview")
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()["data"]
+    assert preview_data["url"].startswith("memory://documents/")
+    assert preview_data["pdf_width"] > 0
+    assert preview_data["pixel_width"] > 0
+
+    updated = await auth_client.patch(
+        f"/api/admin/documents/image-assets/{asset_id}",
+        json={"section_title": "Connector inspection", "nearby_text": "Confirm orientation and lock."},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["section_title"] == "Connector inspection"
+    assert updated.json()["data"]["nearby_text"] == "Confirm orientation and lock."
+
+    approved = await auth_client.post(f"/api/admin/documents/image-assets/{asset_id}/approve")
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["data"]["review_status"] == "APPROVED"
+    rebuilt = await auth_client.post(f"/api/admin/documents/image-assets/{asset_id}/rebuild")
+    assert rebuilt.status_code == 200, rebuilt.text
+
+    invalid_crop = await auth_client.post(
+        f"/api/admin/documents/{document_id}/image-assets/manual-crop",
+        json={"page_number": 1, "bbox": {"x": 0.9, "y": 0.1, "width": 0.2, "height": 0.2}},
+    )
+    assert invalid_crop.status_code == 422
+    manual = await auth_client.post(
+        f"/api/admin/documents/{document_id}/image-assets/manual-crop",
+        json={
+            "page_number": 1,
+            "bbox": {"x": 0.12, "y": 0.14, "width": 0.36, "height": 0.26},
+            "section_title": "Manual crop",
+            "nearby_text": "Manual evidence text.",
+        },
+    )
+    assert manual.status_code == 200, manual.text
+    manual_asset = manual.json()["data"]
+    assert manual_asset["extraction_method"] == "MANUAL_CROP"
+    assert manual_asset["review_status"] == "PENDING"
+    assert manual_asset["raw_object_key"].endswith("/raw.png")
+
+    rejected = await auth_client.post(f"/api/admin/documents/image-assets/{manual_asset['id']}/reject")
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["data"]["review_status"] == "REJECTED"
+    deleted = await auth_client.delete(f"/api/admin/documents/image-assets/{manual_asset['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"]["review_status"] == "DELETED"
+
+    async with async_session_factory() as db:
+        actions = (
+            await db.scalars(
+                select(AuditLog.action).where(
+                    AuditLog.resource_type == "document_image_asset",
+                    AuditLog.action.in_(
+                        ["update_metadata", "approve", "rebuild_derivatives", "manual_crop", "reject", "delete"]
+                    ),
+                )
+            )
+        ).all()
+    assert {"update_metadata", "approve", "rebuild_derivatives", "manual_crop", "reject", "delete"} <= set(actions)
+
+
+@pytest.mark.asyncio
+async def test_review_workspace_permissions(auth_client):
+    admin_header = auth_client.headers["Authorization"]
+    workshop_id, document_id, _ = await _prepare_extracted_document(auth_client, code="IMG-ACL")
+
+    async with async_session_factory() as db:
+        worker = User(
+            id="image-review-worker",
+            tenant_id="test-tenant",
+            username="image-review-worker",
+            display_name="Image Review Worker",
+            hashed_password=hash_password("Worker123!"),
+            user_type="worker",
+            role_code="WORKER",
+            permissions='["exam.participate"]',
+            status="ACTIVE",
+        )
+        db.add(worker)
+        await db.commit()
+    worker_token = await _login(auth_client, "image-review-worker", "Worker123!")
+    auth_client.headers["Authorization"] = f"Bearer {worker_token}"
+    assert (await auth_client.get(f"/api/admin/documents/{document_id}/image-assets")).status_code == 403
+
+    auth_client.headers["Authorization"] = admin_header
+    other = await auth_client.post("/api/workshops", json={"name": "Other Image Review", "code": "IMG-OTHER"})
+    other_workshop_id = other.json()["data"]["id"]
+    invited = await auth_client.post(
+        "/api/admin/invitations/workshop-admin",
+        json={"phone": "13900008888", "workshopIds": [other_workshop_id], "expiresInHours": 12},
+    )
+    assert invited.status_code == 200, invited.text
+    registered = await auth_client.post(
+        "/api/auth/invitation-register",
+        json={
+            "invitationCode": invited.json()["data"]["invitation_code"],
+            "username": "image-review-manager",
+            "phone": "13900008888",
+            "password": "Manager123!",
+            "confirmPassword": "Manager123!",
+        },
+    )
+    assert registered.status_code == 200, registered.text
+    manager_token = await _login(auth_client, "image-review-manager", "Manager123!")
+    auth_client.headers["Authorization"] = f"Bearer {manager_token}"
+    cross_scope = await auth_client.get(f"/api/admin/documents/{document_id}/image-assets")
+    assert cross_scope.status_code == 403
+
+    auth_client.headers["Authorization"] = admin_header
+    assert workshop_id != other_workshop_id

@@ -15,9 +15,15 @@ from app.models.identity import User
 from app.schemas.common import success
 from app.services.audit_service import add_audit_log
 from app.services.document_image_service import (
+    create_manual_crop_asset,
+    delete_image_asset,
     document_image_summary,
     extract_document_images,
     image_asset_out,
+    rebuild_image_asset_derivatives,
+    render_document_page_preview,
+    set_image_asset_review_status,
+    update_image_asset_metadata,
 )
 
 router = APIRouter(prefix="/admin/documents", tags=["资料图片提取"])
@@ -27,6 +33,22 @@ class ExtractImagesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     force: bool = False
+
+
+class AssetMetadataUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    section_title: str | None = None
+    nearby_text: str | None = None
+
+
+class ManualCropRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int
+    bbox: dict[str, float]
+    section_title: str | None = None
+    nearby_text: str | None = None
 
 
 async def _get_document(db: AsyncSession, user: User, document_id: str) -> Document:
@@ -41,6 +63,24 @@ async def _get_document(db: AsyncSession, user: User, document_id: str) -> Docum
         raise HTTPException(status_code=404, detail="资料不存在")
     ensure_workshop_access(user, document.workshop_id)
     return document
+
+
+async def _get_asset_and_document(
+    db: AsyncSession,
+    user: User,
+    asset_id: str,
+) -> tuple[DocumentImageAsset, Document]:
+    asset = await db.scalar(
+        select(DocumentImageAsset).where(
+            DocumentImageAsset.id == asset_id,
+            DocumentImageAsset.tenant_id == user.tenant_id,
+            DocumentImageAsset.deleted_at.is_(None),
+        )
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="图片资源不存在")
+    document = await _get_document(db, user, asset.document_id)
+    return asset, document
 
 
 @router.post("/{document_id}/extract-images")
@@ -152,6 +192,49 @@ async def list_image_assets(
     return success((await document_image_summary(db, document.id))["assets"])
 
 
+@router.get("/{document_id}/pages/{page_number}/preview")
+async def get_page_preview(
+    document_id: str,
+    page_number: int,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document = await _get_document(db, user, document_id)
+    return success(await render_document_page_preview(document=document, page_number=page_number))
+
+
+@router.post("/{document_id}/image-assets/manual-crop")
+async def create_manual_crop(
+    document_id: str,
+    payload: ManualCropRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document = await _get_document(db, user, document_id)
+    try:
+        asset = await create_manual_crop_asset(
+            db,
+            document=document,
+            page_number=payload.page_number,
+            normalized_bbox=payload.bbox,
+            section_title=payload.section_title,
+            nearby_text=payload.nearby_text,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    add_audit_log(
+        db,
+        user,
+        "manual_crop",
+        "document_image_asset",
+        asset.id,
+        after={"document_id": document.id, "page_number": payload.page_number, "bbox": payload.bbox},
+    )
+    return success(await image_asset_out(asset))
+
+
 @router.get("/image-assets/{asset_id}")
 async def get_image_asset(
     asset_id: str,
@@ -159,15 +242,98 @@ async def get_image_asset(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
-    asset = await db.scalar(
-        select(DocumentImageAsset).where(
-            DocumentImageAsset.id == asset_id,
-            DocumentImageAsset.tenant_id == user.tenant_id,
-            DocumentImageAsset.deleted_at.is_(None),
-        )
-    )
-    if asset is None:
-        raise HTTPException(status_code=404, detail="图片资源不存在")
-    document = await _get_document(db, user, asset.document_id)
-    ensure_workshop_access(user, document.workshop_id)
+    asset, _ = await _get_asset_and_document(db, user, asset_id)
     return success(await image_asset_out(asset))
+
+
+@router.patch("/image-assets/{asset_id}")
+async def update_image_asset(
+    asset_id: str,
+    payload: AssetMetadataUpdate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    asset, _ = await _get_asset_and_document(db, user, asset_id)
+    before = await image_asset_out(asset)
+    updated = await update_image_asset_metadata(
+        db,
+        asset=asset,
+        section_title=payload.section_title,
+        nearby_text=payload.nearby_text,
+    )
+    add_audit_log(
+        db,
+        user,
+        "update_metadata",
+        "document_image_asset",
+        asset.id,
+        before={"section_title": before["section_title"], "nearby_text": before["nearby_text"]},
+        after={"section_title": updated.section_title, "nearby_text": updated.nearby_text},
+    )
+    return success(await image_asset_out(updated))
+
+
+@router.post("/image-assets/{asset_id}/approve")
+async def approve_image_asset(
+    asset_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    asset, _ = await _get_asset_and_document(db, user, asset_id)
+    updated = await set_image_asset_review_status(db, asset=asset, status="APPROVED", user_id=user.id)
+    add_audit_log(db, user, "approve", "document_image_asset", asset.id, after={"review_status": "APPROVED"})
+    return success(await image_asset_out(updated))
+
+
+@router.post("/image-assets/{asset_id}/reject")
+async def reject_image_asset(
+    asset_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    asset, _ = await _get_asset_and_document(db, user, asset_id)
+    updated = await set_image_asset_review_status(db, asset=asset, status="REJECTED", user_id=user.id)
+    add_audit_log(db, user, "reject", "document_image_asset", asset.id, after={"review_status": "REJECTED"})
+    return success(await image_asset_out(updated))
+
+
+@router.post("/image-assets/{asset_id}/rebuild")
+async def rebuild_image_asset(
+    asset_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    asset, document = await _get_asset_and_document(db, user, asset_id)
+    rebuilt = await rebuild_image_asset_derivatives(db, document=document, asset=asset)
+    add_audit_log(db, user, "rebuild_derivatives", "document_image_asset", asset.id)
+    return success(await image_asset_out(rebuilt))
+
+
+@router.delete("/image-assets/{asset_id}")
+async def remove_image_asset(
+    asset_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    asset, _ = await _get_asset_and_document(db, user, asset_id)
+    before = await image_asset_out(asset)
+    deleted = await delete_image_asset(db, asset=asset)
+    add_audit_log(
+        db,
+        user,
+        "delete",
+        "document_image_asset",
+        asset.id,
+        before={
+            "review_status": before["review_status"],
+            "raw_object_key": before["raw_object_key"],
+            "context_object_key": before["context_object_key"],
+            "thumbnail_object_key": before["thumbnail_object_key"],
+        },
+    )
+    return success({"id": deleted.id, "review_status": deleted.review_status})

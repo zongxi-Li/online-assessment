@@ -38,16 +38,16 @@
 
 | 编号 | 验收项 | 结果 | 证据 |
 |---|---|---|---|
-| R-01 | 可查看 PDF 页面和图片候选 | NOT_RUN | |
-| R-02 | 自动框可随页面缩放 | NOT_RUN | |
-| R-03 | 可通过、驳回、删除 | NOT_RUN | |
-| R-04 | 可修改标题和 nearby_text | NOT_RUN | |
-| R-05 | 可人工框选 | NOT_RUN | |
-| R-06 | 坐标可正确转换并重新裁剪 | NOT_RUN | |
-| R-07 | 操作写入审计日志 | NOT_RUN | |
-| R-08 | 工人无权访问 | NOT_RUN | |
-| R-09 | 车间管理员权限范围正确 | NOT_RUN | |
-| R-10 | 前端构建通过 | NOT_RUN | |
+| R-01 | 可查看 PDF 页面和图片候选 | PASS | `GET /api/admin/documents/{id}/pages/{page}/preview`；`ImageReview.vue` 页面预览和候选列表 |
+| R-02 | 自动框可随页面缩放 | PASS | `ImageReview.vue` 使用 PDF 尺寸计算百分比覆盖框；管理端构建通过 |
+| R-03 | 可通过、驳回、删除 | PASS | `test_review_workspace_asset_actions_and_manual_crop` 覆盖 approve/reject/delete |
+| R-04 | 可修改标题和 nearby_text | PASS | `PATCH /api/admin/documents/image-assets/{asset_id}`；测试断言修改后的标题和说明 |
+| R-05 | 可人工框选 | PASS | `ImageReview.vue` 支持页面拖拽生成归一化裁剪框，手工裁剪接口生成资源 |
+| R-06 | 坐标可正确转换并重新裁剪 | PASS | `normalized_to_pdf_bbox()` 与 `create_manual_crop_asset()`；测试覆盖非法/合法归一化坐标 |
+| R-07 | 操作写入审计日志 | PASS | 测试断言 `update_metadata`、`approve`、`rebuild_derivatives`、`manual_crop`、`reject`、`delete` 审计日志 |
+| R-08 | 工人无权访问 | PASS | `test_review_workspace_permissions`：WORKER 访问管理图片接口返回 403 |
+| R-09 | 车间管理员权限范围正确 | PASS | `test_review_workspace_permissions`：非授权车间管理员访问资料图片接口返回 403 |
+| R-10 | 前端构建通过 | PASS | `cd apps/admin && npm run build` 通过 |
 
 ## 阶段 3：AI 图片题
 

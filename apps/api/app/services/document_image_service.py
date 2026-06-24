@@ -189,6 +189,14 @@ def _thumbnail_jpeg(raw: bytes) -> bytes:
         return output.getvalue()
 
 
+def _thumbnail_jpeg_from_image(image: Image.Image) -> bytes:
+    image = image.copy()
+    image.thumbnail((360, 360), Image.Resampling.LANCZOS)
+    output = BytesIO()
+    image.convert("RGB").save(output, format="JPEG", quality=85, optimize=True)
+    return output.getvalue()
+
+
 def _render_context_png(page: Any, bbox: tuple[float, float, float, float]) -> bytes:
     import fitz
 
@@ -204,6 +212,42 @@ def _render_context_png(page: Any, bbox: tuple[float, float, float, float]) -> b
     )
     pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=clip, annots=False, alpha=False)
     return pixmap.tobytes("png")
+
+
+def validate_normalized_bbox(bbox: dict[str, float]) -> tuple[float, float, float, float]:
+    required = ("x", "y", "width", "height")
+    values = []
+    for key in required:
+        value = bbox.get(key)
+        if not isinstance(value, int | float):
+            raise ValueError(f"{key} 必须是数字")
+        values.append(float(value))
+    x, y, width, height = values
+    if x < 0 or y < 0 or width <= 0 or height <= 0:
+        raise ValueError("坐标必须位于 0 到 1 范围内，宽高必须大于 0")
+    if x + width > 1 or y + height > 1:
+        raise ValueError("裁剪框不能超出页面范围")
+    if width * height < 0.0005:
+        raise ValueError("裁剪区域过小")
+    return x, y, width, height
+
+
+def normalized_to_pdf_bbox(page: Any, bbox: dict[str, float]) -> tuple[float, float, float, float]:
+    x, y, width, height = validate_normalized_bbox(bbox)
+    rect = page.rect
+    x0 = float(rect.x0 + x * rect.width)
+    y0 = float(rect.y0 + y * rect.height)
+    x1 = float(x0 + width * rect.width)
+    y1 = float(y0 + height * rect.height)
+    return x0, y0, x1, y1
+
+
+def _render_crop_png(page: Any, bbox: tuple[float, float, float, float]) -> tuple[bytes, int, int]:
+    import fitz
+
+    clip = fitz.Rect(*bbox)
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=clip, annots=False, alpha=False)
+    return pixmap.tobytes("png"), pixmap.width, pixmap.height
 
 
 def _candidate_from_pdf(pdf_doc: Any, page: Any, page_number: int, xref: int, rect: Any, ref_count: int) -> ImageCandidate:
@@ -411,6 +455,188 @@ async def document_image_summary(db: AsyncSession, document_id: str) -> dict[str
         "pages": [page_extraction_out(page) for page in pages],
         "assets": [await image_asset_out(asset) for asset in assets],
     }
+
+
+async def render_document_page_preview(
+    *,
+    document: Document,
+    page_number: int,
+    force: bool = False,
+) -> dict[str, Any]:
+    if page_number < 1:
+        raise HTTPException(status_code=422, detail="页码必须从 1 开始")
+    try:
+        import fitz
+    except ImportError as exc:
+        raise HTTPException(status_code=500, detail="服务端未安装 PyMuPDF，无法渲染 PDF 页面") from exc
+
+    pdf_bytes = await get_object(document.storage_key)
+    pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if page_number > pdf_doc.page_count:
+            raise HTTPException(status_code=404, detail="页面不存在")
+        page = pdf_doc.load_page(page_number - 1)
+        key = f"documents/{document.id}/pages/{page_number}/preview.png"
+        if force:
+            await put_object(key, b"", "image/png")
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), annots=False, alpha=False)
+        content = pixmap.tobytes("png")
+        await put_object(key, content, "image/png")
+        return {
+            "document_id": document.id,
+            "page_number": page_number,
+            "object_key": key,
+            "url": await presigned_get_object(key),
+            "pdf_width": float(page.rect.width),
+            "pdf_height": float(page.rect.height),
+            "pixel_width": pixmap.width,
+            "pixel_height": pixmap.height,
+        }
+    finally:
+        pdf_doc.close()
+
+
+async def update_image_asset_metadata(
+    db: AsyncSession,
+    *,
+    asset: DocumentImageAsset,
+    section_title: str | None = None,
+    nearby_text: str | None = None,
+) -> DocumentImageAsset:
+    if section_title is not None:
+        asset.section_title = section_title.strip()[:500] or None
+    if nearby_text is not None:
+        asset.nearby_text = nearby_text.strip()[:2000] or None
+    await db.flush()
+    await db.refresh(asset)
+    return asset
+
+
+async def set_image_asset_review_status(
+    db: AsyncSession,
+    *,
+    asset: DocumentImageAsset,
+    status: str,
+    user_id: str,
+) -> DocumentImageAsset:
+    if status not in {"APPROVED", "REJECTED"}:
+        raise ValueError("审核状态不合法")
+    asset.review_status = status
+    asset.reviewed_by = user_id
+    asset.reviewed_at = datetime.now(UTC)
+    await db.flush()
+    await db.refresh(asset)
+    return asset
+
+
+async def delete_image_asset(db: AsyncSession, *, asset: DocumentImageAsset) -> DocumentImageAsset:
+    from app.services.storage_service import remove_object
+
+    for key in [asset.raw_object_key, asset.context_object_key, asset.thumbnail_object_key]:
+        await remove_object(key)
+    asset.review_status = "DELETED"
+    asset.deleted_at = datetime.now(UTC)
+    await db.flush()
+    await db.refresh(asset)
+    return asset
+
+
+async def rebuild_image_asset_derivatives(
+    db: AsyncSession,
+    *,
+    document: Document,
+    asset: DocumentImageAsset,
+) -> DocumentImageAsset:
+    try:
+        import fitz
+    except ImportError as exc:
+        raise HTTPException(status_code=500, detail="服务端未安装 PyMuPDF，无法重建图片资源") from exc
+    pdf_bytes = await get_object(document.storage_key)
+    pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        page = pdf_doc.load_page(asset.page_number - 1)
+        bbox = tuple(float(value) for value in json.loads(asset.bbox_pdf))
+        await put_object(asset.context_object_key, _render_context_png(page, bbox), "image/png")
+        raw = await get_object(asset.raw_object_key)
+        await put_object(asset.thumbnail_object_key, _thumbnail_jpeg(raw), "image/jpeg")
+        await db.flush()
+        await db.refresh(asset)
+        return asset
+    finally:
+        pdf_doc.close()
+
+
+async def create_manual_crop_asset(
+    db: AsyncSession,
+    *,
+    document: Document,
+    page_number: int,
+    normalized_bbox: dict[str, float],
+    section_title: str | None = None,
+    nearby_text: str | None = None,
+) -> DocumentImageAsset:
+    if page_number < 1:
+        raise HTTPException(status_code=422, detail="页码必须从 1 开始")
+    try:
+        import fitz
+    except ImportError as exc:
+        raise HTTPException(status_code=500, detail="服务端未安装 PyMuPDF，无法裁剪 PDF 页面") from exc
+
+    pdf_bytes = await get_object(document.storage_key)
+    pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if page_number > pdf_doc.page_count:
+            raise HTTPException(status_code=404, detail="页面不存在")
+        page = pdf_doc.load_page(page_number - 1)
+        bbox = normalized_to_pdf_bbox(page, normalized_bbox)
+        raw, width, height = _render_crop_png(page, bbox)
+        with Image.open(BytesIO(raw)) as image:
+            thumbnail = _thumbnail_jpeg_from_image(image)
+        context = _render_context_png(page, bbox)
+        image_index = (
+            await db.scalar(
+                select(DocumentImageAsset.image_index)
+                .where(DocumentImageAsset.document_id == document.id, DocumentImageAsset.page_number == page_number)
+                .order_by(DocumentImageAsset.image_index.desc())
+                .limit(1)
+            )
+        ) or 0
+        from app.models.base import gen_uuid
+
+        asset_id = gen_uuid()
+        raw_key = f"documents/{document.id}/assets/{asset_id}/raw.png"
+        context_key = f"documents/{document.id}/assets/{asset_id}/context.png"
+        thumbnail_key = f"documents/{document.id}/assets/{asset_id}/thumbnail.jpg"
+        asset = DocumentImageAsset(
+            id=asset_id,
+            tenant_id=document.tenant_id,
+            document_id=document.id,
+            page_number=page_number,
+            image_index=image_index + 1,
+            extraction_method="MANUAL_CROP",
+            section_title=(section_title or "").strip()[:500] or None,
+            nearby_text=(nearby_text or "").strip()[:2000] or None,
+            bbox_pdf=json.dumps([round(v, 2) for v in bbox]),
+            raw_object_key=raw_key,
+            context_object_key=context_key,
+            thumbnail_object_key=thumbnail_key,
+            width=width,
+            height=height,
+            sha256=_sha256(raw),
+            perceptual_hash=perceptual_hash(raw),
+            detection_confidence=1.0,
+            review_status="PENDING",
+            model_metadata=json.dumps({"normalized_bbox": normalized_bbox}, ensure_ascii=False),
+        )
+        await put_object(raw_key, raw, "image/png")
+        await put_object(context_key, context, "image/png")
+        await put_object(thumbnail_key, thumbnail, "image/jpeg")
+        db.add(asset)
+        await db.flush()
+        await db.refresh(asset)
+        return asset
+    finally:
+        pdf_doc.close()
 
 
 def page_extraction_out(page: DocumentPageExtraction) -> dict[str, Any]:

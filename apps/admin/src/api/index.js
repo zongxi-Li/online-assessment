@@ -93,6 +93,16 @@ export const uploadTrainingDocument = (data) => request.post('/training-document
 })
 export const parseTrainingDocument = (id) => request.post(`/training-documents/${id}/parse`)
 export const generateFromDocuments = (data) => request.post('/ai/questions/generate-from-documents', data, { timeout: 180000 })
+export const extractDocumentImages = (id, data = {}) => request.post(`/admin/documents/${id}/extract-images`, data, { timeout: 180000 })
+export const getDocumentImageExtraction = (id) => request.get(`/admin/documents/${id}/image-extraction`)
+export const listDocumentImageAssets = (id) => request.get(`/admin/documents/${id}/image-assets`)
+export const getDocumentPagePreview = (id, pageNumber) => request.get(`/admin/documents/${id}/pages/${pageNumber}/preview`)
+export const createManualCropAsset = (id, data) => request.post(`/admin/documents/${id}/image-assets/manual-crop`, data, { timeout: 120000 })
+export const updateDocumentImageAsset = (id, data) => request.patch(`/admin/documents/image-assets/${id}`, data)
+export const approveDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/approve`)
+export const rejectDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/reject`)
+export const rebuildDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/rebuild`, {}, { timeout: 120000 })
+export const deleteDocumentImageAsset = (id) => request.delete(`/admin/documents/image-assets/${id}`)
 
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')

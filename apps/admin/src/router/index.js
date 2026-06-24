@@ -50,6 +50,12 @@ const routes = [
         meta: { title: '培训资料', icon: 'FolderOpened', permissions: ['content.create', 'content.parse'] },
       },
       {
+        path: 'training/:id/images',
+        name: 'DocumentImageReview',
+        component: () => import('@/views/training/ImageReview.vue'),
+        meta: { title: '图片审核', hidden: true, permissions: ['content.create', 'content.parse'] },
+      },
+      {
         path: 'generation',
         name: 'QuestionGeneration',
         component: () => import('@/views/generation/Index.vue'),
