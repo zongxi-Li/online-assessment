@@ -1,0 +1,26 @@
+请执行仓库内的 AI 图片题系统长期任务。
+
+首先读取并遵守：
+
+1. `AGENTS.md`
+2. `docs/codex/image-question/README.md`
+3. `docs/codex/image-question/progress.md`
+4. `progress.md` 指定的当前阶段文件
+5. `docs/codex/image-question/acceptance-matrix.md` 中当前阶段对应部分
+6. `docs/codex/image-question/known-issues.md`
+
+执行要求：
+
+- 先检查 Git 状态，不覆盖用户未提交修改。
+- 只展开当前阶段，完成开发、测试和阶段验收。
+- 同一问题最多进行两次实质性修复。
+- 第二次修复必须采用不同于第一次的替代方案。
+- 两次后仍失败，登记到 `known-issues.md`，保留真实失败结果，仅跳过直接受阻子任务，继续推进其他任务。
+- 每阶段完成后更新 `progress.md`、验收矩阵、测试结果和已知问题。
+- 每阶段创建独立 Git 提交，然后自动读取下一阶段文件继续。
+- 不要等待我逐阶段确认。
+- 不要只输出方案，直接检查、修改、运行、验证并交付。
+- 所有测试结果必须真实，不得把未执行、跳过或失败项目写成通过。
+- 如果 `progress.md` 与仓库真实状态不一致，以仓库和真实测试结果为准并修正进度文件。
+- 分布提交git使用feat():中文的形式
+现在从 `progress.md` 记录的位置继续执行，直到完成所有可推进阶段。
