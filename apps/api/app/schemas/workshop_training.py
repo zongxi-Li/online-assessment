@@ -57,9 +57,16 @@ class QuestionTypeConfig(BaseModel):
     question_type: Literal[
         "single_choice", "multiple_choice", "true_false", "fill_blank", "ordering", "scenario_choice"
     ]
+    source: Literal["text", "image"] = "text"
     count: int = Field(ge=1, le=100)
     score: float = Field(gt=0, le=100)
     difficulty: Literal["easy", "medium", "hard"] = "medium"
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        if self.source == "image" and self.question_type != "single_choice":
+            raise ValueError("图片题第一版仅支持单项选择题")
+        return self
 
 
 class DocumentQuestionGeneration(BaseModel):

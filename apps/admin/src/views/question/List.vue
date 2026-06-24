@@ -1,7 +1,10 @@
 <template>
   <div class="page-container question-page">
     <header class="page-toolbar">
-      <div><h2>生产培训题库</h2><p>培训资料题目与来源追溯</p></div>
+      <div>
+        <h2>生产培训题库</h2>
+        <p>培训资料题目、图片题与来源追溯</p>
+      </div>
       <div class="toolbar-actions">
         <el-button v-if="userStore.hasPermission('question.create')" :icon="Plus" @click="$router.push('/question/create')">手工新增</el-button>
         <el-button v-if="userStore.hasPermission('question.generate')" type="primary" :icon="MagicStick" @click="$router.push('/generation')">资料智能出题</el-button>
@@ -23,6 +26,12 @@
         <el-form-item label="题型">
           <el-select v-model="search.question_type" clearable placeholder="全部题型">
             <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="来源类型">
+          <el-select v-model="search.source_kind" clearable placeholder="全部来源">
+            <el-option label="文本题" value="text" />
+            <el-option label="图片题" value="image" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
@@ -52,12 +61,17 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="题型" width="118" class-name="mobile-hidden" label-class-name="mobile-hidden">
-          <template #default="{ row }"><el-tag effect="plain">{{ questionTypeLabel(row.question_type) }}</el-tag></template>
-        </el-table-column>
-        <el-table-column label="来源资料" min-width="210" class-name="mobile-hidden" label-class-name="mobile-hidden">
+        <el-table-column label="题型" width="130" class-name="mobile-hidden" label-class-name="mobile-hidden">
           <template #default="{ row }">
-            <div class="source-cell"><span>{{ documentName(row.source_document_id) }}</span><small>{{ sourceMeta(row) }}</small></div>
+            <el-tag effect="plain">{{ questionTypeLabel(row.question_type) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源" min-width="230" class-name="mobile-hidden" label-class-name="mobile-hidden">
+          <template #default="{ row }">
+            <div class="source-cell">
+              <span>{{ documentName(row.source_document_id) }}</span>
+              <small>{{ sourceMeta(row) }}</small>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="难度" width="82" class-name="mobile-hidden" label-class-name="mobile-hidden">
@@ -65,15 +79,23 @@
         </el-table-column>
         <el-table-column prop="score" label="分值" width="72" class-name="mobile-hidden" label-class-name="mobile-hidden" />
         <el-table-column label="状态" width="96">
-          <template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag></template>
+          <template #default="{ row }">
+            <el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
+          </template>
         </el-table-column>
         <el-table-column v-if="canOperate" label="操作" width="94" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
-              <el-tooltip v-if="userStore.hasPermission('question.edit')" content="编辑题目" placement="top"><el-button :icon="Edit" circle title="编辑题目" @click="$router.push(`/question/edit/${row.id}`)" /></el-tooltip>
+              <el-tooltip v-if="userStore.hasPermission('question.edit')" content="编辑题目" placement="top">
+                <el-button :icon="Edit" circle title="编辑题目" @click="$router.push(`/question/edit/${row.id}`)" />
+              </el-tooltip>
               <el-dropdown v-if="availableActions(row).length" trigger="click" @command="handleAction($event, row)">
                 <el-button :icon="MoreFilled" circle title="更多操作" />
-                <template #dropdown><el-dropdown-menu><el-dropdown-item v-for="item in availableActions(row)" :key="item.command" :command="item.command" :divided="item.divided">{{ item.label }}</el-dropdown-item></el-dropdown-menu></template>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-for="item in availableActions(row)" :key="item.command" :command="item.command" :divided="item.divided">{{ item.label }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
               </el-dropdown>
             </div>
           </template>
@@ -82,10 +104,29 @@
 
       <div v-loading="loading" class="mobile-list">
         <article v-for="row in tableData" :key="row.id" class="question-card">
-          <div class="card-top"><el-tag effect="plain" size="small">{{ questionTypeLabel(row.question_type) }}</el-tag><el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag></div>
+          <div class="card-top">
+            <el-tag effect="plain" size="small">{{ questionTypeLabel(row.question_type) }}</el-tag>
+            <el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
+          </div>
           <p class="card-stem">{{ row.stem }}</p>
-          <div class="card-source"><strong>{{ documentName(row.source_document_id) }}</strong><span>{{ sourceMeta(row) }}</span></div>
-          <footer><span>{{ difficultyLabel(row.difficulty) }} · {{ row.score }} 分</span><div v-if="canOperate" class="row-actions"><el-button v-if="userStore.hasPermission('question.edit')" :icon="Edit" circle title="编辑题目" @click="$router.push(`/question/edit/${row.id}`)" /><el-dropdown v-if="availableActions(row).length" trigger="click" @command="handleAction($event, row)"><el-button :icon="MoreFilled" circle title="更多操作" /><template #dropdown><el-dropdown-menu><el-dropdown-item v-for="item in availableActions(row)" :key="item.command" :command="item.command" :divided="item.divided">{{ item.label }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div></footer>
+          <div class="card-source">
+            <strong>{{ documentName(row.source_document_id) }}</strong>
+            <span>{{ sourceMeta(row) }}</span>
+          </div>
+          <footer>
+            <span>{{ difficultyLabel(row.difficulty) }} · {{ row.score }} 分</span>
+            <div v-if="canOperate" class="row-actions">
+              <el-button v-if="userStore.hasPermission('question.edit')" :icon="Edit" circle title="编辑题目" @click="$router.push(`/question/edit/${row.id}`)" />
+              <el-dropdown v-if="availableActions(row).length" trigger="click" @command="handleAction($event, row)">
+                <el-button :icon="MoreFilled" circle title="更多操作" />
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item v-for="item in availableActions(row)" :key="item.command" :command="item.command" :divided="item.divided">{{ item.label }}</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </div>
+          </footer>
         </article>
         <el-empty v-if="!loading && !tableData.length" description="暂无生产培训题目" />
       </div>
@@ -107,17 +148,36 @@ import { useUserStore } from '@/stores/user'
 
 const userStore = useUserStore()
 const canOperate = computed(() => userStore.hasAnyPermission(['question.edit', 'question.submit', 'question.review', 'question.disable']))
-const loading = ref(false), tableData = ref([]), workshops = ref([]), documents = ref([])
+const loading = ref(false)
+const tableData = ref([])
+const workshops = ref([])
+const documents = ref([])
+
 const typeOptions = [
-  { label: '单项选择题', value: 'single_choice' }, { label: '多项选择题', value: 'multiple_choice' },
-  { label: '判断题', value: 'true_false' }, { label: '填空题', value: 'fill_blank' },
-  { label: '排序题', value: 'ordering' }, { label: '情境选择题', value: 'scenario_choice' },
+  { label: '单项选择题', value: 'single_choice' },
+  { label: '多项选择题', value: 'multiple_choice' },
+  { label: '判断题', value: 'true_false' },
+  { label: '填空题', value: 'fill_blank' },
+  { label: '排序题', value: 'ordering' },
+  { label: '情境选择题', value: 'scenario_choice' },
 ]
-const search = reactive({ workshop_id: '', source_document_id: '', question_type: '', status: '', keyword: '' })
+
+const search = reactive({
+  workshop_id: '',
+  source_document_id: '',
+  question_type: '',
+  source_kind: '',
+  status: '',
+  keyword: '',
+})
 const pagination = reactive({ page: 1, page_size: 10, total: 0 })
 const availableDocuments = computed(() => documents.value.filter(item => !search.workshop_id || item.workshop_id === search.workshop_id))
+
 const documentName = id => documents.value.find(item => item.id === id)?.title || (id ? '资料已归档' : '手工题目')
-const sourceMeta = row => `${row.is_ai_generated || row.source === 'ai' ? '智能生成' : '手工创建'}${row.source_page ? ` · 第 ${row.source_page} 页` : ''}`
+const sourceMeta = row => {
+  const kind = row.source_image_asset_id ? '图片题' : (row.is_ai_generated || row.source === 'ai' ? '智能生成' : '手工创建')
+  return `${kind}${row.source_page ? ` · 第 ${row.source_page} 页` : ''}`
+}
 const sourceSummary = row => `${documentName(row.source_document_id)} · ${sourceMeta(row)}`
 const difficultyLabel = value => Number(value) < 0.35 ? '简单' : Number(value) < 0.75 ? '中等' : '困难'
 const statusType = status => ({ draft: 'info', pending_review: 'warning', published: 'success', changes_requested: 'danger', disabled: 'info' }[String(status).toLowerCase()] || 'info')
@@ -129,24 +189,74 @@ function availableActions(row) {
   if (status === 'published' && userStore.hasPermission('question.disable')) return [{ command: 'disable', label: '停用题目', divided: true }]
   return []
 }
+
 async function loadData() {
   loading.value = true
   try {
-    const res = await listQuestions({ page: pagination.page, page_size: pagination.page_size, training_only: true, workshop_id: search.workshop_id || undefined, source_document_id: search.source_document_id || undefined, question_type: search.question_type || undefined, status: search.status || undefined, keyword: search.keyword || undefined })
-    tableData.value = res.data.items || []; pagination.total = res.data.total || 0
-  } finally { loading.value = false }
+    const res = await listQuestions({
+      page: pagination.page,
+      page_size: pagination.page_size,
+      training_only: true,
+      workshop_id: search.workshop_id || undefined,
+      source_document_id: search.source_document_id || undefined,
+      question_type: search.question_type || undefined,
+      source_kind: search.source_kind || undefined,
+      status: search.status || undefined,
+      keyword: search.keyword || undefined,
+    })
+    tableData.value = res.data.items || []
+    pagination.total = res.data.total || 0
+  } finally {
+    loading.value = false
+  }
 }
-function applySearch() { pagination.page = 1; loadData() }
-function onWorkshopChange() { if (!availableDocuments.value.some(item => item.id === search.source_document_id)) search.source_document_id = ''; applySearch() }
-function resetSearch() { Object.assign(search, { workshop_id: '', source_document_id: '', question_type: '', status: '', keyword: '' }); pagination.page = 1; loadData() }
+
+function applySearch() {
+  pagination.page = 1
+  loadData()
+}
+
+function onWorkshopChange() {
+  if (!availableDocuments.value.some(item => item.id === search.source_document_id)) search.source_document_id = ''
+  applySearch()
+}
+
+function resetSearch() {
+  Object.assign(search, { workshop_id: '', source_document_id: '', question_type: '', source_kind: '', status: '', keyword: '' })
+  pagination.page = 1
+  loadData()
+}
+
 async function handleAction(command, row) {
-  if (command === 'submit') { await ElMessageBox.confirm('提交后将进入审核流程，确定继续吗？', '提交审核'); await submitReview(row.id); ElMessage.success('已提交审核') }
-  if (command === 'approve') { await ElMessageBox.confirm('确定审核通过并发布这道题吗？', '审核题目'); await approveQuestion(row.id, { decision: 'approved', comment: '审核通过' }); ElMessage.success('题目已发布') }
-  if (command === 'reject') { const { value } = await ElMessageBox.prompt('请输入需要修改的内容', '驳回题目', { inputType: 'textarea', inputValidator: value => Boolean(value?.trim()) || '请输入驳回原因' }); await rejectQuestion(row.id, { decision: 'rejected', comment: value }); ElMessage.success('已驳回修改') }
-  if (command === 'disable') { await ElMessageBox.confirm('停用后题目将不能用于新试卷，确定继续吗？', '停用题目', { type: 'warning' }); await disableQuestion(row.id); ElMessage.success('题目已停用') }
+  if (command === 'submit') {
+    await ElMessageBox.confirm('提交后将进入审核流程，确定继续吗？', '提交审核')
+    await submitReview(row.id)
+    ElMessage.success('已提交审核')
+  }
+  if (command === 'approve') {
+    await ElMessageBox.confirm('确定审核通过并发布这道题吗？', '审核题目')
+    await approveQuestion(row.id, { decision: 'approved', comment: '审核通过' })
+    ElMessage.success('题目已发布')
+  }
+  if (command === 'reject') {
+    const { value } = await ElMessageBox.prompt('请输入需要修改的内容', '驳回题目', { inputType: 'textarea', inputValidator: value => Boolean(value?.trim()) || '请输入驳回原因' })
+    await rejectQuestion(row.id, { decision: 'rejected', comment: value })
+    ElMessage.success('已驳回修改')
+  }
+  if (command === 'disable') {
+    await ElMessageBox.confirm('停用后题目将不能用于新试卷，确定继续吗？', '停用题目', { type: 'warning' })
+    await disableQuestion(row.id)
+    ElMessage.success('题目已停用')
+  }
   await loadData()
 }
-onMounted(async () => { const [workshopRes, documentRes] = await Promise.all([listWorkshops(), listTrainingDocuments()]); workshops.value = workshopRes.data || []; documents.value = documentRes.data || []; await loadData() })
+
+onMounted(async () => {
+  const [workshopRes, documentRes] = await Promise.all([listWorkshops(), listTrainingDocuments()])
+  workshops.value = workshopRes.data || []
+  documents.value = documentRes.data || []
+  await loadData()
+})
 </script>
 
 <style scoped>

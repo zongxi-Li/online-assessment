@@ -32,6 +32,19 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+async def _current_options(db: AsyncSession, question: Question, version: QuestionVersion | None) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(QuestionOption)
+            .where(QuestionOption.question_id == question.id, QuestionOption.deleted_at.is_(None))
+            .order_by(QuestionOption.sort_order)
+        )
+    ).scalars().all()
+    if rows:
+        return [{"key": row.option_key, "text": row.content} for row in rows]
+    return _json_value(version.options if version else "[]") or []
+
+
 def _canonical_answer(question_type: str, value: Any) -> dict[str, Any]:
     value = _json_value(value)
     if question_type in {"single_choice", "multiple_choice", "scenario_choice"}:
@@ -446,6 +459,57 @@ async def generate_document_paper(
     sort_order = 0
     try:
         for type_config in request.question_types:
+            if type_config.source == "image":
+                image_questions = (
+                    await db.execute(
+                        select(Question)
+                        .where(
+                            Question.tenant_id == user.tenant_id,
+                            Question.workshop_id == request.workshop_id,
+                            Question.question_type == type_config.question_type,
+                            Question.source_image_asset_id.is_not(None),
+                            Question.source_document_id.in_(request.document_ids),
+                            Question.status == "published",
+                            Question.deleted_at.is_(None),
+                        )
+                        .order_by(Question.created_at.desc())
+                        .limit(type_config.count)
+                    )
+                ).scalars().all()
+                if len(image_questions) < type_config.count:
+                    raise ValueError(f"已发布图片题数量不足，需要 {type_config.count} 道，当前 {len(image_questions)} 道")
+                for question in image_questions:
+                    current = await db.scalar(
+                        select(QuestionVersion).where(
+                            QuestionVersion.question_id == question.id,
+                            QuestionVersion.version_number == question.current_version,
+                        )
+                    )
+                    if current is None:
+                        raise ValueError(f"图片题 {question.id} 缺少版本记录")
+                    options = await _current_options(db, question, current)
+                    db.add(
+                        PaperQuestion(
+                            tenant_id=user.tenant_id,
+                            paper_version_id=paper_version.id,
+                            question_id=question.id,
+                            question_version_id=current.id,
+                            section_name="image_single_choice",
+                            sort_order=sort_order,
+                            score=type_config.score,
+                            question_snapshot=json.dumps(
+                                question_snapshot(question, current, options), ensure_ascii=False
+                            ),
+                            manually_modified=question.manually_modified,
+                            created_by=user.id,
+                        )
+                    )
+                    generated.append(question)
+                    sort_order += 1
+                    task.generated_count = len(generated)
+                    task.progress = int(len(generated) / task.count * 100)
+                    await db.flush()
+                continue
             for index in range(type_config.count):
                 item = await _generate_one(type_config, chunks, sort_order + index)
                 normalized_stem = re.sub(r"\s+", "", item["stem"]).lower()

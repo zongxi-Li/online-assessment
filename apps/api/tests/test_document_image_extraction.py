@@ -414,7 +414,7 @@ def test_image_question_payload_validation_rejects_invalid_single_choice():
 
 @pytest.mark.asyncio
 async def test_generate_image_question_requires_approved_asset_and_keeps_snapshot(auth_client):
-    workshop_id, _, asset_id = await _prepare_extracted_document(auth_client, code="IMG-QA")
+    workshop_id, document_id, asset_id = await _prepare_extracted_document(auth_client, code="IMG-QA")
 
     rejected = await auth_client.post(
         "/api/admin/image-questions/generate",
@@ -473,3 +473,23 @@ async def test_generate_image_question_requires_approved_asset_and_keeps_snapsho
     assert snapshot["source_image_object_key"]
     assert snapshot["source_context_image_object_key"]
     assert snapshot["source_quote"]
+
+    parsed = await auth_client.post(f"/api/training-documents/{document_id}/parse")
+    assert parsed.status_code == 200, parsed.text
+    generated_paper = await auth_client.post(
+        "/api/ai/questions/generate-from-documents",
+        json={
+            "document_ids": [document_id],
+            "workshop_id": workshop_id,
+            "paper_name": "Image question generated paper",
+            "question_types": [
+                {"question_type": "single_choice", "source": "image", "count": 1, "score": 2, "difficulty": "medium"}
+            ],
+            "passing_score": 1,
+        },
+    )
+    assert generated_paper.status_code == 200, generated_paper.text
+    generated_detail = await auth_client.get(f"/api/paper-versions/{generated_paper.json()['data']['paper_version_id']}")
+    assert generated_detail.status_code == 200, generated_detail.text
+    generated_snapshot = generated_detail.json()["data"]["questions"][0]["snapshot"]
+    assert generated_snapshot["source_image_asset_id"] == asset_id

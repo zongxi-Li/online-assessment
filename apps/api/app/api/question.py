@@ -70,6 +70,7 @@ async def list_questions(
     difficulty_max: float | None = None,
     workshop_id: str | None = None,
     source_document_id: str | None = None,
+    source_kind: str | None = Query(None, pattern="^(text|image)$"),
     training_only: bool = False,
 ):
     query = select(Question).where(Question.tenant_id == user.tenant_id, Question.deleted_at.is_(None))
@@ -81,6 +82,10 @@ async def list_questions(
         query = query.where(Question.workshop_id == workshop_id)
     if source_document_id:
         query = query.where(Question.source_document_id == source_document_id)
+    if source_kind == "image":
+        query = query.where(Question.source_image_asset_id.is_not(None))
+    elif source_kind == "text":
+        query = query.where(Question.source_image_asset_id.is_(None))
     if question_type:
         query = query.where(Question.question_type == question_type)
     if status:
