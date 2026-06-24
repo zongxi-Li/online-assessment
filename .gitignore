@@ -58,3 +58,4 @@ infra/docker/data/
 *.tmp
 design_doc*.txt
 /test/
+/backups/

@@ -6,8 +6,8 @@ import json
 from sqlalchemy import select
 
 from app.core.permissions import role_permissions
-from app.database import Base, async_session_factory, engine
-from app.models.identity import Organization, Role, Tenant
+from app.database import async_session_factory
+from app.models.identity import Role, Tenant
 
 
 async def get_or_create(db, model, defaults=None, **kwargs):
@@ -25,9 +25,6 @@ async def get_or_create(db, model, defaults=None, **kwargs):
 
 async def seed() -> None:
     print("开始初始化生产培训考试系统...")
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-
     async with async_session_factory() as db:
         tenant, _ = await get_or_create(
             db,
@@ -35,21 +32,9 @@ async def seed() -> None:
             id="default-tenant",
             defaults={"name": "默认公司", "code": "default-company", "status": "active", "max_users": 10000},
         )
-        await get_or_create(
-            db,
-            Organization,
-            tenant_id=tenant.id,
-            code="COMPANY",
-            defaults={"name": "公司", "path": "/COMPANY", "org_type": "company", "status": "active"},
-        )
         role_defs = [
             ("SYSTEM_ADMIN", "系统管理员", role_permissions("SYSTEM_ADMIN"), True),
-            (
-                "WORKSHOP_ADMIN",
-                "车间管理员",
-                role_permissions("WORKSHOP_ADMIN"),
-                True,
-            ),
+            ("WORKSHOP_ADMIN", "车间管理员", role_permissions("WORKSHOP_ADMIN"), True),
             ("WORKER", "工人", role_permissions("WORKER"), True),
         ]
         for code, name, permissions, system_role in role_defs:
