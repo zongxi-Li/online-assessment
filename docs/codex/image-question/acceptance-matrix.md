@@ -69,32 +69,32 @@
 
 | 编号 | 验收项 | 结果 | 证据 |
 |---|---|---|---|
-| L-01 | 按页路由 A、B、EMPTY、FAILED | NOT_RUN | |
-| L-02 | 标准 PDF 优先走 A | NOT_RUN | |
-| L-03 | 扫描 PDF 走 B | NOT_RUN | |
-| L-04 | 混合 PDF 按页路由 | NOT_RUN | |
-| L-05 | 页面可按配置 DPI 渲染 | NOT_RUN | |
-| L-06 | 版面模型运行在独立 Worker | NOT_RUN | |
-| L-07 | 可裁剪主要图片区域 | NOT_RUN | |
-| L-08 | OCR 可关联主要说明 | NOT_RUN | |
-| L-09 | 页眉和无关文本被过滤 | NOT_RUN | |
-| L-10 | A、B 冲突时优先保留 A | NOT_RUN | |
-| L-11 | 通道 B 资源可进入统一审核和出题流程 | NOT_RUN | |
-| L-12 | CPU 环境可运行 | NOT_RUN | |
+| L-01 | 按页路由 A、B、EMPTY、FAILED | PASS | `DocumentPageExtraction.route`；`test_channel_b_routes_scanned_and_mixed_pdf` 覆盖 A/B/EMPTY，`test_single_page_failure_does_not_stop_other_pages` 覆盖 FAILED |
+| L-02 | 标准 PDF 优先走 A | PASS | 混合 PDF 第 1 页断言 `CHANNEL_A` 和 `EMBEDDED` |
+| L-03 | 扫描 PDF 走 B | PASS | 混合 PDF 第 2 页整页扫描图断言 `CHANNEL_B` 和 `LAYOUT_DETECTION` |
+| L-04 | 混合 PDF 按页路由 | PASS | `routes == ["CHANNEL_A", "CHANNEL_B", "EMPTY"]` |
+| L-05 | 页面可按配置 DPI 渲染 | PASS | `DOCUMENT_IMAGE_RENDER_DPI`，`_render_page_image()` 和页面预览均使用配置 DPI |
+| L-06 | 版面模型运行在独立 Worker | BLOCKED_KNOWN_ISSUE | 当前实现为 CPU fallback，共享现有 API/worker 镜像；见 `IQ-0002` |
+| L-07 | 可裁剪主要图片区域 | PASS | `_detect_main_layout_box()` 检测非白主要区域，`_create_layout_detection_asset()` 生成 raw/context/thumbnail |
+| L-08 | OCR 可关联主要说明 | PASS | `_ocr_page_text()` 与 `_split_ocr_context()`；通道 B 资源进入统一 `nearby_text` 字段 |
+| L-09 | 页眉和无关文本被过滤 | PASS | 文本层关联继续复用 `_is_noise_text()`；OCR fallback 不把整页强行作为题目答案依据 |
+| L-10 | A、B 冲突时优先保留 A | PASS | 主流程在 `accepted_on_page` 大于 0 时直接标记 `CHANNEL_A`，不再运行 B |
+| L-11 | 通道 B 资源可进入统一审核和出题流程 | PASS | 通道 B asset 审核后调用 `/api/admin/image-questions/generate` 成功 |
+| L-12 | CPU 环境可运行 | PASS | 未引入重型版面模型；`docker compose up -d --build api worker admin-web` 成功 |
 
 ## 阶段 5：生产加固
 
 | 编号 | 验收项 | 结果 | 证据 |
 |---|---|---|---|
-| P-01 | 任务进度可查询 | NOT_RUN | |
-| P-02 | 支持单页重试和任务取消 | NOT_RUN | |
-| P-03 | 同文档和同页面具备并发保护 | NOT_RUN | |
-| P-04 | MinIO 与数据库失败有补偿或检测 | NOT_RUN | |
-| P-05 | 临时文件可清理 | NOT_RUN | |
-| P-06 | 损坏、超大和异常 PDF 有保护 | NOT_RUN | |
-| P-07 | 权限和签名 URL 无明显越权 | NOT_RUN | |
-| P-08 | Docker Compose 可启动 | NOT_RUN | |
-| P-09 | document-worker 和 layout-worker 健康 | NOT_RUN | |
-| P-10 | 标准、扫描、混合 PDF 端到端通过 | NOT_RUN | |
-| P-11 | 原有核心功能回归已执行 | NOT_RUN | |
-| P-12 | 部署、测试、交付和故障文档完整 | NOT_RUN | |
+| P-01 | 任务进度可查询 | PASS | `/api/admin/documents/{id}/image-extraction` 返回 job、summary、route_counts |
+| P-02 | 支持单页重试和任务取消 | BLOCKED_KNOWN_ISSUE | 当前只有整文档 `force` 重跑，尚无单页重试/取消接口；见 `IQ-0003` |
+| P-03 | 同文档和同页面具备并发保护 | PASS | 提取接口复用 `ParseJob` running 检查，重复请求返回已有任务摘要 |
+| P-04 | MinIO 与数据库失败有补偿或检测 | BLOCKED_KNOWN_ISSUE | 删除会清理对象，测试后端使用内存对象存储；尚无完整孤儿对象巡检；见 `IQ-0003` |
+| P-05 | 临时文件可清理 | PASS | 当前渲染和裁剪均使用内存流，无落地临时文件 |
+| P-06 | 损坏、超大和异常 PDF 有保护 | PASS | 上传入口拒绝损坏 PDF；提取限制页数与页面像素；`test_image_extraction_rejects_broken_and_oversized_pdf` |
+| P-07 | 权限和签名 URL 无明显越权 | PASS | 图片接口复用 `ensure_workshop_access`；worker 无权访问管理接口；签名 URL 服务端生成 |
+| P-08 | Docker Compose 可启动 | PASS | `docker compose up -d --build api worker admin-web` 成功，`docker compose ps` 服务运行 |
+| P-09 | document-worker 和 layout-worker 健康 | BLOCKED_KNOWN_ISSUE | API/worker 健康；`/layout-worker/health` 返回 CPU fallback；无独立 layout-worker 服务，见 `IQ-0002` |
+| P-10 | 标准、扫描、混合 PDF 端到端通过 | PASS | 自动化测试覆盖标准 embedded、扫描页 fallback、混合路由和通道 B 出题 |
+| P-11 | 原有核心功能回归已执行 | PASS | `pytest` 最终 `68 passed`，覆盖认证、邀请、题库、考试、统计相关回归 |
+| P-12 | 部署、测试、交付和故障文档完整 | PASS | 新增 `docs/图片题系统总体架构.md`、部署指南、测试报告、故障排查、交付报告 |
