@@ -399,7 +399,7 @@ async def generate_document_paper(
             .order_by(DocumentChunk.document_id, DocumentChunk.chunk_index)
         )
     ).scalars().all()
-    if not chunks:
+    if any(item.source == "text" for item in request.question_types) and not chunks:
         raise HTTPException(status_code=409, detail="资料没有可用于出题的内容切块")
 
     total_score = sum(item.count * item.score for item in request.question_types)
@@ -477,7 +477,13 @@ async def generate_document_paper(
                     )
                 ).scalars().all()
                 if len(image_questions) < type_config.count:
-                    raise ValueError(f"已发布图片题数量不足，需要 {type_config.count} 道，当前 {len(image_questions)} 道")
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"已发布图片题数量不足：需要 {type_config.count} 道，当前 {len(image_questions)} 道。"
+                            "请先在图片审核页通过图片、生成图片题并发布到题库，或减少图片题数量。"
+                        ),
+                    )
                 for question in image_questions:
                     current = await db.scalar(
                         select(QuestionVersion).where(
@@ -486,7 +492,7 @@ async def generate_document_paper(
                         )
                     )
                     if current is None:
-                        raise ValueError(f"图片题 {question.id} 缺少版本记录")
+                        raise HTTPException(status_code=409, detail=f"图片题 {question.id} 缺少版本记录")
                     options = await _current_options(db, question, current)
                     db.add(
                         PaperQuestion(
@@ -610,6 +616,11 @@ async def generate_document_paper(
         task.stage = "completed"
         task.accepted_count = len(generated)
         task.progress = 100
+    except HTTPException as exc:
+        task.status = "failed"
+        task.stage = "validation_failed"
+        task.error_message = str(exc.detail)
+        raise
     except Exception as exc:
         task.status = "failed"
         task.stage = "validation_failed"

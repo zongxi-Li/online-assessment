@@ -6,7 +6,6 @@ const request = axios.create({
   timeout: 30000,
 })
 
-// 请求拦截器 - 添加 token
 request.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token')
@@ -18,7 +17,20 @@ request.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
-// 响应拦截器 - 统一处理
+function normalizeErrorMessage(status, data = {}) {
+  if (status === 422) {
+    if (Array.isArray(data.detail)) {
+      return data.detail.map(item => item.msg || item.message || String(item)).join(', ')
+    }
+    if (typeof data.detail === 'string') return data.detail
+    if (data.detail && typeof data.detail === 'object') return data.detail.message || JSON.stringify(data.detail)
+    return data.message || '参数错误'
+  }
+  if (typeof data.detail === 'string') return data.detail
+  if (data.detail && typeof data.detail === 'object') return data.detail.message || JSON.stringify(data.detail)
+  return data.message || `请求失败 (${status})`
+}
+
 request.interceptors.response.use(
   (response) => {
     const res = response.data
@@ -34,12 +46,8 @@ request.interceptors.response.use(
       if (status === 401) {
         localStorage.removeItem('token')
         window.location.href = '/login'
-      } else if (status === 422) {
-        const msg = data.detail?.map(e => e.msg).join(', ') || '参数错误'
-        ElMessage.error(msg)
       } else {
-        const detail = typeof data.detail === 'object' ? data.detail?.message : data.detail
-        ElMessage.error(detail || data.message || `请求失败 (${status})`)
+        ElMessage.error(normalizeErrorMessage(status, data))
       }
     } else {
       ElMessage.error('网络错误')

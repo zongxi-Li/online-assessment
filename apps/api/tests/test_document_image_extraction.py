@@ -413,6 +413,29 @@ def test_image_question_payload_validation_rejects_invalid_single_choice():
 
 
 @pytest.mark.asyncio
+async def test_generate_paper_with_image_questions_reports_missing_published_questions(auth_client):
+    workshop_id, document_id, _ = await _prepare_extracted_document(auth_client, code="IMG-NO-PUBLISHED")
+    parsed = await auth_client.post(f"/api/training-documents/{document_id}/parse")
+    assert parsed.status_code == 200, parsed.text
+
+    response = await auth_client.post(
+        "/api/ai/questions/generate-from-documents",
+        json={
+            "document_ids": [document_id],
+            "workshop_id": workshop_id,
+            "paper_name": "Missing published image question paper",
+            "question_types": [
+                {"question_type": "single_choice", "source": "image", "count": 1, "score": 2, "difficulty": "medium"}
+            ],
+            "passing_score": 1,
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert "已发布图片题数量不足" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_generate_image_question_requires_approved_asset_and_keeps_snapshot(auth_client):
     workshop_id, document_id, asset_id = await _prepare_extracted_document(auth_client, code="IMG-QA")
 
