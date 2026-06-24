@@ -21,6 +21,7 @@ from app.schemas.common import success
 from app.schemas.workshop_training import ExamTaskCreate, SnapshotAnswerBatch, SnapshotSubmit
 from app.services.audit_service import add_audit_log
 from app.services.grading_service import grade_snapshot_attempt
+from app.services.storage_service import presigned_get_object
 
 router = APIRouter(tags=["考试任务"])
 WORKER_ROLES = ["WORKER", "worker"]
@@ -309,7 +310,7 @@ async def worker_exam_list(
     return success(output)
 
 
-def _attempt_paper(exam: Exam, attempt: ExamAttempt, include_answers: bool = False) -> list[dict]:
+async def _attempt_paper(exam: Exam, attempt: ExamAttempt, include_answers: bool = False) -> list[dict]:
     items = list(json.loads(exam.exam_snapshot or "{}").get("items", []))
     seed = int(hashlib.sha256(attempt.id.encode()).hexdigest()[:16], 16)
     rng = random.Random(seed)
@@ -325,6 +326,12 @@ def _attempt_paper(exam: Exam, attempt: ExamAttempt, include_answers: bool = Fal
             question.pop("answer", None)
             question.pop("accepted_answers", None)
             question.pop("analysis", None)
+        if question.get("source_image_object_key"):
+            question["source_image_url"] = await presigned_get_object(question["source_image_object_key"])
+        if question.get("source_context_image_object_key"):
+            question["source_context_image_url"] = await presigned_get_object(question["source_context_image_object_key"])
+        question.pop("source_image_object_key", None)
+        question.pop("source_context_image_object_key", None)
         output.append(copied)
     return output
 
@@ -410,7 +417,7 @@ async def start_worker_exam(
             "attempt_id": attempt.id,
             "attempt_number": attempt.attempt_number,
             "deadline": attempt.deadline,
-            "questions": _attempt_paper(exam, attempt),
+            "questions": await _attempt_paper(exam, attempt),
             "saved_answers": {
                 row.paper_question_id: json.loads(row.answer or "{}") for row in answers if row.paper_question_id
             },
@@ -582,16 +589,30 @@ async def get_worker_result(
             item["paper_question_id"]: item["question"]
             for item in json.loads(exam.exam_snapshot or "{}").get("items", [])
         }
-        payload["questions"] = [
-            {
+        questions = []
+        for row in rows:
+            question_snapshot = snapshot.get(row.paper_question_id, {})
+            if question_snapshot.get("source_image_object_key"):
+                question_snapshot["source_image_url"] = await presigned_get_object(
+                    question_snapshot["source_image_object_key"]
+                )
+            if question_snapshot.get("source_context_image_object_key"):
+                question_snapshot["source_context_image_url"] = await presigned_get_object(
+                    question_snapshot["source_context_image_object_key"]
+                )
+            question_snapshot.pop("source_image_object_key", None)
+            question_snapshot.pop("source_context_image_object_key", None)
+            questions.append(
+                {
                 "paper_question_id": row.paper_question_id,
                 "student_answer": json.loads(row.student_answer or "{}"),
                 "correct_answer": json.loads(row.correct_answer_snapshot or "{}"),
                 "score": row.score,
                 "max_score": row.max_score,
                 "is_correct": row.is_correct,
-                "analysis": snapshot.get(row.paper_question_id, {}).get("analysis"),
+                "analysis": question_snapshot.get("analysis"),
+                "question": question_snapshot,
             }
-            for row in rows
-        ]
+            )
+        payload["questions"] = questions
     return success(payload)

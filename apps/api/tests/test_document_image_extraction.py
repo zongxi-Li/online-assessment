@@ -1,5 +1,6 @@
 """Stage 1 PDF embedded image extraction tests."""
 
+import json
 from io import BytesIO
 
 import pytest
@@ -11,6 +12,7 @@ from app.database import async_session_factory
 from app.models.identity import User
 from app.models.platform import AuditLog
 from app.services.document_image_service import filter_image_candidate
+from app.services.image_question_service import validate_image_question_payload
 
 
 def _png_bytes(color: tuple[int, int, int] = (220, 20, 20), size: tuple[int, int] = (240, 180)) -> bytes:
@@ -277,3 +279,83 @@ async def test_review_workspace_permissions(auth_client):
 
     auth_client.headers["Authorization"] = admin_header
     assert workshop_id != other_workshop_id
+
+
+def test_image_question_payload_validation_rejects_invalid_single_choice():
+    class Asset:
+        nearby_text = "Confirm orientation and lock before assembly."
+        section_title = "Connector inspection"
+
+    invalid = {
+        "stem": "Which option is correct?",
+        "question_type": "SINGLE_CHOICE",
+        "options": [{"key": "A", "content": "Valid option"}],
+        "correct_answer": "B",
+        "analysis": "Because of evidence.",
+        "evidence": "not traceable",
+    }
+    with pytest.raises(ValueError):
+        validate_image_question_payload(invalid, asset=Asset())
+
+
+@pytest.mark.asyncio
+async def test_generate_image_question_requires_approved_asset_and_keeps_snapshot(auth_client):
+    workshop_id, _, asset_id = await _prepare_extracted_document(auth_client, code="IMG-QA")
+
+    rejected = await auth_client.post(
+        "/api/admin/image-questions/generate",
+        json={"asset_id": asset_id, "difficulty": "medium", "score": 2, "role": "SYSTEM_ADMIN"},
+    )
+    assert rejected.status_code == 422
+
+    not_approved = await auth_client.post(
+        "/api/admin/image-questions/generate",
+        json={"asset_id": asset_id, "difficulty": "medium", "score": 2},
+    )
+    assert not_approved.status_code == 409
+
+    approved = await auth_client.post(f"/api/admin/documents/image-assets/{asset_id}/approve")
+    assert approved.status_code == 200, approved.text
+
+    generated = await auth_client.post(
+        "/api/admin/image-questions/generate",
+        json={
+            "asset_id": asset_id,
+            "difficulty": "medium",
+            "score": 2,
+            "instruction": "围绕装配前锁扣方向确认出题。",
+        },
+    )
+    assert generated.status_code == 200, generated.text
+    data = generated.json()["data"]
+    question = data["question"]
+    assert question["question_type"] == "single_choice"
+    assert question["status"] == "draft"
+    assert question["source_image_asset_id"] == asset_id
+    assert question["source_image_url"].startswith("memory://documents/")
+    assert question["source_context_image_url"].startswith("memory://documents/")
+    assert question["generation_provider"] == "mock"
+    assert question["generation_prompt_version"] == "image-question-v1"
+    assert len(question["options"]) >= 2
+    assert json.loads(question["answer"])["selected_keys"] == ["A"]
+
+    published = await auth_client.post(f"/api/admin/image-questions/{question['id']}/publish", json={})
+    assert published.status_code == 200, published.text
+    assert published.json()["data"]["status"] == "published"
+
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "name": "Image question paper",
+            "workshop_id": workshop_id,
+            "passing_score": 1,
+            "questions": [{"question_id": question["id"], "score": 2, "sort_order": 1}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+    paper_detail = paper.json()["data"]
+    snapshot = paper_detail["questions"][0]["snapshot"]
+    assert snapshot["source_image_asset_id"] == asset_id
+    assert snapshot["source_image_object_key"]
+    assert snapshot["source_context_image_object_key"]
+    assert snapshot["source_quote"]

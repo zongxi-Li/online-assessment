@@ -4,6 +4,7 @@
   <view class="question-card">
     <view class="question-type"><text class="tag tag-blue">{{questions[currentIndex].question.question_type_label}}</text><text class="question-score">{{questions[currentIndex].score}} 分</text></view>
     <view class="question-stem">{{questions[currentIndex].question.stem}}</view>
+    <image wx:if="{{questions[currentIndex].question.source_context_image_url || questions[currentIndex].question.source_image_url}}" class="question-image" mode="widthFix" src="{{questions[currentIndex].question.source_context_image_url || questions[currentIndex].question.source_image_url}}" data-url="{{questions[currentIndex].question.source_context_image_url || questions[currentIndex].question.source_image_url}}" bindtap="previewQuestionImage" />
     <view wx:if="{{questions[currentIndex].question.question_type === 'single_choice' || questions[currentIndex].question.question_type === 'multiple_choice' || questions[currentIndex].question.question_type === 'scenario_choice'}}">
       <view wx:for="{{questions[currentIndex].question.options}}" wx:key="key" class="option-item {{answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}}" bindtap="onSelectOption" data-index="{{currentIndex}}" data-key="{{item.key}}"><text class="option-key">{{item.key}}</text><text class="option-text">{{item.text}}</text></view>
     </view>

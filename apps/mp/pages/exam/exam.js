@@ -20,6 +20,7 @@ Page({
   onTrueFalse(e){this.queueSave(e.currentTarget.dataset.index,{value:e.currentTarget.dataset.value==='true'})},
   onFillInput(e){this.queueSave(e.currentTarget.dataset.index,{blanks:[e.detail.value]})},
   onOrderStep(e){const index=e.currentTarget.dataset.index,key=e.currentTarget.dataset.key,current=this.data.answers[index]?.order||[];const order=current.includes(key)?current.filter(item=>item!==key):current.concat(key);this.queueSave(index,{order})},
+  previewQuestionImage(e){const url=e.currentTarget.dataset.url;if(url)wx.previewImage({current:url,urls:[url]})},
   async saveAnswer(index,seq) { const item=this.data.questions[index],answer=this.data.answers[index];if(!answer||!item)return;try{await api.put(`/worker/attempts/${this.data.attemptId}/answers`,{answers:[{paper_question_id:item.paper_question_id,answer,client_seq:seq||this.data.clientSeq}]})}catch(e){} },
   async flushAnswers(){const payload=this.data.questions.map((item,index)=>({paper_question_id:item.paper_question_id,answer:this.data.answers[index]||{},client_seq:this.data.clientSeq}));if(!payload.length||!this.data.attemptId)return;try{await api.put(`/worker/attempts/${this.data.attemptId}/answers`,{answers:payload})}catch(e){}},
   prevQuestion(){if(this.data.currentIndex>0)this.setData({currentIndex:this.data.currentIndex-1})}, nextQuestion(){if(this.data.currentIndex<this.data.questions.length-1)this.setData({currentIndex:this.data.currentIndex+1})},

@@ -234,11 +234,20 @@ class MockAIProvider:
             f"建议：针对薄弱知识点进行专项练习，每周至少完成2次错题复习。"
         )
 
-    def chat(self, messages: list[dict[str, str]], model: str | None = None) -> AIResponse:
+    def chat(self, messages: list[dict[str, Any]], model: str | None = None) -> AIResponse:
         """Mock 聊天接口"""
         start = time.time()
         time.sleep(0.05)  # 模拟延迟
         last_msg = messages[-1]["content"] if messages else ""
+        if isinstance(last_msg, list):
+            text_parts = [
+                str(part.get("text", ""))
+                for part in last_msg
+                if isinstance(part, dict) and part.get("type") in {"text", "input_text"}
+            ]
+            last_msg = "\n".join(text_parts) or str(last_msg)
+        else:
+            last_msg = str(last_msg)
         content = f"[Mock AI 回复] 已收到您的请求：{last_msg[:200]}"
         latency = int((time.time() - start) * 1000)
         return AIResponse(
@@ -306,7 +315,7 @@ class RealAIProvider:
             return self.DEEPSEEK_MODEL_ALIASES.get(model_name, model_name)
         return model_name
 
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> AIResponse:
+    async def chat(self, messages: list[dict[str, Any]], model: str | None = None) -> AIResponse:
         start = time.time()
         trace_id = str(uuid.uuid4())
         model_name = self.resolve_model(model)
@@ -372,7 +381,7 @@ class ModelGateway:
     def is_mock(self) -> bool:
         return self.real is None
 
-    async def chat(self, messages: list[dict[str, str]], model: str | None = None) -> AIResponse:
+    async def chat(self, messages: list[dict[str, Any]], model: str | None = None) -> AIResponse:
         if self.real is None:
             return self.mock.chat(messages, model)
         try:

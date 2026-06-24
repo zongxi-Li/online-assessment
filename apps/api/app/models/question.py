@@ -1,6 +1,8 @@
 """Question 模块 - 题目、版本、选项、标签、审核、质量评分"""
 
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -38,6 +40,16 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     )
     source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_image_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_image_assets.id"), index=True, nullable=True
+    )
+    source_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    source_context_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    source_section_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    generation_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    generation_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    generation_prompt_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    generation_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_ai_generated: Mapped[bool] = mapped_column(Boolean, default=False)
     manually_modified: Mapped[bool] = mapped_column(Boolean, default=False)
     knowledge_point_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON
@@ -74,6 +86,12 @@ class QuestionVersion(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, 
     )
     source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_image_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_image_assets.id"), nullable=True
+    )
+    source_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    source_context_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    source_section_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class QuestionReview(TimestampMixin, TenantMixin, Base):

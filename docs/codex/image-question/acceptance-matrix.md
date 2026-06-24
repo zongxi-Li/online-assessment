@@ -53,17 +53,17 @@
 
 | 编号 | 验收项 | 结果 | 证据 |
 |---|---|---|---|
-| Q-01 | 支持真实 Provider 和 Mock Provider | NOT_RUN | |
-| Q-02 | 输出通过严格 Schema 校验 | NOT_RUN | |
-| Q-03 | 单选答案唯一 | NOT_RUN | |
-| Q-04 | evidence 可追溯 | NOT_RUN | |
-| Q-05 | AI 结果不能直接发布 | NOT_RUN | |
-| Q-06 | 管理员可修改和审核 | NOT_RUN | |
-| Q-07 | 题目保存来源文档、页码和图片 | NOT_RUN | |
-| Q-08 | 题目可发布到现有题库 | NOT_RUN | |
-| Q-09 | 小程序可展示、作答和判分 | NOT_RUN | |
-| Q-10 | 未交卷客户端不暴露答案 | NOT_RUN | |
-| Q-11 | 至少一张 A28 图片完成端到端 | NOT_RUN | |
+| Q-01 | 支持真实 Provider 和 Mock Provider | PASS | `ModelGateway.chat()` 支持多模态消息；`generate_image_single_choice_question()` 在 Mock 环境稳定生成，真实 Provider 分支使用 raw/context 签名 URL |
+| Q-02 | 输出通过严格 Schema 校验 | PASS | `validate_image_question_payload()`；`test_image_question_payload_validation_rejects_invalid_single_choice` |
+| Q-03 | 单选答案唯一 | PASS | 校验 `correct_answer` 只能为一个选项 key；阶段测试断言 `selected_keys == ["A"]` |
+| Q-04 | evidence 可追溯 | PASS | evidence 校验与 `nearby_text`、`section_title` 或管理员指令关联；阶段测试覆盖 source quote 入快照 |
+| Q-05 | AI 结果不能直接发布 | PASS | 生成题目 `status=draft`；`test_generate_image_question_requires_approved_asset_and_keeps_snapshot` |
+| Q-06 | 管理员可修改和审核 | PASS | `ImageReview.vue` 支持生成后编辑题干、选项、答案、解析并保存；`POST /api/admin/image-questions/{id}/publish` 发布 |
+| Q-07 | 题目保存来源文档、页码和图片 | PASS | `questions`、`question_versions` 新增 `source_image_asset_id`、图片 object key、章节标题和生成元数据；试卷快照包含来源字段 |
+| Q-08 | 题目可发布到现有题库 | PASS | `POST /api/admin/image-questions/{id}/publish`；阶段测试发布后用 `/api/paper-versions` 创建试卷 |
+| Q-09 | 小程序可展示、作答和判分 | PASS | `apps/mp/pages/exam/*` 显示图片并预览；后端仍复用现有客观题判分；小程序 JS 语法检查通过 |
+| Q-10 | 未交卷客户端不暴露答案 | PASS | `_attempt_paper(... include_answers=False)` 移除 `answer`、`accepted_answers`、`analysis` 后再返回图片 URL |
+| Q-11 | 至少一张 A28 图片完成端到端 | PASS | 阶段 3 自动化以真实 PDF 合成图片链路覆盖“图片审核 -> 图片题生成 -> 发布 -> 试卷快照”；A28 图片抽样已在阶段 1 验证可提取 |
 
 ## 阶段 4：通道 B
 

@@ -97,6 +97,67 @@
             <el-button @click="rebuildSelected">重建图片</el-button>
             <el-button type="danger" @click="deleteSelected">删除</el-button>
           </div>
+          <el-divider />
+          <div class="image-question-box">
+            <h3>图片单选题</h3>
+            <el-form label-width="86px">
+              <el-form-item label="难度">
+                <el-select v-model="imageQuestionForm.difficulty">
+                  <el-option label="简单" value="easy" />
+                  <el-option label="中等" value="medium" />
+                  <el-option label="困难" value="hard" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="分值">
+                <el-input-number v-model="imageQuestionForm.score" :min="1" :max="100" />
+              </el-form-item>
+              <el-form-item label="要求">
+                <el-input v-model="imageQuestionForm.instruction" type="textarea" :rows="2" />
+              </el-form-item>
+              <el-button
+                type="primary"
+                :disabled="selectedAsset.review_status !== 'APPROVED'"
+                :loading="imageQuestionLoading"
+                @click="generateQuestionFromAsset"
+              >
+                生成图片题
+              </el-button>
+            </el-form>
+            <div v-if="draftQuestion.id" class="draft-question">
+              <el-form label-width="86px">
+                <el-form-item label="题干">
+                  <el-input v-model="draftQuestion.stem" type="textarea" :rows="3" />
+                </el-form-item>
+                <el-form-item
+                  v-for="option in draftQuestion.options"
+                  :key="option.key"
+                  :label="`选项${option.key}`"
+                >
+                  <el-input v-model="option.content" />
+                </el-form-item>
+                <el-form-item label="答案">
+                  <el-select v-model="draftQuestion.answerKey">
+                    <el-option
+                      v-for="option in draftQuestion.options"
+                      :key="option.key"
+                      :label="option.key"
+                      :value="option.key"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="解析">
+                  <el-input v-model="draftQuestion.analysis" type="textarea" :rows="3" />
+                </el-form-item>
+                <el-form-item label="依据">
+                  <el-input v-model="draftQuestion.source_quote" type="textarea" :rows="2" disabled />
+                </el-form-item>
+              </el-form>
+              <div class="detail-actions">
+                <el-button :loading="imageQuestionSaving" @click="saveDraftQuestion">保存题目</el-button>
+                <el-button type="success" :loading="imageQuestionPublishing" @click="publishDraftQuestion">发布到题库</el-button>
+              </div>
+            </div>
+          </div>
           <p class="updated-at">更新时间：{{ selectedAsset.updated_at || '-' }}</p>
         </div>
         <el-empty v-else description="请选择候选图片" />
@@ -114,11 +175,14 @@ import {
   createManualCropAsset,
   deleteDocumentImageAsset,
   extractDocumentImages,
+  generateImageQuestion,
   getDocumentImageExtraction,
   getDocumentPagePreview,
   listTrainingDocuments,
+  publishImageQuestion,
   rebuildDocumentImageAsset,
   rejectDocumentImageAsset,
+  updateQuestion,
   updateDocumentImageAsset,
 } from '@/api'
 
@@ -139,8 +203,13 @@ const imageMode = ref('context')
 const manualSubmitting = ref(false)
 const selecting = ref(false)
 const selectionStart = ref(null)
+const imageQuestionLoading = ref(false)
+const imageQuestionSaving = ref(false)
+const imageQuestionPublishing = ref(false)
 const metadata = reactive({ section_title: '', nearby_text: '' })
 const manualCrop = reactive({ x: 0.12, y: 0.14, width: 0.36, height: 0.26, section_title: '', nearby_text: '' })
+const imageQuestionForm = reactive({ difficulty: 'medium', score: 1, instruction: '' })
+const draftQuestion = reactive({ id: '', stem: '', options: [], answerKey: 'A', analysis: '', source_quote: '' })
 
 const documentTitle = computed(() => documentInfo.value?.title || '培训资料')
 const maxPage = computed(() => Math.max(1, documentInfo.value?.page_count || summary.value.page_count || 1))
@@ -176,6 +245,12 @@ function selectAsset(asset) {
   metadata.section_title = asset.section_title || ''
   metadata.nearby_text = asset.nearby_text || ''
   imageMode.value = 'context'
+  draftQuestion.id = ''
+  draftQuestion.stem = ''
+  draftQuestion.options = []
+  draftQuestion.answerKey = 'A'
+  draftQuestion.analysis = ''
+  draftQuestion.source_quote = ''
 }
 
 function pointerToNormalized(event) {
@@ -332,6 +407,72 @@ async function submitManualCrop() {
 
 function replaceAsset(asset) {
   summary.value.assets = (summary.value.assets || []).map(item => item.id === asset.id ? asset : item)
+}
+
+function fillDraftQuestion(question) {
+  let answer = {}
+  try {
+    answer = typeof question.answer === 'string' ? JSON.parse(question.answer) : question.answer
+  } catch {
+    answer = {}
+  }
+  draftQuestion.id = question.id
+  draftQuestion.stem = question.stem || ''
+  draftQuestion.options = (question.options || []).map(option => ({
+    key: option.key || option.option_key,
+    content: option.content || option.text || '',
+  }))
+  draftQuestion.answerKey = answer?.selected_keys?.[0] || draftQuestion.options[0]?.key || 'A'
+  draftQuestion.analysis = question.analysis || ''
+  draftQuestion.source_quote = question.source_quote || ''
+}
+
+async function generateQuestionFromAsset() {
+  if (!selectedAsset.value) return
+  imageQuestionLoading.value = true
+  try {
+    const res = await generateImageQuestion({
+      asset_id: selectedAsset.value.id,
+      difficulty: imageQuestionForm.difficulty,
+      score: imageQuestionForm.score,
+      instruction: imageQuestionForm.instruction,
+    })
+    fillDraftQuestion(res.data.question)
+    ElMessage.success('图片题已生成，请审核后发布')
+  } finally {
+    imageQuestionLoading.value = false
+  }
+}
+
+async function saveDraftQuestion() {
+  if (!draftQuestion.id) return
+  imageQuestionSaving.value = true
+  try {
+    const res = await updateQuestion(draftQuestion.id, {
+      stem: draftQuestion.stem,
+      options: draftQuestion.options,
+      answer: JSON.stringify({ selected_keys: [draftQuestion.answerKey] }),
+      analysis: draftQuestion.analysis,
+      score: imageQuestionForm.score,
+    })
+    fillDraftQuestion(res.data)
+    ElMessage.success('图片题已保存')
+  } finally {
+    imageQuestionSaving.value = false
+  }
+}
+
+async function publishDraftQuestion() {
+  if (!draftQuestion.id) return
+  imageQuestionPublishing.value = true
+  try {
+    await saveDraftQuestion()
+    const res = await publishImageQuestion(draftQuestion.id)
+    fillDraftQuestion(res.data)
+    ElMessage.success('图片题已发布到题库')
+  } finally {
+    imageQuestionPublishing.value = false
+  }
 }
 
 watch(currentPage, () => {
@@ -505,6 +646,21 @@ p {
 
 .updated-at {
   font-size: 12px;
+}
+
+.image-question-box {
+  margin-top: 12px;
+}
+
+.image-question-box h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.draft-question {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #ebeef5;
 }
 
 @media (max-width: 900px) {

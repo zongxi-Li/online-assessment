@@ -349,6 +349,10 @@ def question_snapshot(question: Question, version: QuestionVersion, options: lis
         "source_document_version_id": question.source_document_version_id,
         "source_page": question.source_page,
         "source_quote": question.source_quote,
+        "source_image_asset_id": question.source_image_asset_id,
+        "source_image_object_key": question.source_image_object_key,
+        "source_context_image_object_key": question.source_context_image_object_key,
+        "source_section_title": question.source_section_title,
     }
 
 

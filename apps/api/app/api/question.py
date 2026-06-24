@@ -37,6 +37,7 @@ from app.services.question_service import (
     get_question_options,
     parse_json_value,
 )
+from app.services.storage_service import presigned_get_object
 
 router = APIRouter(tags=["题库与出题"], dependencies=[Depends(require_admin_role)])
 
@@ -47,6 +48,10 @@ async def question_to_out(db: AsyncSession, q: Question) -> dict:
     d["knowledge_point_ids"] = parse_json_value(q.knowledge_point_ids, [])
     d["tags"] = parse_json_value(q.tags, [])
     d["options"] = await get_question_options(db, q)
+    d["source_image_url"] = await presigned_get_object(q.source_image_object_key) if q.source_image_object_key else None
+    d["source_context_image_url"] = (
+        await presigned_get_object(q.source_context_image_object_key) if q.source_context_image_object_key else None
+    )
     return d
 
 

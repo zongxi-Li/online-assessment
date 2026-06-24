@@ -73,6 +73,14 @@ class QuestionOut(BaseModel):
     source_document_version_id: str | None = None
     source_page: int | None = None
     source_quote: str | None = None
+    source_image_asset_id: str | None = None
+    source_image_url: str | None = None
+    source_context_image_url: str | None = None
+    source_section_title: str | None = None
+    generation_provider: str | None = None
+    generation_model: str | None = None
+    generation_prompt_version: str | None = None
+    generation_time: datetime | None = None
     is_ai_generated: bool = False
     manually_modified: bool = False
     knowledge_point_ids: list[str] = []

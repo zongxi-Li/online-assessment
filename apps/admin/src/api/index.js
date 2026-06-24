@@ -103,6 +103,9 @@ export const approveDocumentImageAsset = (id) => request.post(`/admin/documents/
 export const rejectDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/reject`)
 export const rebuildDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/rebuild`, {}, { timeout: 120000 })
 export const deleteDocumentImageAsset = (id) => request.delete(`/admin/documents/image-assets/${id}`)
+export const generateImageQuestion = (data) => request.post('/admin/image-questions/generate', data, { timeout: 180000 })
+export const publishImageQuestion = (id, data = {}) => request.post(`/admin/image-questions/${id}/publish`, data)
+export const rejectImageQuestion = (id, data = {}) => request.post(`/admin/image-questions/${id}/reject`, data)
 
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')
