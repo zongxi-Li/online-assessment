@@ -3,7 +3,7 @@
 使用说明：
 
 - 每个阶段结束时更新“结果”和“证据”。
-- 结果只能填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
+- 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
 ## 阶段 0：基线
@@ -13,7 +13,7 @@
 | B-01 | 已检查 Git 状态和用户未提交修改 | PASS | `git status --short`；开始时仅任务控制文件新增 |
 | B-02 | 已明确后端启动方式 | PASS | `docker compose up -d --build`；`docker compose ps` |
 | B-03 | 已明确管理端启动方式 | PASS | `cd apps/admin && npm run build` |
-| B-04 | 已明确小程序启动或构建方式 | PASS | `apps/mp/project.config.json`；微信开发者工具打开 `apps/mp`；`node --check` 静态检查 |
+| B-04 | 已明确小程序启动或构建方式 | PASS | 微信开发者工具打开 `apps/mp`；`node --check` 静态检查 |
 | B-05 | 已执行基线测试和构建 | PASS | `pytest: 59 passed`；`ruff: All checks passed`；`npm run build: PASS` |
 | B-06 | 已明确认证、权限、MinIO、任务系统、题库接入点 | PASS | `docs/image-question-baseline.md` |
 | B-07 | 已生成基线报告 | PASS | `docs/image-question-baseline.md` |
@@ -22,17 +22,17 @@
 
 | 编号 | 验收项 | 结果 | 证据 |
 |---|---|---|---|
-| A-01 | 可逐页获取内嵌图片和 PDF 坐标 | NOT_RUN | |
-| A-02 | raw 使用直接提取原图 | NOT_RUN | |
-| A-03 | 可生成 context 和 thumbnail | NOT_RUN | |
-| A-04 | 可过滤小图标、文字条和整页扫描图 | NOT_RUN | |
-| A-05 | 可提取标题和 nearby_text | NOT_RUN | |
-| A-06 | SHA-256 与 pHash 可用 | NOT_RUN | |
-| A-07 | 重复解析幂等 | NOT_RUN | |
-| A-08 | A28 前 3 页提取主要产品照片 | NOT_RUN | |
-| A-09 | A28 第 4 页不产生错误产品照片 | NOT_RUN | |
-| A-10 | 数据库迁移可以从空库执行 | NOT_RUN | |
-| A-11 | 单页失败不影响其他页面 | NOT_RUN | |
+| A-01 | 可逐页获取内嵌图片和 PDF 坐标 | PASS | `extract_document_images()` 使用 PyMuPDF `page.get_images(full=True)`、`page.get_image_rects(xref)`；`test_extract_pdf_embedded_images_and_keep_idempotent_assets` |
+| A-02 | raw 使用直接提取原图 | PASS | `pdf_doc.extract_image(xref)` 写入 `raw_object_key`；测试断言 raw key 与尺寸 |
+| A-03 | 可生成 context 和 thumbnail | PASS | `_render_context_png()`、`_thumbnail_jpeg()`；测试断言 `context_object_key` 和 `thumbnail_object_key` |
+| A-04 | 可过滤小图标、文字条和整页扫描图 | PASS | `filter_image_candidate()`；`test_channel_a_filter_rejects_decorative_images` |
+| A-05 | 可提取标题和 nearby_text | PASS | `associate_nearby_text()`；测试断言标题 `2.1 Inspection image` 和附近文字 |
+| A-06 | SHA-256 与 pHash 可用 | PASS | `sha256` 与 `perceptual_hash` 入库；测试断言长度 |
+| A-07 | 重复解析幂等 | PASS | 同一资料重复 POST 提取后资产数量仍为 1，资产 ID 不变 |
+| A-08 | A28 前 3 页提取主要产品照片 | PASS | 只读脚本统计：第 1 页接受 4 张，第 2 页接受 5 张，第 3 页接受 5 张 |
+| A-09 | A28 第 4 页不产生错误产品照片 | PASS | 只读脚本统计：第 4 页内嵌图 0，接受 0 |
+| A-10 | 数据库迁移可以从空库执行 | PASS | 临时 PostgreSQL 库 `smartexam_stage1_empty` 执行 `alembic upgrade head` 到 `0015 (head)` |
+| A-11 | 单页失败不影响其他页面 | PASS | `test_single_page_failure_does_not_stop_other_pages`：第 1 页 `FAILED`，第 2 页 `SUCCEEDED` |
 
 ## 阶段 2：审核工作台
 

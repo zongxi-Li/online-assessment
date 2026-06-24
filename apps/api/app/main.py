@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import (
     auth_router,
     content_router,
+    document_images_router,
     document_questions_router,
     exam_router,
     exam_tasks_router,
@@ -66,6 +67,7 @@ routers = [
     (content_router, "/api"),
     (training_router, "/api"),
     (question_router, "/api"),
+    (document_images_router, "/api"),
     (document_questions_router, "/api"),
     (paper_router, "/api"),
     (paper_versions_router, "/api"),

@@ -65,3 +65,19 @@ async def remove_object(storage_key: str) -> None:
         _test_objects.pop(storage_key, None)
         return
     await asyncio.to_thread(_client().remove_object, settings.MINIO_BUCKET, storage_key)
+
+
+async def presigned_get_object(storage_key: str, expires_seconds: int = 3600) -> str:
+    if settings.APP_ENV == "test":
+        return f"memory://{storage_key}"
+
+    def sign() -> str:
+        from datetime import timedelta
+
+        return _client().presigned_get_object(
+            settings.MINIO_BUCKET,
+            storage_key,
+            expires=timedelta(seconds=expires_seconds),
+        )
+
+    return await asyncio.to_thread(sign)

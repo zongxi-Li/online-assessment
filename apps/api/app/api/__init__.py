@@ -2,6 +2,7 @@
 
 from app.api.auth import router as auth_router
 from app.api.content import router as content_router
+from app.api.document_images import router as document_images_router
 from app.api.document_questions import router as document_questions_router
 from app.api.exam import router as exam_router
 from app.api.exam_tasks import router as exam_tasks_router
@@ -32,6 +33,7 @@ __all__ = [
     "workforce_router",
     "training_router",
     "document_questions_router",
+    "document_images_router",
     "paper_versions_router",
     "statistics_router",
 ]

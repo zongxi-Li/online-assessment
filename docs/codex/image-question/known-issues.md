@@ -16,7 +16,7 @@
 
 | 编号 | 阶段 | 状态 | 问题 | 错误摘要 | 根因判断 | 第一次修复 | 第一次结果 | 第二次修复 | 第二次结果 | 影响范围 | 临时规避 | 后续建议 |
 |---|---:|---|---|---|---|---|---|---|---|---|---|---|
-| IQ-0001 | 0 | OPEN | 旧学习/阅卷接口仍引用已清理旧表 | `learning.py`、`grading.py`、旧 `paper.py` 仍引用 `wrong_questions`、`favorite_questions`、`grading_tasks`、`submissions`、`paper_items` 等表；这些表已在 `0014` 后不存在 | 旧教育/练习链路代码未随废表清理同步删除或下线；当前自动化测试和主前端菜单未覆盖这些接口 | 未执行，阶段 0 只做基线审计 | NOT_RUN | 未执行 | NOT_RUN | 调用旧学习/阅卷接口可能 500；当前图片题阶段 1 不依赖 | 阶段 1 避免复用旧学习/阅卷接口；图片题接入当前 `questions`、`paper_versions`、`exam_tasks` 主链路 | 后续应删除旧路由或补迁移恢复所需表，并补充覆盖测试 |
+| IQ-0001 | 0 | OPEN | 旧学习/阅卷接口仍引用已清理旧表 | `learning.py`、`grading.py`、旧 `paper.py` 仍引用 `wrong_questions`、`favorite_questions`、`grading_tasks`、`submissions`、`paper_items` 等表；这些表已在 `0014` 后不存在 | 旧教育/练习链路代码未随废表清理同步删除或下线；当前自动化测试和主前端菜单未覆盖这些接口 | 未执行，阶段 0 只做基线审计 | NOT_RUN | 未执行 | NOT_RUN | 调用旧学习/阅卷接口可能 500；当前图片题阶段 1 不依赖 | 图片题接入当前 `questions`、`paper_versions`、`exam_tasks` 主链路，避免复用旧学习/阅卷接口 | 后续应删除旧路由或补迁移恢复所需表，并补充覆盖测试 |
 
 状态可使用：
 

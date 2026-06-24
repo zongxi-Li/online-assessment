@@ -1,0 +1,456 @@
+"""Channel A PDF embedded image extraction service."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from io import BytesIO
+from typing import Any
+
+from fastapi import HTTPException
+from PIL import Image, UnidentifiedImageError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.content import Document
+from app.models.document_image import DocumentImageAsset, DocumentPageExtraction
+from app.models.identity import User
+from app.services.storage_service import get_object, presigned_get_object, put_object
+
+
+@dataclass(frozen=True)
+class ImageExtractionLimits:
+    min_width: int = 80
+    min_height: int = 80
+    min_area: int = 10_000
+    min_display_area: float = 2_000
+    min_short_edge: int = 60
+    max_aspect_ratio: float = 12.0
+    max_page_coverage: float = 0.92
+    min_display_to_raw_ratio: float = 0.02
+
+
+@dataclass(frozen=True)
+class ImageCandidate:
+    xref: int
+    page_number: int
+    bbox: tuple[float, float, float, float]
+    raw: bytes
+    extension: str
+    width: int
+    height: int
+    sha256: str
+    perceptual_hash: str | None
+    duplicate_ref_count: int
+
+
+@dataclass(frozen=True)
+class ExtractedContext:
+    section_title: str | None
+    nearby_text: str | None
+
+
+def _sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def _normalize_extension(extension: str | None) -> str:
+    ext = (extension or "bin").lower().lstrip(".")
+    if ext == "jpg":
+        return "jpeg"
+    if ext not in {"jpeg", "png", "webp", "bmp", "tiff"}:
+        return "png"
+    return ext
+
+
+def perceptual_hash(content: bytes) -> str | None:
+    try:
+        with Image.open(BytesIO(content)) as image:
+            image = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+            pixels = list(image.getdata())
+    except (UnidentifiedImageError, OSError):
+        return None
+    bits = []
+    for row in range(8):
+        start = row * 9
+        for col in range(8):
+            bits.append(1 if pixels[start + col] > pixels[start + col + 1] else 0)
+    value = 0
+    for bit in bits:
+        value = (value << 1) | bit
+    return f"{value:016x}"
+
+
+def _raw_size(content: bytes, fallback_width: int, fallback_height: int) -> tuple[int, int]:
+    try:
+        with Image.open(BytesIO(content)) as image:
+            return image.width, image.height
+    except (UnidentifiedImageError, OSError):
+        return fallback_width, fallback_height
+
+
+def filter_image_candidate(
+    *,
+    width: int,
+    height: int,
+    bbox: tuple[float, float, float, float],
+    page_width: float,
+    page_height: float,
+    limits: ImageExtractionLimits | None = None,
+) -> tuple[bool, str | None]:
+    limits = limits or ImageExtractionLimits()
+    if width < limits.min_width or height < limits.min_height:
+        return False, "raw_dimension_too_small"
+    area = width * height
+    if area < limits.min_area:
+        return False, "raw_area_too_small"
+    short_edge = min(width, height)
+    if short_edge < limits.min_short_edge:
+        return False, "short_edge_too_small"
+    aspect_ratio = max(width / max(height, 1), height / max(width, 1))
+    if aspect_ratio > limits.max_aspect_ratio:
+        return False, "aspect_ratio_too_large"
+
+    x0, y0, x1, y1 = bbox
+    display_width = max(0.0, x1 - x0)
+    display_height = max(0.0, y1 - y0)
+    display_area = display_width * display_height
+    if display_area < limits.min_display_area:
+        return False, "display_area_too_small"
+    page_area = max(page_width * page_height, 1.0)
+    if display_area / page_area > limits.max_page_coverage:
+        return False, "nearly_whole_page"
+    if min(display_width, display_height) <= 8:
+        return False, "slim_text_strip"
+    if display_area / max(area, 1) < limits.min_display_to_raw_ratio:
+        return False, "decorative_or_tiny_display"
+    return True, None
+
+
+def _clean_text(text: str) -> str:
+    return " ".join(text.replace("\n", " ").split())
+
+
+def _is_noise_text(text: str) -> bool:
+    cleaned = _clean_text(text)
+    if not cleaned:
+        return True
+    lowered = cleaned.lower()
+    if lowered in {"page", "version"}:
+        return True
+    if len(cleaned) > 120 and any(key in cleaned for key in ("有限公司", "文件编号", "受控状态", "版本")):
+        return True
+    return False
+
+
+def associate_nearby_text(page: Any, bbox: tuple[float, float, float, float]) -> ExtractedContext:
+    x0, y0, x1, y1 = bbox
+    blocks = []
+    for block in page.get_text("blocks"):
+        if len(block) < 5:
+            continue
+        bx0, by0, bx1, by1, text = block[:5]
+        cleaned = _clean_text(str(text))
+        if _is_noise_text(cleaned):
+            continue
+        blocks.append((float(bx0), float(by0), float(bx1), float(by1), cleaned))
+
+    above = [b for b in blocks if b[3] <= y0 and (b[2] >= x0 - 50 and b[0] <= x1 + 50)]
+    above.sort(key=lambda b: (y0 - b[3], abs(((b[0] + b[2]) / 2) - ((x0 + x1) / 2))))
+    section_title = above[0][4][:500] if above else None
+
+    vertical_margin = max(24.0, (y1 - y0) * 0.25)
+    nearby = []
+    for block in blocks:
+        bx0, by0, bx1, by1, text = block
+        overlaps_vertical = by1 >= y0 - vertical_margin and by0 <= y1 + vertical_margin
+        close_below = by0 >= y1 and by0 - y1 <= 90
+        close_above = by1 <= y0 and y0 - by1 <= 90
+        intersects_horizontal = bx1 >= x0 - 140 and bx0 <= x1 + 140
+        if (overlaps_vertical or close_below or close_above) and intersects_horizontal:
+            nearby.append((by0, bx0, text))
+    nearby.sort(key=lambda item: (item[0], item[1]))
+    unique_texts = []
+    for _, _, text in nearby:
+        if text == section_title:
+            continue
+        if text not in unique_texts:
+            unique_texts.append(text)
+    return ExtractedContext(section_title=section_title, nearby_text="\n".join(unique_texts)[:2000] or None)
+
+
+def _thumbnail_jpeg(raw: bytes) -> bytes:
+    with Image.open(BytesIO(raw)) as image:
+        image.thumbnail((360, 360), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        image.convert("RGB").save(output, format="JPEG", quality=85, optimize=True)
+        return output.getvalue()
+
+
+def _render_context_png(page: Any, bbox: tuple[float, float, float, float]) -> bytes:
+    import fitz
+
+    x0, y0, x1, y1 = bbox
+    padding_x = max(40.0, (x1 - x0) * 0.35)
+    padding_y = max(40.0, (y1 - y0) * 0.45)
+    page_rect = page.rect
+    clip = fitz.Rect(
+        max(page_rect.x0, x0 - padding_x),
+        max(page_rect.y0, y0 - padding_y),
+        min(page_rect.x1, x1 + padding_x),
+        min(page_rect.y1, y1 + padding_y),
+    )
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=clip, annots=False, alpha=False)
+    return pixmap.tobytes("png")
+
+
+def _candidate_from_pdf(pdf_doc: Any, page: Any, page_number: int, xref: int, rect: Any, ref_count: int) -> ImageCandidate:
+    extracted = pdf_doc.extract_image(xref)
+    raw = extracted["image"]
+    extension = _normalize_extension(extracted.get("ext"))
+    width, height = _raw_size(raw, int(extracted.get("width") or 0), int(extracted.get("height") or 0))
+    bbox = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
+    return ImageCandidate(
+        xref=xref,
+        page_number=page_number,
+        bbox=bbox,
+        raw=raw,
+        extension=extension,
+        width=width,
+        height=height,
+        sha256=_sha256(raw),
+        perceptual_hash=perceptual_hash(raw),
+        duplicate_ref_count=ref_count,
+    )
+
+
+async def _page_record(
+    db: AsyncSession,
+    *,
+    tenant_id: str,
+    document_id: str,
+    page_number: int,
+) -> DocumentPageExtraction:
+    existing = await db.scalar(
+        select(DocumentPageExtraction).where(
+            DocumentPageExtraction.document_id == document_id,
+            DocumentPageExtraction.page_number == page_number,
+        )
+    )
+    if existing:
+        return existing
+    record = DocumentPageExtraction(
+        tenant_id=tenant_id,
+        document_id=document_id,
+        page_number=page_number,
+        route="CHANNEL_A",
+        status="PENDING",
+    )
+    db.add(record)
+    await db.flush()
+    return record
+
+
+async def _existing_assets(db: AsyncSession, document_id: str) -> list[DocumentImageAsset]:
+    return (
+        await db.scalars(
+            select(DocumentImageAsset)
+            .where(DocumentImageAsset.document_id == document_id, DocumentImageAsset.deleted_at.is_(None))
+            .order_by(DocumentImageAsset.page_number, DocumentImageAsset.image_index)
+        )
+    ).all()
+
+
+async def extract_document_images(
+    db: AsyncSession,
+    *,
+    document: Document,
+    user: User,
+    force: bool = False,
+) -> dict[str, Any]:
+    if document.file_type.lower() != "pdf":
+        raise HTTPException(status_code=400, detail="当前阶段仅支持 PDF 内嵌图片提取")
+
+    existing = await _existing_assets(db, document.id)
+    if existing and not force:
+        return await document_image_summary(db, document.id)
+
+    if force:
+        for asset in existing:
+            asset.deleted_at = datetime.now(UTC)
+
+    try:
+        import fitz
+    except ImportError as exc:
+        raise HTTPException(status_code=500, detail="服务端未安装 PyMuPDF，无法提取 PDF 内嵌图片") from exc
+
+    pdf_bytes = await get_object(document.storage_key)
+    await put_object(f"documents/{document.id}/source/original.pdf", pdf_bytes, "application/pdf")
+
+    try:
+        pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"PDF 无法打开或已损坏: {exc}") from exc
+
+    accepted_total = 0
+    duplicate_hashes: dict[str, str] = {
+        asset.sha256: asset.id for asset in await _existing_assets(db, document.id) if asset.deleted_at is None
+    }
+    try:
+        document.page_count = max(document.page_count or 0, pdf_doc.page_count)
+        for page_index in range(pdf_doc.page_count):
+            page_number = page_index + 1
+            page_record = await _page_record(
+                db, tenant_id=document.tenant_id, document_id=document.id, page_number=page_number
+            )
+            page_record.status = "RUNNING"
+            page_record.error_message = None
+            try:
+                page = pdf_doc.load_page(page_index)
+                xref_to_rects: dict[int, list[Any]] = {}
+                for image in page.get_images(full=True):
+                    xref = int(image[0])
+                    rects = page.get_image_rects(xref)
+                    if rects:
+                        xref_to_rects.setdefault(xref, []).extend(rects)
+                page_record.embedded_image_count = len(xref_to_rects)
+                existing_page_indices = [
+                    asset.image_index
+                    for asset in existing
+                    if asset.page_number == page_number and asset.extraction_method == "EMBEDDED"
+                ]
+                image_index = max(existing_page_indices, default=0) if force else 0
+                accepted_on_page = 0
+                for xref, rects in xref_to_rects.items():
+                    rect = rects[0]
+                    candidate = _candidate_from_pdf(pdf_doc, page, page_number, xref, rect, len(rects))
+                    accepted, reason = filter_image_candidate(
+                        width=candidate.width,
+                        height=candidate.height,
+                        bbox=candidate.bbox,
+                        page_width=float(page.rect.width),
+                        page_height=float(page.rect.height),
+                    )
+                    if not accepted:
+                        continue
+                    if candidate.sha256 in duplicate_hashes and not force:
+                        continue
+                    image_index += 1
+                    asset_id = None
+                    while asset_id is None:
+                        from app.models.base import gen_uuid
+
+                        asset_id = gen_uuid()
+                    raw_key = f"documents/{document.id}/assets/{asset_id}/raw.{candidate.extension}"
+                    context_key = f"documents/{document.id}/assets/{asset_id}/context.png"
+                    thumbnail_key = f"documents/{document.id}/assets/{asset_id}/thumbnail.jpg"
+                    context = associate_nearby_text(page, candidate.bbox)
+                    model_metadata = {
+                        "xref": candidate.xref,
+                        "duplicate_ref_count": candidate.duplicate_ref_count,
+                        "filter_reason": reason,
+                    }
+                    asset = DocumentImageAsset(
+                        id=asset_id,
+                        tenant_id=document.tenant_id,
+                        document_id=document.id,
+                        page_number=page_number,
+                        image_index=image_index,
+                        extraction_method="EMBEDDED",
+                        section_title=context.section_title,
+                        nearby_text=context.nearby_text,
+                        bbox_pdf=json.dumps([round(v, 2) for v in candidate.bbox]),
+                        raw_object_key=raw_key,
+                        context_object_key=context_key,
+                        thumbnail_object_key=thumbnail_key,
+                        width=candidate.width,
+                        height=candidate.height,
+                        sha256=candidate.sha256,
+                        perceptual_hash=candidate.perceptual_hash,
+                        detection_confidence=1.0,
+                        review_status="PENDING",
+                        model_metadata=json.dumps(model_metadata, ensure_ascii=False),
+                    )
+                    db.add(asset)
+                    await put_object(raw_key, candidate.raw, f"image/{candidate.extension}")
+                    await put_object(context_key, _render_context_png(page, candidate.bbox), "image/png")
+                    await put_object(thumbnail_key, _thumbnail_jpeg(candidate.raw), "image/jpeg")
+                    duplicate_hashes[candidate.sha256] = asset_id
+                    accepted_on_page += 1
+                    accepted_total += 1
+                page_record.accepted_image_count = accepted_on_page
+                page_record.status = "SUCCEEDED" if accepted_on_page else "EMPTY"
+            except Exception as exc:
+                page_record.status = "FAILED"
+                page_record.error_message = str(exc)[:2000]
+        await db.flush()
+    finally:
+        pdf_doc.close()
+
+    summary = await document_image_summary(db, document.id)
+    summary["accepted_total"] = accepted_total
+    return summary
+
+
+async def document_image_summary(db: AsyncSession, document_id: str) -> dict[str, Any]:
+    pages = (
+        await db.scalars(
+            select(DocumentPageExtraction)
+            .where(DocumentPageExtraction.document_id == document_id)
+            .order_by(DocumentPageExtraction.page_number)
+        )
+    ).all()
+    assets = await _existing_assets(db, document_id)
+    return {
+        "document_id": document_id,
+        "page_count": len(pages),
+        "embedded_image_count": sum(page.embedded_image_count for page in pages),
+        "accepted_image_count": len(assets),
+        "pages": [page_extraction_out(page) for page in pages],
+        "assets": [await image_asset_out(asset) for asset in assets],
+    }
+
+
+def page_extraction_out(page: DocumentPageExtraction) -> dict[str, Any]:
+    return {
+        "id": page.id,
+        "document_id": page.document_id,
+        "page_number": page.page_number,
+        "route": page.route,
+        "status": page.status,
+        "embedded_image_count": page.embedded_image_count,
+        "accepted_image_count": page.accepted_image_count,
+        "error_message": page.error_message,
+        "created_at": page.created_at,
+        "updated_at": page.updated_at,
+    }
+
+
+async def image_asset_out(asset: DocumentImageAsset) -> dict[str, Any]:
+    return {
+        "id": asset.id,
+        "document_id": asset.document_id,
+        "page_number": asset.page_number,
+        "image_index": asset.image_index,
+        "extraction_method": asset.extraction_method,
+        "section_title": asset.section_title,
+        "nearby_text": asset.nearby_text,
+        "bbox_pdf": json.loads(asset.bbox_pdf or "[]"),
+        "width": asset.width,
+        "height": asset.height,
+        "sha256": asset.sha256,
+        "perceptual_hash": asset.perceptual_hash,
+        "detection_confidence": asset.detection_confidence,
+        "review_status": asset.review_status,
+        "raw_object_key": asset.raw_object_key,
+        "context_object_key": asset.context_object_key,
+        "thumbnail_object_key": asset.thumbnail_object_key,
+        "raw_url": await presigned_get_object(asset.raw_object_key),
+        "context_url": await presigned_get_object(asset.context_object_key),
+        "thumbnail_url": await presigned_get_object(asset.thumbnail_object_key),
+        "model_metadata": json.loads(asset.model_metadata or "{}"),
+        "created_at": asset.created_at,
+        "updated_at": asset.updated_at,
+    }
