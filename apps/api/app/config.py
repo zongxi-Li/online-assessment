@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     PDF_PARSE_MODE: str = "auto"  # auto/text/ocr
     PDF_OCR_SCALE: float = 2.5
     PDF_OCR_LANG: str = "chi_sim+eng"
+    DOCUMENT_IMAGE_RENDER_DPI: int = 220
+    DOCUMENT_IMAGE_MAX_PAGES: int = 300
+    DOCUMENT_IMAGE_MAX_PIXELS: int = 25_000_000
 
     # 考试
     EXAM_SAVE_INTERVAL_SECONDS: int = 5

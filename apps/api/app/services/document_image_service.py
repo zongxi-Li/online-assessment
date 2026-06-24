@@ -10,14 +10,17 @@ from io import BytesIO
 from typing import Any
 
 from fastapi import HTTPException
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.content import Document
 from app.models.document_image import DocumentImageAsset, DocumentPageExtraction
 from app.models.identity import User
 from app.services.storage_service import get_object, presigned_get_object, put_object
+
+Image.MAX_IMAGE_PIXELS = settings.DOCUMENT_IMAGE_MAX_PIXELS
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,16 @@ class ImageCandidate:
 class ExtractedContext:
     section_title: str | None
     nearby_text: str | None
+
+
+@dataclass(frozen=True)
+class LayoutBox:
+    label: str
+    confidence: float
+    pixel_bbox: tuple[int, int, int, int]
+    pdf_bbox: tuple[float, float, float, float]
+    model_name: str = "pil-non-white-layout"
+    model_version: str = "1"
 
 
 def _sha256(content: bytes) -> str:
@@ -250,6 +263,83 @@ def _render_crop_png(page: Any, bbox: tuple[float, float, float, float]) -> tupl
     return pixmap.tobytes("png"), pixmap.width, pixmap.height
 
 
+def _render_page_image(page: Any, dpi: int | None = None) -> tuple[bytes, Image.Image, tuple[float, float]]:
+    import fitz
+
+    dpi = max(180, min(300, dpi or settings.DOCUMENT_IMAGE_RENDER_DPI))
+    zoom = dpi / 72
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), annots=False, alpha=False)
+    if pixmap.width * pixmap.height > settings.DOCUMENT_IMAGE_MAX_PIXELS:
+        raise ValueError("页面渲染像素超过限制")
+    content = pixmap.tobytes("png")
+    image = Image.open(BytesIO(content)).convert("RGB")
+    return content, image, (float(page.rect.width) / image.width, float(page.rect.height) / image.height)
+
+
+def _pixel_bbox_to_pdf(
+    pixel_bbox: tuple[int, int, int, int],
+    scale: tuple[float, float],
+) -> tuple[float, float, float, float]:
+    sx, sy = scale
+    x0, y0, x1, y1 = pixel_bbox
+    return x0 * sx, y0 * sy, x1 * sx, y1 * sy
+
+
+def _detect_main_layout_box(page_image: Image.Image, scale: tuple[float, float]) -> LayoutBox | None:
+    gray = ImageOps.grayscale(page_image)
+    mask = gray.point(lambda value: 255 if value < 245 else 0)
+    bbox = mask.getbbox()
+    if bbox is None:
+        return None
+    x0, y0, x1, y1 = bbox
+    padding = max(8, int(min(page_image.width, page_image.height) * 0.015))
+    x0 = max(0, x0 - padding)
+    y0 = max(0, y0 - padding)
+    x1 = min(page_image.width, x1 + padding)
+    y1 = min(page_image.height, y1 + padding)
+    width = x1 - x0
+    height = y1 - y0
+    if width < 80 or height < 80:
+        return None
+    coverage = (width * height) / max(page_image.width * page_image.height, 1)
+    if coverage > 0.96:
+        margin_x = int(page_image.width * 0.06)
+        margin_y = int(page_image.height * 0.08)
+        x0, y0, x1, y1 = margin_x, margin_y, page_image.width - margin_x, page_image.height - margin_y
+    pixel_bbox = (x0, y0, x1, y1)
+    return LayoutBox(label="IMAGE", confidence=0.72, pixel_bbox=pixel_bbox, pdf_bbox=_pixel_bbox_to_pdf(pixel_bbox, scale))
+
+
+def _ocr_page_text(page_image: Image.Image, *, enabled: bool = True) -> tuple[str | None, float | None, str | None]:
+    if not enabled:
+        return None, None, None
+    try:
+        import pytesseract
+
+        text = pytesseract.image_to_string(page_image, lang="chi_sim+eng", config="--psm 6")
+    except Exception as exc:
+        return None, None, f"OCR_FAILED: {exc}"
+    cleaned = _clean_text(text)
+    if not cleaned:
+        return None, None, None
+    return cleaned[:2000], 0.6, None
+
+
+def _split_ocr_context(text: str | None) -> ExtractedContext:
+    if not text:
+        return ExtractedContext(section_title=None, nearby_text=None)
+    parts = [part.strip() for part in re_split_context(text) if part.strip()]
+    if not parts:
+        return ExtractedContext(section_title=None, nearby_text=None)
+    title = parts[0][:500]
+    nearby = "\n".join(parts[1:])[:2000] if len(parts) > 1 else text[:2000]
+    return ExtractedContext(section_title=title, nearby_text=nearby or None)
+
+
+def re_split_context(text: str) -> list[str]:
+    return [part for part in text.replace("。", "\n").replace("；", "\n").splitlines()]
+
+
 def _candidate_from_pdf(pdf_doc: Any, page: Any, page_number: int, xref: int, rect: Any, ref_count: int) -> ImageCandidate:
     extracted = pdf_doc.extract_image(xref)
     raw = extracted["image"]
@@ -268,6 +358,76 @@ def _candidate_from_pdf(pdf_doc: Any, page: Any, page_number: int, xref: int, re
         perceptual_hash=perceptual_hash(raw),
         duplicate_ref_count=ref_count,
     )
+
+
+async def _create_layout_detection_asset(
+    db: AsyncSession,
+    *,
+    document: Document,
+    page: Any,
+    page_number: int,
+    image_index: int,
+    page_image: Image.Image,
+    page_png: bytes,
+    layout_box: LayoutBox,
+    ocr_context: ExtractedContext,
+    ocr_warning: str | None,
+) -> DocumentImageAsset:
+    from app.models.base import gen_uuid
+
+    asset_id = gen_uuid()
+    x0, y0, x1, y1 = layout_box.pixel_bbox
+    crop = page_image.crop((x0, y0, x1, y1)).convert("RGB")
+    raw_output = BytesIO()
+    crop.save(raw_output, format="JPEG", quality=91, optimize=True)
+    raw = raw_output.getvalue()
+    context = _render_context_png(page, layout_box.pdf_bbox)
+    thumbnail = _thumbnail_jpeg_from_image(crop)
+    raw_key = f"documents/{document.id}/assets/{asset_id}/raw.jpg"
+    context_key = f"documents/{document.id}/assets/{asset_id}/context.png"
+    thumbnail_key = f"documents/{document.id}/assets/{asset_id}/thumbnail.jpg"
+    page_key = f"documents/{document.id}/pages/page_{page_number}.png"
+    await put_object(page_key, page_png, "image/png")
+    await put_object(raw_key, raw, "image/jpeg")
+    await put_object(context_key, context, "image/png")
+    await put_object(thumbnail_key, thumbnail, "image/jpeg")
+    metadata = {
+        "layout_box": {
+            "label": layout_box.label,
+            "confidence": layout_box.confidence,
+            "pixel_bbox": list(layout_box.pixel_bbox),
+            "pdf_bbox": [round(value, 2) for value in layout_box.pdf_bbox],
+            "model_name": layout_box.model_name,
+            "model_version": layout_box.model_version,
+        },
+        "page_render_object_key": page_key,
+        "ocr_warning": ocr_warning,
+        "route": "CHANNEL_B",
+    }
+    asset = DocumentImageAsset(
+        id=asset_id,
+        tenant_id=document.tenant_id,
+        document_id=document.id,
+        page_number=page_number,
+        image_index=image_index,
+        extraction_method="LAYOUT_DETECTION",
+        section_title=ocr_context.section_title,
+        nearby_text=ocr_context.nearby_text,
+        bbox_pdf=json.dumps([round(v, 2) for v in layout_box.pdf_bbox]),
+        raw_object_key=raw_key,
+        context_object_key=context_key,
+        thumbnail_object_key=thumbnail_key,
+        width=crop.width,
+        height=crop.height,
+        sha256=_sha256(raw),
+        perceptual_hash=perceptual_hash(raw),
+        detection_confidence=layout_box.confidence,
+        review_status="PENDING",
+        model_metadata=json.dumps(metadata, ensure_ascii=False),
+    )
+    db.add(asset)
+    await db.flush()
+    return asset
 
 
 async def _page_record(
@@ -337,6 +497,13 @@ async def extract_document_images(
         pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"PDF 无法打开或已损坏: {exc}") from exc
+    if pdf_doc.is_encrypted:
+        pdf_doc.close()
+        raise HTTPException(status_code=422, detail="PDF 已加密，无法提取图片")
+    if pdf_doc.page_count > settings.DOCUMENT_IMAGE_MAX_PAGES:
+        page_count = pdf_doc.page_count
+        pdf_doc.close()
+        raise HTTPException(status_code=413, detail=f"PDF 页数 {page_count} 超过限制 {settings.DOCUMENT_IMAGE_MAX_PAGES}")
 
     accepted_total = 0
     duplicate_hashes: dict[str, str] = {
@@ -367,6 +534,7 @@ async def extract_document_images(
                 ]
                 image_index = max(existing_page_indices, default=0) if force else 0
                 accepted_on_page = 0
+                has_whole_page_visual = False
                 for xref, rects in xref_to_rects.items():
                     rect = rects[0]
                     candidate = _candidate_from_pdf(pdf_doc, page, page_number, xref, rect, len(rects))
@@ -378,6 +546,8 @@ async def extract_document_images(
                         page_height=float(page.rect.height),
                     )
                     if not accepted:
+                        if reason == "nearly_whole_page":
+                            has_whole_page_visual = True
                         continue
                     if candidate.sha256 in duplicate_hashes and not force:
                         continue
@@ -424,9 +594,46 @@ async def extract_document_images(
                     duplicate_hashes[candidate.sha256] = asset_id
                     accepted_on_page += 1
                     accepted_total += 1
-                page_record.accepted_image_count = accepted_on_page
-                page_record.status = "SUCCEEDED" if accepted_on_page else "EMPTY"
+                if accepted_on_page:
+                    page_record.route = "CHANNEL_A"
+                    page_record.accepted_image_count = accepted_on_page
+                    page_record.status = "SUCCEEDED"
+                else:
+                    page_text = _clean_text(page.get_text("text") or "")
+                    page_png, page_image, scale = _render_page_image(page)
+                    layout_box = _detect_main_layout_box(page_image, scale)
+                    if layout_box and (has_whole_page_visual or not page_text):
+                        ocr_text, ocr_confidence, ocr_warning = _ocr_page_text(page_image, enabled=not page_text)
+                        context = associate_nearby_text(page, layout_box.pdf_bbox) if page_text else _split_ocr_context(ocr_text)
+                        image_index += 1
+                        asset = await _create_layout_detection_asset(
+                            db,
+                            document=document,
+                            page=page,
+                            page_number=page_number,
+                            image_index=image_index,
+                            page_image=page_image,
+                            page_png=page_png,
+                            layout_box=layout_box,
+                            ocr_context=context,
+                            ocr_warning=ocr_warning,
+                        )
+                        if ocr_confidence is not None:
+                            metadata = json.loads(asset.model_metadata or "{}")
+                            metadata["ocr_confidence"] = ocr_confidence
+                            asset.model_metadata = json.dumps(metadata, ensure_ascii=False)
+                        duplicate_hashes[asset.sha256] = asset.id
+                        accepted_on_page = 1
+                        accepted_total += 1
+                        page_record.route = "CHANNEL_B"
+                        page_record.accepted_image_count = accepted_on_page
+                        page_record.status = "SUCCEEDED"
+                    else:
+                        page_record.route = "EMPTY"
+                        page_record.accepted_image_count = 0
+                        page_record.status = "EMPTY"
             except Exception as exc:
+                page_record.route = "FAILED"
                 page_record.status = "FAILED"
                 page_record.error_message = str(exc)[:2000]
         await db.flush()
@@ -447,11 +654,19 @@ async def document_image_summary(db: AsyncSession, document_id: str) -> dict[str
         )
     ).all()
     assets = await _existing_assets(db, document_id)
+    route_counts = {
+        "CHANNEL_A": sum(1 for page in pages if page.route == "CHANNEL_A" and page.status == "SUCCEEDED"),
+        "CHANNEL_B": sum(1 for page in pages if page.route == "CHANNEL_B" and page.status == "SUCCEEDED"),
+        "EMPTY": sum(1 for page in pages if page.status == "EMPTY"),
+        "FAILED": sum(1 for page in pages if page.status == "FAILED"),
+    }
     return {
         "document_id": document_id,
         "page_count": len(pages),
         "embedded_image_count": sum(page.embedded_image_count for page in pages),
         "accepted_image_count": len(assets),
+        "approved_image_count": sum(1 for asset in assets if asset.review_status == "APPROVED"),
+        "route_counts": route_counts,
         "pages": [page_extraction_out(page) for page in pages],
         "assets": [await image_asset_out(asset) for asset in assets],
     }
@@ -479,7 +694,10 @@ async def render_document_page_preview(
         key = f"documents/{document.id}/pages/{page_number}/preview.png"
         if force:
             await put_object(key, b"", "image/png")
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), annots=False, alpha=False)
+        zoom = max(180, min(300, settings.DOCUMENT_IMAGE_RENDER_DPI)) / 72
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), annots=False, alpha=False)
+        if pixmap.width * pixmap.height > settings.DOCUMENT_IMAGE_MAX_PIXELS:
+            raise HTTPException(status_code=413, detail="页面预览像素超过限制")
         content = pixmap.tobytes("png")
         await put_object(key, content, "image/png")
         return {

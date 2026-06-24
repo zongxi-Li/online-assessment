@@ -4,7 +4,7 @@ import json
 from io import BytesIO
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select
 
 from app.core.security import hash_password
@@ -32,6 +32,42 @@ def _pdf_with_embedded_image(page_count: int = 1) -> bytes:
         page.insert_text((330, 150), "Check connector orientation and the locking tab before assembly.", fontsize=11)
         rect = fitz.Rect(72, 120, 312, 300)
         page.insert_image(rect, stream=_png_bytes())
+    content = doc.write()
+    doc.close()
+    return content
+
+
+def _scan_page_png(text: str = "Connector orientation check before assembly") -> bytes:
+    image = Image.new("RGB", (1200, 1600), "white")
+    draw = ImageDraw.Draw(image)
+    try:
+        font_title = ImageFont.truetype("DejaVuSans.ttf", 52)
+        font_body = ImageFont.truetype("DejaVuSans.ttf", 42)
+    except OSError:
+        font_title = ImageFont.load_default()
+        font_body = ImageFont.load_default()
+    draw.text((120, 120), "Inspection photo", fill="black", font=font_title)
+    draw.rectangle((180, 340, 940, 980), outline="black", width=8, fill=(230, 238, 246))
+    draw.rectangle((350, 520, 760, 760), outline=(20, 80, 150), width=10, fill=(180, 210, 240))
+    draw.text((120, 1120), text, fill="black", font=font_body)
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
+def _mixed_channel_pdf() -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 82), "1. Standard embedded image", fontsize=14)
+    page.insert_text((330, 150), "Check connector orientation and the locking tab before assembly.", fontsize=11)
+    page.insert_image(fitz.Rect(72, 120, 312, 300), stream=_png_bytes())
+
+    scanned = doc.new_page(width=595, height=842)
+    scanned.insert_image(scanned.rect, stream=_scan_page_png())
+
+    doc.new_page(width=595, height=842)
     content = doc.write()
     doc.close()
     return content
@@ -139,6 +175,84 @@ async def test_single_page_failure_does_not_stop_other_pages(auth_client, monkey
     pages = extracted.json()["data"]["summary"]["pages"]
     assert [page["status"] for page in pages] == ["FAILED", "SUCCEEDED"]
     assert extracted.json()["data"]["summary"]["accepted_image_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_channel_b_routes_scanned_and_mixed_pdf(auth_client):
+    health = await auth_client.get("/api/admin/documents/layout-worker/health")
+    assert health.status_code == 200, health.text
+    assert health.json()["data"]["mode"] == "cpu-fallback"
+
+    workshop = await auth_client.post("/api/workshops", json={"name": "Image Channel B", "code": "IMG-B"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "Mixed channel PDF", "parse_immediately": "false"},
+        files={"file": ("mixed-channel.pdf", _mixed_channel_pdf(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    document_id = upload.json()["data"]["document"]["id"]
+
+    extracted = await auth_client.post(f"/api/admin/documents/{document_id}/extract-images", json={})
+    assert extracted.status_code == 200, extracted.text
+    summary = extracted.json()["data"]["summary"]
+    assert summary["route_counts"] == {"CHANNEL_A": 1, "CHANNEL_B": 1, "EMPTY": 1, "FAILED": 0}
+    routes = [page["route"] for page in summary["pages"]]
+    statuses = [page["status"] for page in summary["pages"]]
+    assert routes == ["CHANNEL_A", "CHANNEL_B", "EMPTY"]
+    assert statuses == ["SUCCEEDED", "SUCCEEDED", "EMPTY"]
+
+    assets = summary["assets"]
+    assert [asset["extraction_method"] for asset in assets] == ["EMBEDDED", "LAYOUT_DETECTION"]
+    layout_asset = assets[1]
+    assert layout_asset["raw_object_key"].endswith("/raw.jpg")
+    assert layout_asset["context_object_key"].endswith("/context.png")
+    assert layout_asset["thumbnail_object_key"].endswith("/thumbnail.jpg")
+    assert layout_asset["width"] > 80
+    assert layout_asset["height"] > 80
+    assert layout_asset["detection_confidence"] > 0
+    metadata = layout_asset["model_metadata"]
+    assert metadata["route"] == "CHANNEL_B"
+    assert metadata["layout_box"]["label"] == "IMAGE"
+    assert metadata["page_render_object_key"] == f"documents/{document_id}/pages/page_2.png"
+
+    approved = await auth_client.post(f"/api/admin/documents/image-assets/{layout_asset['id']}/approve")
+    assert approved.status_code == 200, approved.text
+    generated = await auth_client.post(
+        "/api/admin/image-questions/generate",
+        json={"asset_id": layout_asset["id"], "difficulty": "easy", "score": 1},
+    )
+    assert generated.status_code == 200, generated.text
+    assert generated.json()["data"]["question"]["source_image_asset_id"] == layout_asset["id"]
+
+
+@pytest.mark.asyncio
+async def test_image_extraction_rejects_broken_and_oversized_pdf(auth_client, monkeypatch):
+    from app.config import settings
+
+    workshop = await auth_client.post("/api/workshops", json={"name": "Image Guard", "code": "IMG-GUARD"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+
+    broken_upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "Broken PDF", "parse_immediately": "false"},
+        files={"file": ("broken.pdf", b"not a pdf", "application/pdf")},
+    )
+    assert broken_upload.status_code == 422
+    assert "有效的 PDF" in broken_upload.text
+
+    monkeypatch.setattr(settings, "DOCUMENT_IMAGE_MAX_PAGES", 1)
+    large_upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "Too many pages", "parse_immediately": "false"},
+        files={"file": ("too-many-pages.pdf", _pdf_with_embedded_image(page_count=2), "application/pdf")},
+    )
+    assert large_upload.status_code == 200, large_upload.text
+    large_id = large_upload.json()["data"]["document"]["id"]
+    limited = await auth_client.post(f"/api/admin/documents/{large_id}/extract-images", json={})
+    assert limited.status_code == 413
 
 
 async def _login(client, username: str, password: str) -> str:

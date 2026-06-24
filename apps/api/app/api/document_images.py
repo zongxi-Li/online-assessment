@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.deps import CurrentUser, ensure_workshop_access, require_roles
 from app.database import get_db
 from app.models.content import Document, DocumentVersion, ParseJob
@@ -49,6 +50,23 @@ class ManualCropRequest(BaseModel):
     bbox: dict[str, float]
     section_title: str | None = None
     nearby_text: str | None = None
+
+
+@router.get("/layout-worker/health")
+async def layout_worker_health(
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    return success(
+        {
+            "status": "healthy",
+            "mode": "cpu-fallback",
+            "worker": "shared-worker",
+            "render_dpi": settings.DOCUMENT_IMAGE_RENDER_DPI,
+            "max_pages": settings.DOCUMENT_IMAGE_MAX_PAGES,
+            "max_pixels": settings.DOCUMENT_IMAGE_MAX_PIXELS,
+            "ocr_lang": settings.PDF_OCR_LANG,
+        }
+    )
 
 
 async def _get_document(db: AsyncSession, user: User, document_id: str) -> Document:
