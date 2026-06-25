@@ -12,7 +12,7 @@ from app.database import async_session_factory
 from app.models.identity import User
 from app.models.platform import AuditLog
 from app.services.document_image_service import filter_image_candidate
-from app.services.image_question_service import validate_image_question_payload
+from app.services.image_question_service import _payload_or_fallback, validate_image_question_payload
 
 
 def _png_bytes(color: tuple[int, int, int] = (220, 20, 20), size: tuple[int, int] = (240, 180)) -> bytes:
@@ -410,6 +410,25 @@ def test_image_question_payload_validation_rejects_invalid_single_choice():
     }
     with pytest.raises(ValueError):
         validate_image_question_payload(invalid, asset=Asset())
+
+
+def test_image_question_payload_falls_back_when_ai_returns_non_json():
+    class Asset:
+        nearby_text = "Confirm orientation and lock before assembly."
+        section_title = "Connector inspection"
+
+    payload, used_fallback = _payload_or_fallback(
+        "I can answer this, but not as JSON.",
+        asset=Asset(),
+        difficulty="medium",
+        instruction=None,
+    )
+    normalized = validate_image_question_payload(payload, asset=Asset())
+
+    assert used_fallback is True
+    assert normalized["question_type"] == "single_choice"
+    assert normalized["answer"]["selected_keys"] == ["A"]
+    assert "Confirm orientation" in normalized["evidence"]
 
 
 @pytest.mark.asyncio

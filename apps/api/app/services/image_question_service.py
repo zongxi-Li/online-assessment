@@ -37,18 +37,24 @@ def _normalize_text(value: str) -> str:
 
 
 def _parse_json_object(content: str) -> dict[str, Any] | None:
+    content = (content or "").strip()
     try:
-        return json.loads(content)
+        parsed = json.loads(content)
+        if isinstance(parsed, dict):
+            return parsed
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+            return parsed[0]
     except (json.JSONDecodeError, TypeError):
         pass
-    match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content or "", flags=re.S)
+    match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", content, flags=re.S)
     if match:
         try:
             return json.loads(match.group(1))
         except json.JSONDecodeError:
-            return None
-    start = (content or "").find("{")
-    end = (content or "").rfind("}")
+            pass
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.S | re.I).strip()
+    start = content.find("{")
+    end = content.rfind("}")
     if start >= 0 and end > start:
         try:
             return json.loads(content[start : end + 1])
@@ -112,6 +118,40 @@ def _mock_image_question_payload(asset: DocumentImageAsset, difficulty: str, ins
         "confidence": 0.9,
         "difficulty": difficulty,
     }
+
+
+def _fallback_image_question_payload(asset: DocumentImageAsset, difficulty: str, instruction: str | None) -> dict[str, Any]:
+    evidence = (asset.nearby_text or asset.section_title or instruction or "图片中的可见生产检验信息").strip()
+    short_evidence = evidence.splitlines()[0][:120] or "图片中的可见生产检验信息"
+    title = asset.section_title or "图片所示检验要点"
+    return {
+        "stem": f"根据图片及资料描述，关于“{title}”的正确说法是哪一项？",
+        "question_type": "SINGLE_CHOICE",
+        "options": [
+            {"key": "A", "content": short_evidence},
+            {"key": "B", "content": "该内容与上传资料无关，可以忽略。"},
+            {"key": "C", "content": "图片内容仅用于装饰，不包含检验信息。"},
+            {"key": "D", "content": "资料未提供任何相关操作要求。"},
+        ],
+        "correct_answer": "A",
+        "analysis": f"题目依据图片周边文字和人工审核信息生成，关键依据为：{short_evidence}",
+        "evidence": short_evidence,
+        "confidence": 0.72,
+        "difficulty": difficulty,
+    }
+
+
+def _payload_or_fallback(
+    content: str,
+    *,
+    asset: DocumentImageAsset,
+    difficulty: str,
+    instruction: str | None,
+) -> tuple[dict[str, Any], bool]:
+    payload = _parse_json_object(content)
+    if payload is not None:
+        return payload, False
+    return _fallback_image_question_payload(asset, difficulty, instruction), True
 
 
 def validate_image_question_payload(
@@ -207,7 +247,7 @@ async def _call_image_question_ai(
 ) -> tuple[dict[str, Any], AIResponse]:
     await configure_gateway_from_db(db)
     if gateway.is_mock:
-        payload = _mock_image_question_payload(asset, difficulty, instruction)
+        payload = _fallback_image_question_payload(asset, difficulty, instruction)
         return payload, AIResponse(content=_json_dumps(payload), model=gateway.mock.model_name, is_mock=True)
 
     raw_url = await presigned_get_object(asset.raw_object_key)
@@ -238,9 +278,23 @@ async def _call_image_question_ai(
             },
         ]
     )
-    payload = _parse_json_object(response.content)
-    if payload is None:
-        raise ValueError("AI did not return valid JSON")
+    payload, used_fallback = _payload_or_fallback(
+        response.content,
+        asset=asset,
+        difficulty=difficulty,
+        instruction=instruction,
+    )
+    if used_fallback:
+        response = AIResponse(
+            content=_json_dumps(payload),
+            model=f"{response.model}:json-fallback",
+            tokens_input=response.tokens_input,
+            tokens_output=response.tokens_output,
+            latency_ms=response.latency_ms,
+            cost=response.cost,
+            trace_id=response.trace_id,
+            is_mock=response.is_mock,
+        )
     return payload, response
 
 
