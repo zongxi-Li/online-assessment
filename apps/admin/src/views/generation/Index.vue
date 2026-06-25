@@ -3,29 +3,37 @@
     <div class="page-toolbar">
       <div>
         <h2>AI 出题配置</h2>
-        <p>文本题从已解析资料生成，图片题从已发布图片题中抽取</p>
+        <p>文本题从已解析资料生成，图片题从已发布图片题中抽取，生成后进入草稿试卷。</p>
       </div>
     </div>
 
     <el-form :model="form" label-width="110px" class="generation-form">
       <el-form-item label="所属车间">
-        <el-select v-model="form.workshop_id" @change="syncDocuments">
+        <el-select v-model="form.workshop_id" placeholder="请选择车间" @change="syncDocuments">
           <el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
       </el-form-item>
+
       <el-form-item label="培训资料">
-        <el-select v-model="form.document_ids" multiple filterable>
-          <el-option v-for="item in availableDocuments" :key="item.id" :label="`${item.title} · ${item.file_version}`" :value="item.id" />
+        <el-select v-model="form.document_ids" multiple filterable placeholder="请选择已解析资料">
+          <el-option
+            v-for="item in availableDocuments"
+            :key="item.id"
+            :label="`${item.title} · ${item.file_version || '默认版本'}`"
+            :value="item.id"
+          />
         </el-select>
       </el-form-item>
+
       <el-form-item label="试卷名称">
-        <el-input v-model="form.paper_name" />
+        <el-input v-model="form.paper_name" placeholder="例如：A28 生产线检验培训试卷" />
       </el-form-item>
+
       <el-form-item label="题型配置">
         <el-table :data="form.question_types" border class="type-table">
           <el-table-column label="题型" min-width="180">
             <template #default="{ row }">
-              <el-select v-model="row.question_type">
+              <el-select v-model="row.question_type" @change="onQuestionTypeChange(row)">
                 <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </template>
@@ -49,23 +57,34 @@
               </el-select>
             </template>
           </el-table-column>
-          <el-table-column width="70">
+          <el-table-column width="70" align="center">
             <template #default="{ $index }">
-              <el-button :icon="Delete" circle text type="danger" @click="form.question_types.splice($index, 1)" />
+              <el-button
+                :icon="Delete"
+                circle
+                text
+                type="danger"
+                title="删除题型"
+                @click="form.question_types.splice($index, 1)"
+              />
             </template>
           </el-table-column>
         </el-table>
         <el-button class="add-type" :icon="Plus" @click="addType">添加题型</el-button>
+        <p class="hint">图片单选题不会调用文本生成接口，会从该资料下已发布的图片题中抽取。</p>
       </el-form-item>
+
       <el-form-item label="合格分数">
         <el-input-number v-model="form.passing_score" :min="0" :max="totalScore" />
         <span class="total-score">试卷总分 {{ totalScore }}</span>
       </el-form-item>
+
       <el-form-item label="生成设置">
         <el-checkbox v-model="form.generate_explanation">生成解析</el-checkbox>
         <el-checkbox v-model="form.shuffle_questions">打乱题目</el-checkbox>
         <el-checkbox v-model="form.shuffle_options">打乱选项</el-checkbox>
       </el-form-item>
+
       <el-form-item>
         <el-button type="primary" size="large" :loading="generating" :disabled="!canGenerate" @click="generate">
           <el-icon><MagicStick /></el-icon>
@@ -112,9 +131,17 @@ const form = reactive({
   shuffle_options: false,
 })
 
-const availableDocuments = computed(() => documents.value.filter(item => item.workshop_id === form.workshop_id && item.status === 'PARSED'))
+const availableDocuments = computed(() =>
+  documents.value.filter(item => item.workshop_id === form.workshop_id && item.status === 'PARSED'),
+)
 const totalScore = computed(() => form.question_types.reduce((sum, item) => sum + item.count * item.score, 0))
-const canGenerate = computed(() => form.workshop_id && form.document_ids.length && form.paper_name && form.question_types.length && form.passing_score <= totalScore.value)
+const canGenerate = computed(() =>
+  form.workshop_id
+  && form.document_ids.length
+  && form.paper_name
+  && form.question_types.length
+  && form.passing_score <= totalScore.value,
+)
 
 function syncDocuments() {
   form.document_ids = form.document_ids.filter(id => availableDocuments.value.some(item => item.id === id))
@@ -124,15 +151,20 @@ function addType() {
   form.question_types.push({ question_type: 'single_choice', count: 1, score: 2, difficulty: 'medium' })
 }
 
+function onQuestionTypeChange(row) {
+  if (row.question_type === 'image_single_choice') row.difficulty = 'medium'
+}
+
 function buildPayload() {
   return {
     ...form,
-    question_types: form.question_types.map(item => {
-      if (item.question_type === 'image_single_choice') {
-        return { ...item, question_type: 'single_choice', source: 'image', difficulty: 'medium' }
-      }
-      return { ...item, source: 'text' }
-    }),
+    question_types: form.question_types.map(item => ({
+      question_type: item.question_type,
+      source: item.question_type === 'image_single_choice' ? 'image' : 'text',
+      count: item.count,
+      score: item.score,
+      difficulty: item.question_type === 'image_single_choice' ? 'medium' : item.difficulty,
+    })),
   }
 }
 
@@ -156,5 +188,19 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.page-toolbar{margin-bottom:24px}h2{margin:0;font-size:22px}p{margin:6px 0 0;color:#606266}.generation-form{max-width:980px}.generation-form :deep(.el-select){width:100%}.type-table{width:100%}.add-type{margin-top:10px}.total-score{margin-left:16px;color:#606266}@media(max-width:768px){.generation-form{padding:0 12px}.generation-form :deep(.el-form-item){display:block}.generation-form :deep(.el-form-item__content){margin-left:0!important}.type-table{overflow-x:auto}}
+.page-toolbar{margin-bottom:24px}
+h2{margin:0;font-size:22px}
+p{margin:6px 0 0;color:#606266}
+.generation-form{max-width:980px}
+.generation-form :deep(.el-select){width:100%}
+.type-table{width:100%}
+.add-type{margin-top:10px}
+.hint{margin:8px 0 0;font-size:13px;color:#909399}
+.total-score{margin-left:16px;color:#606266}
+@media(max-width:768px){
+  .generation-form{padding:0 12px}
+  .generation-form :deep(.el-form-item){display:block}
+  .generation-form :deep(.el-form-item__content){margin-left:0!important}
+  .type-table{overflow-x:auto}
+}
 </style>

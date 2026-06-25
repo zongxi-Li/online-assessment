@@ -55,7 +55,13 @@ class WorkerUpdate(BaseModel):
 
 class QuestionTypeConfig(BaseModel):
     question_type: Literal[
-        "single_choice", "multiple_choice", "true_false", "fill_blank", "ordering", "scenario_choice"
+        "single_choice",
+        "image_single_choice",
+        "multiple_choice",
+        "true_false",
+        "fill_blank",
+        "ordering",
+        "scenario_choice",
     ]
     source: Literal["text", "image"] = "text"
     count: int = Field(ge=1, le=100)
@@ -64,7 +70,10 @@ class QuestionTypeConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_source(self):
-        if self.source == "image" and self.question_type != "single_choice":
+        if self.question_type == "image_single_choice":
+            self.source = "image"
+            self.difficulty = "medium"
+        if self.source == "image" and self.question_type not in {"single_choice", "image_single_choice"}:
             raise ValueError("图片题第一版仅支持单项选择题")
         return self
 

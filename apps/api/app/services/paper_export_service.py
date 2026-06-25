@@ -13,6 +13,7 @@ from docx.shared import Inches, Pt, RGBColor
 
 TYPE_LABELS = {
     "single_choice": "单项选择题",
+    "image_single_choice": "图片单选题",
     "multiple_choice": "多项选择题",
     "true_false": "判断题",
     "fill_blank": "填空题",
@@ -21,7 +22,16 @@ TYPE_LABELS = {
     "short_answer": "简答题",
 }
 
-SECTION_ORDER = tuple(TYPE_LABELS)
+SECTION_ORDER = (
+    "single_choice",
+    "image_single_choice",
+    "multiple_choice",
+    "true_false",
+    "fill_blank",
+    "ordering",
+    "scenario_choice",
+    "short_answer",
+)
 NAVY = RGBColor(31, 78, 121)
 BLUE = RGBColor(47, 117, 181)
 MUTED = RGBColor(89, 89, 89)
@@ -167,7 +177,7 @@ def _answer_text(answer: Any) -> str:
     if "blanks" in answer:
         return "；".join(str(item) for item in answer["blanks"])
     if "order" in answer:
-        return " → ".join(str(item) for item in answer["order"])
+        return " -> ".join(str(item) for item in answer["order"])
     if "reference" in answer:
         return str(answer["reference"])
     return "；".join(f"{key}: {value}" for key, value in answer.items())
@@ -177,13 +187,46 @@ def _group_questions(questions: list[dict[str, Any]]) -> list[tuple[str, list[di
     groups: dict[str, list[dict[str, Any]]] = {}
     for item in questions:
         snapshot = item.get("snapshot", {})
-        section = item.get("section_name") or TYPE_LABELS.get(snapshot.get("question_type"), "其他题型")
+        section_key = item.get("section_name") or snapshot.get("question_type")
+        section = TYPE_LABELS.get(section_key, section_key or "其他题型")
         groups.setdefault(section, []).append(item)
     order = {TYPE_LABELS[key]: index for index, key in enumerate(SECTION_ORDER)}
     return sorted(groups.items(), key=lambda pair: order.get(pair[0], len(order)))
 
 
-def build_paper_docx(paper: dict[str, Any], document_names: dict[str, str]) -> bytes:
+def _add_source_image(
+    document: Document,
+    snapshot: dict[str, Any],
+    image_blobs: dict[str, bytes | None],
+) -> None:
+    image_key = snapshot.get("source_image_object_key")
+    if not image_key:
+        return
+    caption = document.add_paragraph()
+    caption.paragraph_format.left_indent = Inches(0.28)
+    caption.paragraph_format.space_before = Pt(2)
+    caption.paragraph_format.space_after = Pt(4)
+    _set_font(caption.add_run("题目原图："), 9.5, bold=True, color=MUTED)
+    image_bytes = image_blobs.get(image_key)
+    if not image_bytes:
+        _set_font(caption.add_run("原图对象不存在或读取失败"), 9.5, color=MUTED)
+        return
+    picture = document.add_paragraph()
+    picture.paragraph_format.left_indent = Inches(0.28)
+    picture.paragraph_format.space_after = Pt(8)
+    try:
+        picture.add_run().add_picture(BytesIO(image_bytes), width=Inches(3.8))
+    except Exception:
+        _set_font(picture.add_run("原图格式无法写入 Word"), 9.5, color=MUTED)
+
+
+def build_paper_docx(
+    paper: dict[str, Any],
+    document_names: dict[str, str],
+    *,
+    image_blobs: dict[str, bytes | None] | None = None,
+) -> bytes:
+    image_blobs = image_blobs or {}
     document = Document()
     section = document.sections[0]
     section.page_width = Inches(8.5)
@@ -252,7 +295,7 @@ def build_paper_docx(paper: dict[str, Any], document_names: dict[str, str]) -> b
     identity.paragraph_format.space_before = Pt(16)
     identity.paragraph_format.space_after = Pt(10)
     identity.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _set_font(identity.add_run("姓名：________________    工号：________________    班组：________________"), 11)
+    _set_font(identity.add_run("姓名：_______________    工号：_______________    班组：_______________"), 11)
     note = document.add_paragraph()
     note.paragraph_format.space_after = Pt(12)
     note.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -273,6 +316,7 @@ def build_paper_docx(paper: dict[str, Any], document_names: dict[str, str]) -> b
             _set_font(question.add_run(snapshot.get("stem", "")), 11, bold=True)
             score_run = question.add_run(f"  （{float(item.get('score', 0)):g} 分）")
             _set_font(score_run, 10, color=MUTED)
+            _add_source_image(document, snapshot, image_blobs)
             for option in snapshot.get("options", []):
                 option_paragraph = document.add_paragraph()
                 option_paragraph.paragraph_format.left_indent = Inches(0.28)
@@ -324,6 +368,8 @@ def build_paper_docx(paper: dict[str, Any], document_names: dict[str, str]) -> b
             source_parts.append(f"第 {snapshot['source_page']} 页")
         if snapshot.get("source_quote"):
             source_parts.append(f"原文：{snapshot['source_quote']}")
+        if snapshot.get("source_image_asset_id"):
+            source_parts.append("含题目原图")
         if source_parts:
             source = document.add_paragraph()
             source.paragraph_format.left_indent = Inches(0.25)

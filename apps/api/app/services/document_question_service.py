@@ -460,13 +460,14 @@ async def generate_document_paper(
     try:
         for type_config in request.question_types:
             if type_config.source == "image":
+                image_query_type = "single_choice"
                 image_questions = (
                     await db.execute(
                         select(Question)
                         .where(
                             Question.tenant_id == user.tenant_id,
                             Question.workshop_id == request.workshop_id,
-                            Question.question_type == type_config.question_type,
+                            Question.question_type == image_query_type,
                             Question.source_image_asset_id.is_not(None),
                             Question.source_document_id.in_(request.document_ids),
                             Question.status == "published",

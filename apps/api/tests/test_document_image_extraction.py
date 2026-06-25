@@ -1,6 +1,7 @@
 """Stage 1 PDF embedded image extraction tests."""
 
 import json
+import zipfile
 from io import BytesIO
 
 import pytest
@@ -444,7 +445,7 @@ async def test_generate_paper_with_image_questions_reports_missing_published_que
             "workshop_id": workshop_id,
             "paper_name": "Missing published image question paper",
             "question_types": [
-                {"question_type": "single_choice", "source": "image", "count": 1, "score": 2, "difficulty": "medium"}
+                {"question_type": "image_single_choice", "source": "image", "count": 1, "score": 2, "difficulty": "medium"}
             ],
             "passing_score": 1,
         },
@@ -525,7 +526,7 @@ async def test_generate_image_question_requires_approved_asset_and_keeps_snapsho
             "workshop_id": workshop_id,
             "paper_name": "Image question generated paper",
             "question_types": [
-                {"question_type": "single_choice", "source": "image", "count": 1, "score": 2, "difficulty": "medium"}
+                {"question_type": "image_single_choice", "source": "image", "count": 1, "score": 2, "difficulty": "medium"}
             ],
             "passing_score": 1,
         },
@@ -533,5 +534,15 @@ async def test_generate_image_question_requires_approved_asset_and_keeps_snapsho
     assert generated_paper.status_code == 200, generated_paper.text
     generated_detail = await auth_client.get(f"/api/paper-versions/{generated_paper.json()['data']['paper_version_id']}")
     assert generated_detail.status_code == 200, generated_detail.text
-    generated_snapshot = generated_detail.json()["data"]["questions"][0]["snapshot"]
+    generated_item = generated_detail.json()["data"]["questions"][0]
+    assert generated_item["section_name"] == "image_single_choice"
+    generated_snapshot = generated_item["snapshot"]
     assert generated_snapshot["source_image_asset_id"] == asset_id
+    assert generated_snapshot["source_image_object_key"]
+    assert generated_snapshot["source_image_url"].startswith("memory://documents/")
+
+    exported = await auth_client.get(f"/api/paper-versions/{generated_paper.json()['data']['paper_version_id']}/export")
+    assert exported.status_code == 200, exported.text
+    with zipfile.ZipFile(BytesIO(exported.content)) as package:
+        media_files = [name for name in package.namelist() if name.startswith("word/media/")]
+    assert media_files

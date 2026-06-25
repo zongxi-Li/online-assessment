@@ -1,17 +1,76 @@
 <view class="exam-page" wx:if="{{questions.length}}">
-  <view class="exam-header"><text class="exam-title">生产培训考试</text><text class="exam-timer">剩余 {{remainingText}}</text></view>
-  <view class="progress-bar"><text>第 {{currentIndex + 1}} / {{questions.length}} 题</text></view>
-  <view class="question-card">
-    <view class="question-type"><text class="tag tag-blue">{{questions[currentIndex].question.question_type_label}}</text><text class="question-score">{{questions[currentIndex].score}} 分</text></view>
-    <view class="question-stem">{{questions[currentIndex].question.stem}}</view>
-    <image wx:if="{{questions[currentIndex].question.source_context_image_url || questions[currentIndex].question.source_image_url}}" class="question-image" mode="widthFix" src="{{questions[currentIndex].question.source_context_image_url || questions[currentIndex].question.source_image_url}}" data-url="{{questions[currentIndex].question.source_context_image_url || questions[currentIndex].question.source_image_url}}" bindtap="previewQuestionImage" />
-    <view wx:if="{{questions[currentIndex].question.question_type === 'single_choice' || questions[currentIndex].question.question_type === 'multiple_choice' || questions[currentIndex].question.question_type === 'scenario_choice'}}">
-      <view wx:for="{{questions[currentIndex].question.options}}" wx:key="key" class="option-item {{answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}}" bindtap="onSelectOption" data-index="{{currentIndex}}" data-key="{{item.key}}"><text class="option-key">{{item.key}}</text><text class="option-text">{{item.text}}</text></view>
-    </view>
-    <view class="boolean-options" wx:if="{{questions[currentIndex].question.question_type === 'true_false'}}"><view class="option-item {{answers[currentIndex].value === true ? 'selected' : ''}}" bindtap="onTrueFalse" data-index="{{currentIndex}}" data-value="true">正确</view><view class="option-item {{answers[currentIndex].value === false ? 'selected' : ''}}" bindtap="onTrueFalse" data-index="{{currentIndex}}" data-value="false">错误</view></view>
-    <textarea wx:if="{{questions[currentIndex].question.question_type === 'fill_blank'}}" class="answer-textarea" placeholder="请输入答案" value="{{answers[currentIndex].blanks[0] || ''}}" data-index="{{currentIndex}}" bindinput="onFillInput" />
-    <view wx:if="{{questions[currentIndex].question.question_type === 'ordering'}}"><text class="order-tip">按正确顺序依次点击，重复点击可取消</text><view wx:for="{{questions[currentIndex].question.options}}" wx:key="key" class="option-item {{answers[currentIndex].order && answers[currentIndex].order.indexOf(item.key) > -1 ? 'selected' : ''}}" bindtap="onOrderStep" data-index="{{currentIndex}}" data-key="{{item.key}}"><text class="option-key">{{answers[currentIndex].order ? answers[currentIndex].order.indexOf(item.key) + 1 : ''}}</text><text class="option-text">{{item.text}}</text></view></view>
+  <view class="exam-header">
+    <text class="exam-title">生产培训考试</text>
+    <text class="exam-timer">剩余 {{remainingText}}</text>
   </view>
-  <view class="exam-footer"><button class="btn-prev" disabled="{{currentIndex === 0}}" bindtap="prevQuestion">上一题</button><button class="btn-next" wx:if="{{currentIndex < questions.length - 1}}" bindtap="nextQuestion">下一题</button><button class="btn-submit" wx:else bindtap="handleSubmit">交卷</button></view>
+
+  <view class="progress-bar">
+    <text>第 {{currentIndex + 1}} / {{questions.length}} 题</text>
+  </view>
+
+  <view class="question-card">
+    <view class="question-type">
+      <text class="tag tag-blue">{{questions[currentIndex].question.question_type_label}}</text>
+      <text class="question-score">{{questions[currentIndex].score}} 分</text>
+    </view>
+    <view class="question-stem">{{questions[currentIndex].question.stem}}</view>
+    <image
+      wx:if="{{questions[currentIndex].question.display_image_url}}"
+      class="question-image"
+      mode="widthFix"
+      src="{{questions[currentIndex].question.display_image_url}}"
+      data-url="{{questions[currentIndex].question.display_image_url}}"
+      bindtap="previewQuestionImage"
+    />
+
+    <view wx:if="{{questions[currentIndex].question.question_type === 'single_choice' || questions[currentIndex].question.question_type === 'multiple_choice' || questions[currentIndex].question.question_type === 'scenario_choice'}}">
+      <view
+        wx:for="{{questions[currentIndex].question.options}}"
+        wx:key="key"
+        class="option-item {{answers[currentIndex].selected_keys && answers[currentIndex].selected_keys.indexOf(item.key) > -1 ? 'selected' : ''}}"
+        bindtap="onSelectOption"
+        data-index="{{currentIndex}}"
+        data-key="{{item.key}}"
+      >
+        <text class="option-key">{{item.key}}</text>
+        <text class="option-text">{{item.text}}</text>
+      </view>
+    </view>
+
+    <view class="boolean-options" wx:if="{{questions[currentIndex].question.question_type === 'true_false'}}">
+      <view class="option-item {{answers[currentIndex].value === true ? 'selected' : ''}}" bindtap="onTrueFalse" data-index="{{currentIndex}}" data-value="true">正确</view>
+      <view class="option-item {{answers[currentIndex].value === false ? 'selected' : ''}}" bindtap="onTrueFalse" data-index="{{currentIndex}}" data-value="false">错误</view>
+    </view>
+
+    <textarea
+      wx:if="{{questions[currentIndex].question.question_type === 'fill_blank'}}"
+      class="answer-textarea"
+      placeholder="请输入答案"
+      value="{{answers[currentIndex].blanks[0] || ''}}"
+      data-index="{{currentIndex}}"
+      bindinput="onFillInput"
+    />
+
+    <view wx:if="{{questions[currentIndex].question.question_type === 'ordering'}}">
+      <text class="order-tip">按正确顺序依次点击，重复点击可取消</text>
+      <view
+        wx:for="{{questions[currentIndex].question.options}}"
+        wx:key="key"
+        class="option-item {{answers[currentIndex].order && answers[currentIndex].order.indexOf(item.key) > -1 ? 'selected' : ''}}"
+        bindtap="onOrderStep"
+        data-index="{{currentIndex}}"
+        data-key="{{item.key}}"
+      >
+        <text class="option-key">{{answers[currentIndex].order ? answers[currentIndex].order.indexOf(item.key) + 1 : ''}}</text>
+        <text class="option-text">{{item.text}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="exam-footer">
+    <button class="btn-prev" disabled="{{currentIndex === 0}}" bindtap="prevQuestion">上一题</button>
+    <button class="btn-next" wx:if="{{currentIndex < questions.length - 1}}" bindtap="nextQuestion">下一题</button>
+    <button class="btn-submit" wx:else bindtap="handleSubmit">交卷</button>
+  </view>
 </view>
 <view wx:elif="{{loading}}" class="loading">正在加载考试...</view>

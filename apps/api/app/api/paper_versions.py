@@ -30,6 +30,7 @@ from app.services.audit_service import add_audit_log
 from app.services.document_question_service import question_snapshot
 from app.services.paper_export_service import build_paper_docx
 from app.services.paper_version_service import current_options, parse_json, regenerate_paper_question
+from app.services.storage_service import get_object, presigned_get_object
 
 router = APIRouter(tags=["试卷版本"])
 
@@ -57,6 +58,27 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
             .order_by(PaperQuestion.sort_order)
         )
     ).scalars().all()
+    questions = []
+    for row in rows:
+        snapshot = parse_json(row.question_snapshot, {})
+        if snapshot.get("source_image_object_key"):
+            snapshot["source_image_url"] = await presigned_get_object(snapshot["source_image_object_key"])
+        if snapshot.get("source_context_image_object_key"):
+            snapshot["source_context_image_url"] = await presigned_get_object(
+                snapshot["source_context_image_object_key"]
+            )
+        questions.append(
+            {
+                "id": row.id,
+                "question_id": row.question_id,
+                "question_version_id": row.question_version_id,
+                "section_name": row.section_name,
+                "sort_order": row.sort_order,
+                "score": row.score,
+                "manually_modified": row.manually_modified,
+                "snapshot": snapshot,
+            }
+        )
     return {
         "id": version.id,
         "paper_id": version.paper_id,
@@ -69,19 +91,7 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
         "passing_score": version.passing_score,
         "config": parse_json(version.config, {}),
         "published_at": version.published_at,
-        "questions": [
-            {
-                "id": row.id,
-                "question_id": row.question_id,
-                "question_version_id": row.question_version_id,
-                "section_name": row.section_name,
-                "sort_order": row.sort_order,
-                "score": row.score,
-                "manually_modified": row.manually_modified,
-                "snapshot": parse_json(row.question_snapshot, {}),
-            }
-            for row in rows
-        ],
+        "questions": questions,
     }
 
 
@@ -268,7 +278,18 @@ async def export_paper_version(
             select(Document).where(Document.id.in_(source_ids), Document.tenant_id == user.tenant_id)
         )
     ).scalars().all() if source_ids else []
-    content = build_paper_docx(detail, {item.id: item.title for item in documents})
+    image_keys = {
+        item["snapshot"].get("source_image_object_key")
+        for item in detail["questions"]
+        if item["snapshot"].get("source_image_object_key")
+    }
+    image_blobs = {}
+    for key in image_keys:
+        try:
+            image_blobs[key] = await get_object(key)
+        except FileNotFoundError:
+            image_blobs[key] = None
+    content = build_paper_docx(detail, {item.id: item.title for item in documents}, image_blobs=image_blobs)
     safe_name = "".join(char if char not in '\\/:*?\"<>|' else "_" for char in detail["name"]).strip() or "生产培训试卷"
     file_name = f"{safe_name}-V{version.version_number}.docx"
     record = ExportRecord(

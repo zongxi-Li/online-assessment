@@ -19,7 +19,7 @@ const labels = {
   REVOKED: '已撤销',
   LOCKED: '已锁定',
   SYSTEM_ADMIN: '系统管理员',
-  WORKSHOP_ADMIN: '车间管理员',
+  WORKSHOP_ADMIN: '车间负责人',
   WORKER: '工人',
   UPLOADED: '已上传',
   PARSING: '解析中',
@@ -44,6 +44,7 @@ const labels = {
   completed: '已完成',
   failed: '失败',
   single_choice: '单项选择题',
+  image_single_choice: '图片单选题',
   multiple_choice: '多项选择题',
   true_false: '判断题',
   fill_blank: '填空题',
@@ -141,8 +142,12 @@ export function formatDateTime(value) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
   }).format(date).replaceAll('/', '-')
 }
 
