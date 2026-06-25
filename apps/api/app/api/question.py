@@ -1,6 +1,7 @@
 """Question 路由 - 题库、出题、审核"""
 
 import json
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -15,6 +16,7 @@ from app.core.deps import (
     require_permission,
 )
 from app.database import get_db
+from app.models.operations import PaperQuestion, QuestionResult
 from app.models.question import (
     Question,
     QuestionGenerationTask,
@@ -32,6 +34,7 @@ from app.schemas.business import (
     ReviewRequest,
 )
 from app.schemas.common import paginate, success
+from app.services.audit_service import add_audit_log
 from app.services.question_service import (
     get_current_question_version,
     get_question_options,
@@ -361,6 +364,47 @@ async def disable_question(
     q.status = "disabled"
     await db.flush()
     return success(await question_to_out(db, q))
+
+
+@router.delete("/questions/{question_id}")
+async def delete_question(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.disable"))],
+):
+    q = await db.scalar(
+        select(Question).where(
+            Question.id == question_id,
+            Question.tenant_id == user.tenant_id,
+            Question.deleted_at.is_(None),
+        )
+    )
+    if q is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, q.workshop_id)
+    if q.status == "published":
+        raise HTTPException(status_code=409, detail="已发布题目请先停用，避免影响后续追溯")
+    if await db.scalar(
+        select(PaperQuestion.id).where(
+            PaperQuestion.question_id == q.id,
+            PaperQuestion.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="题目已被试卷引用，不能删除")
+    if await db.scalar(
+        select(QuestionResult.id).where(
+            QuestionResult.question_id == q.id,
+            QuestionResult.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="题目已有考试结果，不能删除")
+    before = await question_to_out(db, q)
+    q.status = "archived"
+    q.deleted_at = datetime.now(timezone.utc)
+    q.updated_by = user.id
+    add_audit_log(db, user, "delete", "question", q.id, before=before)
+    return success({"deleted": True, "id": q.id, "before": before})
 
 
 # ===== AI 出题 =====

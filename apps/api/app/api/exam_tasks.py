@@ -56,6 +56,8 @@ def _task_out(exam: Exam, participant: ExamParticipant | None = None, result: Ex
         "duration_minutes": exam.duration_minutes,
         "max_attempts": exam.max_attempts,
         "passing_score": exam.passing_score,
+        "total_participants": exam.total_participants,
+        "submitted_count": exam.submitted_count,
         "show_result_immediately": exam.show_result_immediately,
         "result": None
         if result is None
@@ -276,6 +278,58 @@ async def close_exam_task(
     exam.updated_by = user.id
     add_audit_log(db, user, "close", "exam_task", exam.id)
     return success({"id": exam.id, "status": exam.status})
+
+
+@router.delete("/exam-tasks/{exam_id}")
+async def delete_exam_task(
+    exam_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    exam = await _get_task(db, user, exam_id)
+    ensure_workshop_access(user, exam.workshop_id)
+    attempt_count = await db.scalar(
+        select(func.count()).select_from(ExamAttempt).where(
+            ExamAttempt.exam_id == exam.id,
+            ExamAttempt.deleted_at.is_(None),
+        )
+    ) or 0
+    result_count = await db.scalar(
+        select(func.count()).select_from(ExamResult).where(
+            ExamResult.exam_id == exam.id,
+            ExamResult.deleted_at.is_(None),
+        )
+    ) or 0
+    if attempt_count or result_count or exam.submitted_count:
+        raise HTTPException(status_code=409, detail="考试任务已有作答或成绩记录，不能删除，请关闭后保留历史数据")
+    now = datetime.now(timezone.utc)
+    targets = (
+        await db.scalars(
+            select(ExamTarget).where(ExamTarget.exam_id == exam.id, ExamTarget.deleted_at.is_(None))
+        )
+    ).all()
+    participants = (
+        await db.scalars(
+            select(ExamParticipant).where(ExamParticipant.exam_id == exam.id, ExamParticipant.deleted_at.is_(None))
+        )
+    ).all()
+    before = {"status": exam.status, "participant_count": len(participants), "target_count": len(targets)}
+    for row in [*targets, *participants]:
+        row.deleted_at = now
+        row.updated_by = user.id
+    exam.status = "CANCELLED"
+    exam.deleted_at = now
+    exam.updated_by = user.id
+    add_audit_log(
+        db,
+        user,
+        "delete",
+        "exam_task",
+        exam.id,
+        before=before,
+    )
+    return success({"deleted": True, "id": exam.id})
 
 
 @router.get("/worker/exams")

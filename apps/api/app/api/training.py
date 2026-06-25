@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
@@ -10,7 +11,7 @@ from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -19,6 +20,7 @@ from app.database import get_db
 from app.models.content import Document, DocumentVersion, ParseJob
 from app.models.identity import User
 from app.models.platform import FileRecord
+from app.models.question import Question
 from app.models.training import DocumentChunk
 from app.schemas.common import success
 from app.services.audit_service import add_audit_log
@@ -236,6 +238,77 @@ async def parse_training_document(
     await run_parse_job_sync(db, job.id, user.tenant_id)
     add_audit_log(db, user, "parse", "training_document", document.id, after={"status": document.status})
     return success({"job_id": job.id, "status": job.status, "message": job.message, "error": job.error_message})
+
+
+@router.delete("/{document_id}")
+async def delete_training_document(
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document = await db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.tenant_id == user.tenant_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="资料不存在")
+    ensure_workshop_access(user, document.workshop_id)
+    if document.status == "PARSING":
+        raise HTTPException(status_code=409, detail="资料正在解析，不能删除")
+    running_job = await db.scalar(
+        select(ParseJob.id).where(
+            ParseJob.document_id == document.id,
+            ParseJob.status.in_(["queued", "running"]),
+        ).limit(1)
+    )
+    if running_job:
+        raise HTTPException(status_code=409, detail="资料仍有解析任务运行中，不能删除")
+    question_count = await db.scalar(
+        select(func.count()).select_from(Question).where(
+            Question.source_document_id == document.id,
+            Question.deleted_at.is_(None),
+        )
+    ) or 0
+    now = datetime.now(timezone.utc)
+    before = _document_out(document)
+    document.enabled = False
+    document.status = "DISABLED"
+    document.deleted_at = now
+    document.updated_by = user.id
+    versions = (
+        await db.scalars(
+            select(DocumentVersion).where(
+                DocumentVersion.document_id == document.id,
+                DocumentVersion.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for version in versions:
+        version.deleted_at = now
+    chunks = (
+        await db.scalars(
+            select(DocumentChunk).where(
+                DocumentChunk.document_id == document.id,
+                DocumentChunk.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for chunk in chunks:
+        chunk.deleted_at = now
+    add_audit_log(
+        db,
+        user,
+        "delete",
+        "training_document",
+        document.id,
+        before=before,
+        after={"question_count": question_count, "version_count": len(versions), "chunk_count": len(chunks)},
+    )
+    return success({"deleted": True, "id": document.id, "question_count": question_count})
 
 
 @router.get("/{document_id}/parse-status")

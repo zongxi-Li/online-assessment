@@ -278,6 +278,142 @@ async def test_training_upload_rejects_disguised_and_duplicate_files(auth_client
     assert duplicate.status_code == 409
 
 
+@pytest.mark.asyncio
+async def test_management_delete_actions_are_guarded(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "删除测试车间", "code": "DEL-W"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+
+    team = await auth_client.post("/api/teams", json={"workshop_id": workshop_id, "name": "删除测试班组", "code": "DEL-T"})
+    assert team.status_code == 200, team.text
+    team_id = team.json()["data"]["id"]
+    blocked_workshop_delete = await auth_client.delete(f"/api/workshops/{workshop_id}")
+    assert blocked_workshop_delete.status_code == 409
+    deleted_team = await auth_client.delete(f"/api/teams/{team_id}")
+    assert deleted_team.status_code == 200, deleted_team.text
+    assert deleted_team.json()["data"]["deleted"] is True
+
+    worker_profile = await auth_client.post(
+        "/api/admin/workers",
+        json={
+            "employeeNo": "DEL-001",
+            "realName": "待删除工人",
+            "phone": "13800001001",
+            "workshopId": workshop_id,
+        },
+    )
+    assert worker_profile.status_code == 200, worker_profile.text
+    deleted_profile = await auth_client.delete(f"/api/admin/workers/{worker_profile.json()['data']['id']}")
+    assert deleted_profile.status_code == 200, deleted_profile.text
+    assert deleted_profile.json()["data"]["deleted"] is True
+
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "待删除资料", "parse_immediately": "false"},
+        files={"file": ("delete-doc.txt", "删除资料测试".encode(), "text/plain")},
+    )
+    assert upload.status_code == 200, upload.text
+    document_id = upload.json()["data"]["document"]["id"]
+    deleted_document = await auth_client.delete(f"/api/training-documents/{document_id}")
+    assert deleted_document.status_code == 200, deleted_document.text
+    assert deleted_document.json()["data"]["deleted"] is True
+
+
+@pytest.mark.asyncio
+async def test_question_paper_and_exam_delete_rules(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "删除试卷车间", "code": "DEL-PAPER"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+
+    removable_question = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": "这是一道可删除题目",
+            "answer": json.dumps({"value": True}),
+            "score": 5,
+        },
+    )
+    assert removable_question.status_code == 200, removable_question.text
+    deleted_question = await auth_client.delete(f"/api/questions/{removable_question.json()['data']['id']}")
+    assert deleted_question.status_code == 200, deleted_question.text
+    assert deleted_question.json()["data"]["deleted"] is True
+
+    referenced_question = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": "这是一道入卷题目",
+            "answer": json.dumps({"value": True}),
+            "score": 10,
+        },
+    )
+    assert referenced_question.status_code == 200, referenced_question.text
+    question_id = referenced_question.json()["data"]["id"]
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "name": "可删除试卷",
+            "workshop_id": workshop_id,
+            "passing_score": 10,
+            "questions": [{"question_id": question_id, "score": 10, "sort_order": 1, "section_name": "判断题"}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+    paper_version_id = paper.json()["data"]["id"]
+    blocked_question_delete = await auth_client.delete(f"/api/questions/{question_id}")
+    assert blocked_question_delete.status_code == 409
+
+    deleted_paper = await auth_client.delete(f"/api/paper-versions/{paper_version_id}")
+    assert deleted_paper.status_code == 200, deleted_paper.text
+    assert deleted_paper.json()["data"]["deleted"] is True
+
+    worker_id = await _register_worker(auth_client, workshop_id, "DEL-WORKER-01", "13800001002", "delete-worker")
+    second_question = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": "这是一道考试题目",
+            "answer": json.dumps({"value": True}),
+            "score": 10,
+        },
+    )
+    second_question_id = second_question.json()["data"]["id"]
+    second_paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "name": "考试任务删除试卷",
+            "workshop_id": workshop_id,
+            "passing_score": 10,
+            "questions": [{"question_id": second_question_id, "score": 10, "sort_order": 1, "section_name": "判断题"}],
+        },
+    )
+    second_paper_id = second_paper.json()["data"]["id"]
+    assert (await auth_client.post(f"/api/paper-versions/{second_paper_id}/submit-review")).status_code == 200
+    assert (await auth_client.post(f"/api/paper-versions/{second_paper_id}/publish")).status_code == 200
+    task = await auth_client.post(
+        "/api/exam-tasks",
+        json={
+            "paper_version_id": second_paper_id,
+            "workshop_id": workshop_id,
+            "name": "可删除考试任务",
+            "targets": [{"target_type": "WORKER", "target_id": worker_id}],
+            "passing_score": 10,
+            "max_attempts": 1,
+        },
+    )
+    assert task.status_code == 200, task.text
+    exam_id = task.json()["data"]["id"]
+    blocked_paper_delete = await auth_client.delete(f"/api/paper-versions/{second_paper_id}")
+    assert blocked_paper_delete.status_code == 409
+    deleted_exam = await auth_client.delete(f"/api/exam-tasks/{exam_id}")
+    assert deleted_exam.status_code == 200, deleted_exam.text
+    assert deleted_exam.json()["data"]["deleted"] is True
+
+
 def test_generated_question_rejects_duplicate_option_keys():
     chunk = DocumentChunk(
         document_id="document",

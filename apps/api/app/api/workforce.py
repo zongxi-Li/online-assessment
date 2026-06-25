@@ -1,5 +1,6 @@
 """Workshop, team, position and worker management with workshop data scope."""
 
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,8 +15,11 @@ from app.core.deps import (
     require_roles,
 )
 from app.database import get_db
-from app.models.access import WorkshopAdminScope
+from app.models.access import WorkerProfile, WorkshopAdminScope
+from app.models.content import Document
+from app.models.exam import Exam
 from app.models.identity import User
+from app.models.operations import ExamParticipant, PaperVersion
 from app.models.workforce import Position, Team, Workshop
 from app.schemas.common import paginate, success
 from app.schemas.workshop_training import (
@@ -109,6 +113,35 @@ async def create_workshop(
     return success(_record(workshop))
 
 
+@router.delete("/workshops/{workshop_id}")
+async def delete_workshop(
+    workshop_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
+):
+    workshop = await _get_workshop(db, user, workshop_id)
+    blockers = {
+        "teams": select(Team.id).where(Team.workshop_id == workshop.id, Team.deleted_at.is_(None)).limit(1),
+        "documents": select(Document.id).where(Document.workshop_id == workshop.id, Document.deleted_at.is_(None)).limit(1),
+        "paper_versions": select(PaperVersion.id).where(
+            PaperVersion.workshop_id == workshop.id, PaperVersion.deleted_at.is_(None)
+        ).limit(1),
+        "exam_tasks": select(Exam.id).where(Exam.workshop_id == workshop.id, Exam.deleted_at.is_(None)).limit(1),
+        "worker_profiles": select(WorkerProfile.id).where(
+            WorkerProfile.workshop_id == workshop.id, WorkerProfile.deleted_at.is_(None)
+        ).limit(1),
+    }
+    for name, query in blockers.items():
+        if await db.scalar(query):
+            raise HTTPException(status_code=409, detail=f"车间仍有关联数据，不能删除：{name}")
+    workshop.status = "DISABLED"
+    workshop.deleted_at = datetime.now(timezone.utc)
+    workshop.updated_by = user.id
+    add_audit_log(db, user, "delete", "workshop", workshop.id, before=_record(workshop))
+    return success({"deleted": True, "id": workshop.id})
+
+
 @router.get("/teams")
 async def list_teams(
     user: CurrentUser,
@@ -154,6 +187,48 @@ async def create_team(
     return success(_record(team))
 
 
+@router.delete("/teams/{team_id}")
+async def delete_team(
+    team_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    team = await db.scalar(
+        select(Team).where(Team.id == team_id, Team.tenant_id == user.tenant_id, Team.deleted_at.is_(None))
+    )
+    if team is None:
+        raise HTTPException(status_code=404, detail="班组不存在")
+    ensure_workshop_access(user, team.workshop_id)
+    if await db.scalar(
+        select(User.id).where(
+            User.tenant_id == user.tenant_id,
+            User.team_id == team.id,
+            User.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="班组仍有关联账号，不能删除")
+    if await db.scalar(
+        select(WorkerProfile.id).where(
+            WorkerProfile.team_id == team.id,
+            WorkerProfile.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="班组仍有关联工人档案，不能删除")
+    if await db.scalar(
+        select(ExamParticipant.id).where(
+            ExamParticipant.team_id == team.id,
+            ExamParticipant.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="班组已有考试记录，不能删除")
+    team.status = "DISABLED"
+    team.deleted_at = datetime.now(timezone.utc)
+    team.updated_by = user.id
+    add_audit_log(db, user, "delete", "team", team.id, before=_record(team))
+    return success({"deleted": True, "id": team.id})
+
+
 @router.get("/positions")
 async def list_positions(
     user: CurrentUser,
@@ -189,6 +264,51 @@ async def create_position(
     await db.flush()
     add_audit_log(db, user, "create", "position", position.id, after=_record(position))
     return success(_record(position))
+
+
+@router.delete("/positions/{position_id}")
+async def delete_position(
+    position_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN"))],
+):
+    position = await db.scalar(
+        select(Position).where(
+            Position.id == position_id,
+            Position.tenant_id == user.tenant_id,
+            Position.deleted_at.is_(None),
+        )
+    )
+    if position is None:
+        raise HTTPException(status_code=404, detail="岗位不存在")
+    if await db.scalar(
+        select(User.id).where(
+            User.tenant_id == user.tenant_id,
+            User.position_id == position.id,
+            User.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="岗位仍有关联账号，不能删除")
+    if await db.scalar(
+        select(WorkerProfile.id).where(
+            WorkerProfile.position_id == position.id,
+            WorkerProfile.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="岗位仍有关联工人档案，不能删除")
+    if await db.scalar(
+        select(ExamParticipant.id).where(
+            ExamParticipant.position_id == position.id,
+            ExamParticipant.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="岗位已有考试记录，不能删除")
+    position.status = "DISABLED"
+    position.deleted_at = datetime.now(timezone.utc)
+    position.updated_by = user.id
+    add_audit_log(db, user, "delete", "position", position.id, before=_record(position))
+    return success({"deleted": True, "id": position.id})
 
 
 @router.post("/workshop-managers")

@@ -62,28 +62,17 @@
           </template>
         </el-table-column>
         <el-table-column label="题型" width="130" class-name="mobile-hidden" label-class-name="mobile-hidden">
-          <template #default="{ row }">
-            <el-tag effect="plain">{{ questionTypeLabel(row.question_type) }}</el-tag>
-          </template>
+          <template #default="{ row }"><el-tag effect="plain">{{ questionTypeLabel(row.question_type) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="来源" min-width="230" class-name="mobile-hidden" label-class-name="mobile-hidden">
           <template #default="{ row }">
-            <div class="source-cell">
-              <span>{{ documentName(row.source_document_id) }}</span>
-              <small>{{ sourceMeta(row) }}</small>
-            </div>
+            <div class="source-cell"><span>{{ documentName(row.source_document_id) }}</span><small>{{ sourceMeta(row) }}</small></div>
           </template>
         </el-table-column>
-        <el-table-column label="难度" width="82" class-name="mobile-hidden" label-class-name="mobile-hidden">
-          <template #default="{ row }">{{ difficultyLabel(row.difficulty) }}</template>
-        </el-table-column>
+        <el-table-column label="难度" width="82" class-name="mobile-hidden" label-class-name="mobile-hidden"><template #default="{ row }">{{ difficultyLabel(row.difficulty) }}</template></el-table-column>
         <el-table-column prop="score" label="分值" width="72" class-name="mobile-hidden" label-class-name="mobile-hidden" />
-        <el-table-column label="状态" width="96">
-          <template #default="{ row }">
-            <el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="canOperate" label="操作" width="94" fixed="right">
+        <el-table-column label="状态" width="96"><template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag></template></el-table-column>
+        <el-table-column v-if="canOperate" label="操作" width="104" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
               <el-tooltip v-if="userStore.hasPermission('question.edit')" content="编辑题目" placement="top">
@@ -109,10 +98,7 @@
             <el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
           </div>
           <p class="card-stem">{{ row.stem }}</p>
-          <div class="card-source">
-            <strong>{{ documentName(row.source_document_id) }}</strong>
-            <span>{{ sourceMeta(row) }}</span>
-          </div>
+          <div class="card-source"><strong>{{ documentName(row.source_document_id) }}</strong><span>{{ sourceMeta(row) }}</span></div>
           <footer>
             <span>{{ difficultyLabel(row.difficulty) }} · {{ row.score }} 分</span>
             <div v-if="canOperate" class="row-actions">
@@ -142,7 +128,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { Edit, MagicStick, MoreFilled, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { approveQuestion, disableQuestion, listQuestions, listTrainingDocuments, listWorkshops, rejectQuestion, submitReview } from '@/api'
+import { approveQuestion, deleteQuestion, disableQuestion, listQuestions, listTrainingDocuments, listWorkshops, rejectQuestion, submitReview } from '@/api'
 import { displayLabel, questionTypeLabel } from '@/utils/display'
 import { useUserStore } from '@/stores/user'
 
@@ -152,7 +138,6 @@ const loading = ref(false)
 const tableData = ref([])
 const workshops = ref([])
 const documents = ref([])
-
 const typeOptions = [
   { label: '单项选择题', value: 'single_choice' },
   { label: '多项选择题', value: 'multiple_choice' },
@@ -160,19 +145,11 @@ const typeOptions = [
   { label: '填空题', value: 'fill_blank' },
   { label: '排序题', value: 'ordering' },
   { label: '情境选择题', value: 'scenario_choice' },
+  { label: '图片单选题', value: 'image_single_choice' },
 ]
-
-const search = reactive({
-  workshop_id: '',
-  source_document_id: '',
-  question_type: '',
-  source_kind: '',
-  status: '',
-  keyword: '',
-})
+const search = reactive({ workshop_id: '', source_document_id: '', question_type: '', source_kind: '', status: '', keyword: '' })
 const pagination = reactive({ page: 1, page_size: 10, total: 0 })
 const availableDocuments = computed(() => documents.value.filter(item => !search.workshop_id || item.workshop_id === search.workshop_id))
-
 const documentName = id => documents.value.find(item => item.id === id)?.title || (id ? '资料已归档' : '手工题目')
 const sourceMeta = row => {
   const kind = row.source_image_asset_id ? '图片题' : (row.is_ai_generated || row.source === 'ai' ? '智能生成' : '手工创建')
@@ -180,14 +157,16 @@ const sourceMeta = row => {
 }
 const sourceSummary = row => `${documentName(row.source_document_id)} · ${sourceMeta(row)}`
 const difficultyLabel = value => Number(value) < 0.35 ? '简单' : Number(value) < 0.75 ? '中等' : '困难'
-const statusType = status => ({ draft: 'info', pending_review: 'warning', published: 'success', changes_requested: 'danger', disabled: 'info' }[String(status).toLowerCase()] || 'info')
+const statusType = status => ({ draft: 'info', pending_review: 'warning', published: 'success', changes_requested: 'danger', disabled: 'info', archived: 'info' }[String(status).toLowerCase()] || 'info')
 
 function availableActions(row) {
   const status = String(row.status).toLowerCase()
-  if (['draft', 'changes_requested'].includes(status) && userStore.hasPermission('question.submit')) return [{ command: 'submit', label: '提交审核' }]
-  if (status === 'pending_review' && userStore.hasPermission('question.review')) return [{ command: 'approve', label: '审核通过' }, { command: 'reject', label: '驳回修改' }]
-  if (status === 'published' && userStore.hasPermission('question.disable')) return [{ command: 'disable', label: '停用题目', divided: true }]
-  return []
+  const actions = []
+  if (['draft', 'changes_requested'].includes(status) && userStore.hasPermission('question.submit')) actions.push({ command: 'submit', label: '提交审核' })
+  if (status === 'pending_review' && userStore.hasPermission('question.review')) actions.push({ command: 'approve', label: '审核通过' }, { command: 'reject', label: '驳回修改' })
+  if (status === 'published' && userStore.hasPermission('question.disable')) actions.push({ command: 'disable', label: '停用题目', divided: true })
+  if (['draft', 'changes_requested', 'disabled'].includes(status) && userStore.hasPermission('question.disable')) actions.push({ command: 'delete', label: '删除题目', divided: true })
+  return actions
 }
 
 async function loadData() {
@@ -247,6 +226,11 @@ async function handleAction(command, row) {
     await ElMessageBox.confirm('停用后题目将不能用于新试卷，确定继续吗？', '停用题目', { type: 'warning' })
     await disableQuestion(row.id)
     ElMessage.success('题目已停用')
+  }
+  if (command === 'delete') {
+    await ElMessageBox.confirm('删除后题目不再出现在题库中；已入卷或已有考试结果的题目会被系统拒绝删除。确定继续？', '删除题目', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+    await deleteQuestion(row.id)
+    ElMessage.success('题目已删除')
   }
   await loadData()
 }

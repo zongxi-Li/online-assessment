@@ -414,6 +414,42 @@ async def update_worker_profile_status(
     return success(_profile_record(profile))
 
 
+@router.delete("/workers/{worker_profile_id}")
+async def delete_worker_profile(
+    worker_profile_id: str, request: Request, user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)], _: Annotated[User, Depends(require_admin_role)],
+):
+    profile = await db.get(WorkerProfile, worker_profile_id)
+    if profile is None or profile.tenant_id != user.tenant_id or profile.deleted_at is not None:
+        raise business_error("WORKER_PROFILE_NOT_FOUND", "工人档案不存在", 404)
+    await require_workshop_access(db, user, profile.workshop_id)
+    if profile.user_id:
+        raise business_error("WORKER_ALREADY_BOUND", "已激活账号的工人档案不能删除，请改为停用或离职", 409)
+    before = _profile_record(profile)
+    now = datetime.now(timezone.utc)
+    profile.employment_status = "DISABLED"
+    profile.activation_status = "DISABLED"
+    profile.deleted_at = now
+    profile.updated_by = user.id
+    invitations = (
+        await db.scalars(
+            select(Invitation).where(
+                Invitation.worker_profile_id == profile.id,
+                Invitation.status == "UNUSED",
+            )
+        )
+    ).all()
+    for invitation in invitations:
+        invitation.status = "REVOKED"
+        invitation.revoked_at = now
+    add_audit_log(
+        db, user, "delete", "worker_profile", profile.id,
+        before=before, after={"revoked_invitations": len(invitations)},
+        request_ip=_ip(request),
+    )
+    return success({"deleted": True, "id": profile.id, "revoked_invitations": len(invitations)})
+
+
 @router.post("/workers/invitations/batch")
 async def batch_invite_workers(
     data: WorkerInvitationBatch, request: Request, user: CurrentUser,

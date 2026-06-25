@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission, require_roles
 from app.database import get_db
 from app.models.content import Document
+from app.models.exam import Exam
 from app.models.identity import User
 from app.models.operations import ExportRecord, PaperQuestion, PaperVersion
 from app.models.paper import Paper
@@ -188,6 +189,54 @@ async def get_paper_version(
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     return success(await _version_detail(db, await _get_version(db, user, version_id)))
+
+
+@router.delete("/paper-versions/{version_id}")
+async def delete_paper_version(
+    version_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if await db.scalar(
+        select(Exam.id).where(
+            Exam.paper_version_id == version.id,
+            Exam.deleted_at.is_(None),
+        ).limit(1)
+    ):
+        raise HTTPException(status_code=409, detail="试卷版本已被考试任务引用，不能删除")
+    now = datetime.now(timezone.utc)
+    detail = await _version_detail(db, version)
+    rows = (
+        await db.execute(
+            select(PaperQuestion).where(
+                PaperQuestion.paper_version_id == version.id,
+                PaperQuestion.deleted_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    for row in rows:
+        row.deleted_at = now
+        row.updated_by = user.id
+    version.status = "DISABLED"
+    version.deleted_at = now
+    version.updated_by = user.id
+    remaining = await db.scalar(
+        select(func.count()).select_from(PaperVersion).where(
+            PaperVersion.paper_id == version.paper_id,
+            PaperVersion.id != version.id,
+            PaperVersion.deleted_at.is_(None),
+        )
+    ) or 0
+    if remaining == 0:
+        paper = await db.get(Paper, version.paper_id)
+        if paper and paper.deleted_at is None:
+            paper.status = "archived"
+            paper.deleted_at = now
+            paper.updated_by = user.id
+    add_audit_log(db, user, "delete", "paper_version", version.id, before=detail)
+    return success({"deleted": True, "id": version.id, "paper_deleted": remaining == 0})
 
 
 @router.get("/paper-versions/{version_id}/preview")

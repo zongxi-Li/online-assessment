@@ -17,6 +17,7 @@ export const approveQuestion = (id, data) => request.post(`/questions/${id}/appr
 export const rejectQuestion = (id, data) => request.post(`/questions/${id}/reject`, data)
 export const publishQuestion = (id) => request.post(`/questions/${id}/publish`)
 export const disableQuestion = (id) => request.post(`/questions/${id}/disable`)
+export const deleteQuestion = (id) => request.delete(`/questions/${id}`)
 export const aiGenerateQuestions = (data) => request.post('/question-generation-tasks', data)
 
 // 试卷
@@ -58,12 +59,16 @@ export const testAiConfig = (data) => request.post('/system/ai-config/test', dat
 // 生产组织与人员
 export const listWorkshops = () => request.get('/workshops')
 export const createWorkshop = (data) => request.post('/workshops', data)
+export const deleteWorkshop = (id) => request.delete(`/workshops/${id}`)
 export const listTeams = (params) => request.get('/teams', { params })
 export const createTeam = (data) => request.post('/teams', data)
+export const deleteTeam = (id) => request.delete(`/teams/${id}`)
 export const listPositions = () => request.get('/positions')
 export const createPosition = (data) => request.post('/positions', data)
+export const deletePosition = (id) => request.delete(`/positions/${id}`)
 export const listWorkers = (params) => request.get('/admin/workers', { params })
 export const createWorker = (data) => request.post('/admin/workers', data)
+export const deleteWorkerProfile = (id) => request.delete(`/admin/workers/${id}`)
 export const listWorkshopManagers = () => request.get('/workshop-managers')
 export const createWorkshopManager = (data) => request.post('/workshop-managers', data)
 export const updateWorker = (id, data) => request.patch(`/workers/${id}`, data)
@@ -87,6 +92,7 @@ export const importWorkerProfilesFile = (data) => request.post('/admin/workers/i
 
 // 培训资料与资料出题
 export const listTrainingDocuments = () => request.get('/training-documents')
+export const deleteTrainingDocument = (id) => request.delete(`/training-documents/${id}`)
 export const uploadTrainingDocument = (data) => request.post('/training-documents/upload', data, {
   headers: { 'Content-Type': 'multipart/form-data' },
   timeout: 120000,
@@ -110,6 +116,7 @@ export const rejectImageQuestion = (id, data = {}) => request.post(`/admin/image
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')
 export const getPaperVersion = (id) => request.get(`/paper-versions/${id}`)
+export const deletePaperVersion = (id) => request.delete(`/paper-versions/${id}`)
 export const exportPaperVersion = (id) => request.get(`/paper-versions/${id}/export`, { responseType: 'blob' })
 export const updatePaperQuestion = (versionId, itemId, data) => request.patch(`/paper-versions/${versionId}/questions/${itemId}`, data)
 export const deletePaperQuestion = (versionId, itemId) => request.delete(`/paper-versions/${versionId}/questions/${itemId}`)
@@ -124,6 +131,7 @@ export const regeneratePaper = (versionId, data) => request.post(`/paper-version
 export const listExamTasks = () => request.get('/exam-tasks')
 export const createExamTask = (data) => request.post('/exam-tasks', data)
 export const closeExamTask = (id) => request.post(`/exam-tasks/${id}/close`)
+export const deleteExamTask = (id) => request.delete(`/exam-tasks/${id}`)
 export const getExamStatistics = (id) => request.get(`/exam-statistics/${id}`)
 export const exportExamStatistics = (id) => request.get(`/exam-statistics/${id}/export`, { responseType: 'blob' })
 
