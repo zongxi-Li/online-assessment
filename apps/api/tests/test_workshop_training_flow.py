@@ -189,6 +189,31 @@ def test_generated_source_quote_is_anchored_to_ocr_text():
     assert validated["source_quote"] == "检视人员视力需在\n1.0 以上（含矫正视力）"
 
 
+def test_generated_source_quote_falls_back_to_real_document_text():
+    chunk = DocumentChunk(
+        document_id="document",
+        document_version_id="version",
+        tenant_id="tenant",
+        page_number=3,
+        content="动作要决 手带眼，眼带脑，手动眼跟，检验不全少。检验要求 1功能，2受力，3部件，4外观。",
+    )
+    validated = validate_generated_question(
+        {
+            "questionType": "single_choice",
+            "content": "检验动作要求中，手、眼、脑应如何配合？",
+            "options": [{"key": "A", "text": "手带眼，眼带脑"}, {"key": "B", "text": "只看外观"}],
+            "correctAnswer": "A",
+            "sourceQuote": "模型生成的改写片段不完全等于原文",
+            "sourcePage": 3,
+        },
+        "single_choice",
+        [chunk],
+    )
+    assert validated["source_page"] == 3
+    assert validated["source_quote"] in chunk.content
+    assert "手带眼" in validated["source_quote"]
+
+
 def test_generated_question_rejects_invalid_boolean_and_duplicate_options():
     chunk = DocumentChunk(
         document_id="document",

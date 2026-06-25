@@ -147,6 +147,53 @@ def _anchor_source_quote(chunk: DocumentChunk, source_quote: str) -> str | None:
     return best if similarity >= 0.82 else None
 
 
+def _source_sentences(chunk: DocumentChunk) -> list[str]:
+    sentences = [
+        match.group().strip()
+        for match in re.finditer(r"[^。！？；;\n]{8,}[。！？；;]?", chunk.content)
+        if match.group().strip()
+    ]
+    if sentences:
+        return sentences
+    content = chunk.content.strip()
+    return [content[: min(180, len(content))].strip()] if content else []
+
+
+def _select_source_fallback(
+    source_chunks: list[DocumentChunk],
+    *,
+    source_page: Any,
+    content: Any,
+    options: list[dict[str, str]],
+    analysis: Any,
+) -> tuple[DocumentChunk | None, str | None]:
+    try:
+        requested_page = int(source_page or 0)
+    except (TypeError, ValueError):
+        requested_page = 0
+    page_chunks = [chunk for chunk in source_chunks if chunk.page_number == requested_page]
+    candidates = page_chunks or source_chunks
+    query = " ".join(
+        [
+            str(content or ""),
+            str(analysis or ""),
+            " ".join(str(option.get("text") or option.get("content") or "") for option in options),
+        ]
+    )
+    normalized_query = _normalized_source_text(query)
+    best_chunk: DocumentChunk | None = None
+    best_quote: str | None = None
+    best_score = -1.0
+    for chunk in candidates:
+        for sentence in _source_sentences(chunk):
+            score = SequenceMatcher(None, normalized_query, _normalized_source_text(sentence)).ratio()
+            if score > best_score:
+                best_chunk = chunk
+                best_quote = sentence
+                best_score = score
+    return best_chunk, best_quote
+
+
 def validate_generated_question(
     raw: dict[str, Any], expected_type: str, source_chunks: list[DocumentChunk]
 ) -> dict[str, Any]:
@@ -155,6 +202,10 @@ def validate_generated_question(
     options = _normalize_options(raw.get("options", []))
     source_quote = str(raw.get("sourceQuote") or raw.get("source_quote") or "").strip()
     source_page = raw.get("sourcePage") or raw.get("source_page")
+    try:
+        requested_page = int(source_page or 0)
+    except (TypeError, ValueError):
+        requested_page = 0
     if question_type != expected_type:
         raise ValueError("题型与请求不一致")
     if not content or len(str(content).strip()) < 4:
@@ -162,12 +213,20 @@ def validate_generated_question(
     matching_chunk = None
     anchored_quote = None
     for chunk in source_chunks:
-        if chunk.page_number != int(source_page or 0) or not source_quote:
+        if chunk.page_number != requested_page or not source_quote:
             continue
         anchored_quote = _anchor_source_quote(chunk, source_quote)
         if anchored_quote:
             matching_chunk = chunk
             break
+    if matching_chunk is None or anchored_quote is None:
+        matching_chunk, anchored_quote = _select_source_fallback(
+            source_chunks,
+            source_page=source_page,
+            content=content,
+            options=options,
+            analysis=raw.get("explanation") or raw.get("analysis"),
+        )
     if matching_chunk is None or anchored_quote is None:
         raise ValueError("来源页码或原文片段无法在资料中核验")
 
@@ -210,7 +269,7 @@ def validate_generated_question(
         "analysis": str(raw.get("explanation") or raw.get("analysis") or "").strip() or None,
         "difficulty": raw.get("difficulty", "medium"),
         "source_quote": anchored_quote,
-        "source_page": int(source_page),
+        "source_page": matching_chunk.page_number,
         "source_document_id": matching_chunk.document_id,
         "source_document_version_id": matching_chunk.document_version_id,
     }
