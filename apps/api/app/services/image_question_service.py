@@ -20,8 +20,39 @@ from app.models.question_detail import QuestionOption
 from app.services.ai_config_service import configure_gateway_from_db
 from app.services.storage_service import presigned_get_object
 
-IMAGE_QUESTION_PROMPT_VERSION = "image-question-v1"
+IMAGE_QUESTION_PROMPT_VERSION = "image-question-v2"
 SINGLE_CHOICE = "single_choice"
+GENERIC_BAD_OPTION_PHRASES = (
+    "资料无关",
+    "可以忽略",
+    "仅用于装饰",
+    "不包含检验信息",
+    "未提供任何相关",
+    "没有相关操作要求",
+    "图片中的可见生产检验信息",
+)
+
+DEFAULT_IMAGE_QUESTION_PROMPT = """你是生产车间培训考试命题员。请只依据上传资料图片、图片上下文文字和人工审核说明生成一道图片单选题。
+
+命题要求：
+1. 题目必须考察真实生产检验动作、部位、判定标准、注意事项或异常处理。
+2. 不要生成“资料无关”“可以忽略”“仅用于装饰”“未提供要求”等泛化选项。
+3. 每个错误选项都必须像真实但错误的现场做法，例如错误部位、错误顺序、错误处理方式、漏检项目或错误判定标准。
+4. 选项不得以资料编号开头，例如“2.”、“3.1”、“A.”这类编号必须去除。
+5. 同一图片后续可能生成多题，本题应尽量选择一个明确角度，避免笼统提问“图片中的信息是什么”。
+6. 只返回 JSON，不要输出 Markdown。
+
+JSON Schema：
+{
+  "stem": "题干",
+  "question_type": "SINGLE_CHOICE",
+  "options": [{"key":"A","content":"选项内容"}],
+  "correct_answer": "A",
+  "analysis": "解析",
+  "evidence": "来自图片上下文或审核说明的依据原文",
+  "confidence": 0.0
+}
+"""
 
 
 def _json_dumps(value: Any) -> str:
@@ -34,6 +65,127 @@ def _difficulty_value(difficulty: str) -> float:
 
 def _normalize_text(value: str) -> str:
     return re.sub(r"\s+", "", value or "").lower()
+
+
+def _strip_source_marker(value: str) -> str:
+    text = re.sub(r"^\s*[A-Z][、.．)]\s*", "", value.strip(), flags=re.I)
+    # Strip list/section markers such as "2.xxx", "2、xxx", "2.1 xxx".
+    text = re.sub(r"^\s*\d+(?:\.\d+)*[、.．)]\s*(?=[^\d\s])", "", text)
+    text = re.sub(r"^\s*\d+(?:\.\d+)+\s+(?=\S)", "", text)
+    return text.strip()
+
+
+def _clean_option_content(value: str) -> str:
+    text = _strip_source_marker(str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip(" ，,。；;")
+    return text
+
+
+def _is_generic_bad_option(value: str) -> bool:
+    normalized = _normalize_text(value)
+    return any(_normalize_text(phrase) in normalized for phrase in GENERIC_BAD_OPTION_PHRASES)
+
+
+def _split_context_units(value: str) -> list[str]:
+    text = _clean_option_content(value)
+    parts = [
+        _clean_option_content(item)
+        for item in re.split(r"[。；;\n]+", text)
+        if _clean_option_content(item)
+    ]
+    if not parts:
+        parts = [text] if text else []
+    return parts
+
+
+def _evidence_text(asset: DocumentImageAsset, instruction: str | None) -> str:
+    return "\n".join(
+        item.strip()
+        for item in [asset.nearby_text, asset.section_title, instruction]
+        if item and item.strip()
+    )
+
+
+def _primary_evidence(asset: DocumentImageAsset, instruction: str | None) -> str:
+    context = _evidence_text(asset, instruction)
+    units = _split_context_units(context)
+    preferred_words = ("检验", "检查", "确认", "动作", "要求", "功能", "受力", "部件", "外观", "缝位", "跳针")
+    for unit in units:
+        if any(word in unit for word in preferred_words) and len(unit) >= 6:
+            return unit[:120]
+    return (units[0] if units else "图片中标注的生产检验要求")[:120]
+
+
+def _plausible_distractors(correct_text: str) -> list[str]:
+    correct = _clean_option_content(correct_text)
+    candidates: list[str] = []
+    if "一圈" in correct or "全周" in correct:
+        candidates.append("只需抽查局部缝位，未见明显异常即可放行")
+    if "不跳针" in correct:
+        candidates.append("允许轻微跳针，后续工序再统一处理")
+    if "无线头" in correct or "线头" in correct:
+        candidates.append("线头可保留到包装前再统一修剪")
+    if "功能" in correct:
+        candidates.append("只核对外观颜色，不需要确认功能状态")
+    if "受力" in correct:
+        candidates.append("只确认外观件，受力部位无需单独检查")
+    if "外观" in correct:
+        candidates.append("外观异常可先流转，复检时再统一记录")
+    candidates.extend(
+        [
+            "未确认标准要求前即可开始下一工序",
+            "发现异常后先流转到下一工序再补充记录",
+            "只按经验判断，不需要逐项对照检验要求",
+        ]
+    )
+    output: list[str] = []
+    seen = {_normalize_text(correct)}
+    for candidate in candidates:
+        normalized = _normalize_text(candidate)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            output.append(candidate)
+    return output
+
+
+def _repair_image_options(
+    options: list[dict[str, str]],
+    correct_key: str,
+    *,
+    asset: DocumentImageAsset,
+    instruction: str | None,
+) -> list[dict[str, str]]:
+    fallback_correct = _primary_evidence(asset, instruction)
+    by_key = {item["key"]: item for item in options}
+    correct_option = by_key.get(correct_key)
+    if correct_option is None:
+        raise ValueError("correct answer must exist in options")
+    if _is_generic_bad_option(correct_option["content"]) or len(correct_option["content"]) < 6:
+        correct_option["text"] = fallback_correct
+        correct_option["content"] = fallback_correct
+
+    distractors = iter(_plausible_distractors(correct_option["content"]))
+    seen = {_normalize_text(correct_option["content"])}
+    repaired: list[dict[str, str]] = []
+    for option in options:
+        content = _clean_option_content(option["content"])
+        normalized = _normalize_text(content)
+        if option["key"] != correct_key and (
+            not content
+            or _is_generic_bad_option(content)
+            or normalized in seen
+            or normalized == _normalize_text(correct_option["content"])
+        ):
+            content = next(distractors, "只按经验判断，不需要逐项对照检验要求")
+            normalized = _normalize_text(content)
+        seen.add(normalized)
+        repaired.append({"key": option["key"], "text": content, "content": content})
+
+    while len(repaired) < 4:
+        key = chr(ord("A") + len(repaired))
+        content = next(distractors, f"漏检第 {len(repaired)} 项关键要求后继续流转")
+        repaired.append({"key": key, "text": content, "content": content})
+    return repaired
 
 
 def _parse_json_object(content: str) -> dict[str, Any] | None:
@@ -72,7 +224,7 @@ def _normalize_options(options: Any) -> list[dict[str, str]]:
         if not isinstance(item, dict):
             raise ValueError("option item must be an object")
         key = str(item.get("key") or item.get("label") or chr(ord("A") + index)).strip().upper()
-        content = str(item.get("content") or item.get("text") or "").strip()
+        content = _clean_option_content(str(item.get("content") or item.get("text") or ""))
         if not key or not content:
             raise ValueError("option key and content are required")
         if key in seen:
@@ -99,46 +251,31 @@ def _normalize_correct_answer(value: Any) -> str:
     return str(value).strip().upper()
 
 
-def _mock_image_question_payload(asset: DocumentImageAsset, difficulty: str, instruction: str | None) -> dict[str, Any]:
-    evidence = (asset.nearby_text or asset.section_title or instruction or "图片中的可见生产检验信息").strip()
-    short_evidence = evidence.splitlines()[0][:120]
-    title = asset.section_title or "图片所示检验要点"
-    return {
-        "stem": f"根据图片及资料描述，关于“{title}”的正确说法是哪一项？",
-        "question_type": "SINGLE_CHOICE",
-        "options": [
-            {"key": "A", "content": short_evidence},
-            {"key": "B", "content": "该内容与上传资料无关，可以忽略。"},
-            {"key": "C", "content": "图片内容仅用于装饰，不包含检验信息。"},
-            {"key": "D", "content": "资料未提供任何相关操作要求。"},
-        ],
-        "correct_answer": "A",
-        "analysis": f"题目依据图片周边文字和人工审核信息生成，关键依据为：{short_evidence}",
-        "evidence": short_evidence,
-        "confidence": 0.9,
-        "difficulty": difficulty,
-    }
-
-
 def _fallback_image_question_payload(asset: DocumentImageAsset, difficulty: str, instruction: str | None) -> dict[str, Any]:
-    evidence = (asset.nearby_text or asset.section_title or instruction or "图片中的可见生产检验信息").strip()
-    short_evidence = evidence.splitlines()[0][:120] or "图片中的可见生产检验信息"
-    title = asset.section_title or "图片所示检验要点"
+    evidence = _primary_evidence(asset, instruction)
+    title = _clean_option_content(asset.section_title or "图片所示检验要求")
+    distractors = _plausible_distractors(evidence)
     return {
-        "stem": f"根据图片及资料描述，关于“{title}”的正确说法是哪一项？",
+        "stem": f"根据图片及资料说明，关于“{title}”的正确检验要求是哪一项？",
         "question_type": "SINGLE_CHOICE",
         "options": [
-            {"key": "A", "content": short_evidence},
-            {"key": "B", "content": "该内容与上传资料无关，可以忽略。"},
-            {"key": "C", "content": "图片内容仅用于装饰，不包含检验信息。"},
-            {"key": "D", "content": "资料未提供任何相关操作要求。"},
+            {"key": "A", "content": evidence},
+            {"key": "B", "content": distractors[0]},
+            {"key": "C", "content": distractors[1]},
+            {"key": "D", "content": distractors[2]},
         ],
         "correct_answer": "A",
-        "analysis": f"题目依据图片周边文字和人工审核信息生成，关键依据为：{short_evidence}",
-        "evidence": short_evidence,
+        "analysis": f"本题依据图片周边文字或人工审核说明生成，关键依据为：{evidence}",
+        "evidence": evidence,
         "confidence": 0.72,
         "difficulty": difficulty,
     }
+
+
+def _mock_image_question_payload(asset: DocumentImageAsset, difficulty: str, instruction: str | None) -> dict[str, Any]:
+    payload = _fallback_image_question_payload(asset, difficulty, instruction)
+    payload["confidence"] = 0.9
+    return payload
 
 
 def _payload_or_fallback(
@@ -166,7 +303,7 @@ def validate_image_question_payload(
 
     stem = str(payload.get("stem") or payload.get("content") or "").strip()
     analysis = str(payload.get("analysis") or payload.get("explanation") or "").strip()
-    evidence = str(payload.get("evidence") or payload.get("sourceQuote") or "").strip()
+    evidence = _clean_option_content(str(payload.get("evidence") or payload.get("sourceQuote") or ""))
     if not stem:
         raise ValueError("stem is required")
     if not analysis:
@@ -179,6 +316,7 @@ def validate_image_question_payload(
     option_keys = {item["key"] for item in options}
     if correct not in option_keys:
         raise ValueError("correct answer must exist in options")
+    options = _repair_image_options(options, correct, asset=asset, instruction=instruction)
 
     source_text = "\n".join(filter(None, [asset.nearby_text, asset.section_title, instruction]))
     if source_text:
@@ -253,21 +391,18 @@ async def _call_image_question_ai(
     raw_url = await presigned_get_object(asset.raw_object_key)
     context_url = await presigned_get_object(asset.context_object_key)
     prompt = (
-        "你是生产培训考试出题助手。只能根据上传资料图片、图片上下文和管理员补充说明生成一道单选题。"
-        "必须返回严格 JSON，不要输出 Markdown。JSON 字段必须包含："
-        "stem, question_type, options, correct_answer, analysis, evidence, confidence。"
-        "question_type 固定为 SINGLE_CHOICE；options 为 key/content 对象数组；correct_answer 为一个选项 key。"
-        f"\n资料名称：{document.title}"
-        f"\n页码：{asset.page_number}"
-        f"\n章节标题：{asset.section_title or ''}"
-        f"\n图片周边文字：{asset.nearby_text or ''}"
-        f"\n难度：{difficulty}"
-        f"\n输出语言：{language}"
-        f"\n管理员要求：{instruction or ''}"
+        f"{DEFAULT_IMAGE_QUESTION_PROMPT}\n"
+        f"资料名称：{document.title}\n"
+        f"页码：{asset.page_number}\n"
+        f"章节标题：{asset.section_title or ''}\n"
+        f"图片周边文字：{asset.nearby_text or ''}\n"
+        f"难度：{difficulty}\n"
+        f"输出语言：{language}\n"
+        f"管理员补充要求：{instruction or ''}\n"
     )
     response = await gateway.chat(
         [
-            {"role": "system", "content": "只输出符合 Schema 的 JSON。"},
+            {"role": "system", "content": "只输出符合 Schema 的 JSON，不要输出解释性文字。"},
             {
                 "role": "user",
                 "content": [

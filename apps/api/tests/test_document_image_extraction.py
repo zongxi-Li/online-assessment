@@ -13,7 +13,11 @@ from app.database import async_session_factory
 from app.models.identity import User
 from app.models.platform import AuditLog
 from app.services.document_image_service import filter_image_candidate
-from app.services.image_question_service import _payload_or_fallback, validate_image_question_payload
+from app.services.image_question_service import (
+    _normalize_options,
+    _payload_or_fallback,
+    validate_image_question_payload,
+)
 
 
 def _png_bytes(color: tuple[int, int, int] = (220, 20, 20), size: tuple[int, int] = (240, 180)) -> bytes:
@@ -415,8 +419,8 @@ def test_image_question_payload_validation_rejects_invalid_single_choice():
 
 def test_image_question_payload_falls_back_when_ai_returns_non_json():
     class Asset:
-        nearby_text = "Confirm orientation and lock before assembly."
-        section_title = "Connector inspection"
+        nearby_text = "2.手带眼转缝位一圈不跳针，无线头。检验要求 1功能，2受力，3部件，4外观。"
+        section_title = "内页围"
 
     payload, used_fallback = _payload_or_fallback(
         "I can answer this, but not as JSON.",
@@ -429,7 +433,52 @@ def test_image_question_payload_falls_back_when_ai_returns_non_json():
     assert used_fallback is True
     assert normalized["question_type"] == "single_choice"
     assert normalized["answer"]["selected_keys"] == ["A"]
-    assert "Confirm orientation" in normalized["evidence"]
+    option_text = " ".join(option["content"] for option in normalized["options"])
+    assert "2." not in option_text
+    assert "资料无关" not in option_text
+    assert "仅用于装饰" not in option_text
+    assert "未提供任何相关" not in option_text
+    assert "手带眼" in normalized["evidence"]
+
+
+def test_image_question_option_cleanup_strips_source_marker_but_keeps_numeric_value():
+    options = _normalize_options(
+        [
+            {"key": "A", "content": "2.手带眼转缝位一圈不跳针，无线头。"},
+            {"key": "B", "content": "1.0以上视力"},
+        ]
+    )
+
+    assert options[0]["content"] == "手带眼转缝位一圈不跳针，无线头"
+    assert options[1]["content"] == "1.0以上视力"
+
+
+def test_image_question_payload_repairs_generic_distractors():
+    class Asset:
+        nearby_text = "2.手带眼转缝位一圈不跳针，无线头。检验要求 1功能，2受力，3部件，4外观。"
+        section_title = "内页围"
+
+    normalized = validate_image_question_payload(
+        {
+            "stem": "根据图片，内页围的检验要求是什么？",
+            "question_type": "SINGLE_CHOICE",
+            "options": [
+                {"key": "A", "content": "2.手带眼转缝位一圈不跳针，无线头。"},
+                {"key": "B", "content": "该内容与上传资料无关，可以忽略。"},
+                {"key": "C", "content": "图片内容仅用于装饰，不包含检验信息。"},
+                {"key": "D", "content": "资料未提供任何相关操作要求。"},
+            ],
+            "correct_answer": "A",
+            "analysis": "依据图片周边文字可知。",
+            "evidence": "2.手带眼转缝位一圈不跳针，无线头。",
+        },
+        asset=Asset(),
+    )
+    option_text = " ".join(option["content"] for option in normalized["options"])
+    assert normalized["options"][0]["content"].startswith("手带眼")
+    assert "资料无关" not in option_text
+    assert "仅用于装饰" not in option_text
+    assert "未提供任何相关" not in option_text
 
 
 @pytest.mark.asyncio
@@ -492,7 +541,7 @@ async def test_generate_image_question_requires_approved_asset_and_keeps_snapsho
     assert question["source_image_url"].startswith("memory://documents/")
     assert question["source_context_image_url"].startswith("memory://documents/")
     assert question["generation_provider"] == "mock"
-    assert question["generation_prompt_version"] == "image-question-v1"
+    assert question["generation_prompt_version"] == "image-question-v2"
     assert len(question["options"]) >= 2
     assert json.loads(question["answer"])["selected_keys"] == ["A"]
 
