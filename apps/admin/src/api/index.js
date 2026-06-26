@@ -4,6 +4,7 @@ import request from './request'
 export const login = (data) => request.post('/auth/login', data)
 export const invitationRegister = (data) => request.post('/auth/invitation-register', data)
 export const getMe = () => request.get('/auth/me')
+export const getMyProfile = () => request.get('/auth/me/profile')
 export const changePassword = (data) => request.post('/auth/change-password', data)
 export const getDashboard = () => request.get('/dashboard')
 

@@ -138,6 +138,10 @@ function handleMenuSelect(index) {
 }
 
 async function handleCommand(command) {
+  if (command === 'profile') {
+    router.push('/profile')
+    return
+  }
   if (command === 'logout') {
     await ElMessageBox.confirm('确定要退出登录吗？', '提示', {
       type: 'warning',

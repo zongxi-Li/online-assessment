@@ -32,6 +32,12 @@ const routes = [
         meta: { title: '工作台', icon: 'Odometer' },
       },
       {
+        path: 'profile',
+        name: 'Profile',
+        component: () => import('@/views/Profile.vue'),
+        meta: { title: '个人信息', hidden: true, roles: ['ADMIN', 'WORKSHOP_MANAGER'] },
+      },
+      {
         path: 'organization',
         name: 'Organization',
         component: () => import('@/views/organization/Index.vue'),
@@ -122,6 +128,12 @@ const routes = [
         name: 'WorkerExams',
         component: () => import('@/views/worker/ExamList.vue'),
         meta: { title: '我的考试', roles: ['WORKER'], permission: 'exam.participate' },
+      },
+      {
+        path: 'profile',
+        name: 'WorkerProfile',
+        component: () => import('@/views/Profile.vue'),
+        meta: { title: '个人信息', roles: ['WORKER'], hidden: true },
       },
       {
         path: 'exams/:id',

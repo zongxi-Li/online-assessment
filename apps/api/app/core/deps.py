@@ -31,7 +31,11 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None or user.status.upper() != "ACTIVE":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
-    if user.must_change_password and request.url.path not in {"/api/auth/me", "/api/auth/change-password"}:
+    if user.must_change_password and request.url.path not in {
+        "/api/auth/me",
+        "/api/auth/me/profile",
+        "/api/auth/change-password",
+    }:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "PASSWORD_CHANGE_REQUIRED", "message": "首次登录必须先修改密码"},

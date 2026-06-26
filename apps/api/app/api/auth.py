@@ -13,8 +13,9 @@ from app.core.errors import business_error
 from app.core.rate_limit import registration_limiter
 from app.core.security import create_access_token, create_refresh_token, decode_token, hash_password, verify_password
 from app.database import get_db
-from app.models.access import WorkerProfile
+from app.models.access import WorkerProfile, WorkshopAdminScope
 from app.models.identity import User
+from app.models.workforce import Position, Team, Workshop
 from app.schemas.common import success
 from app.schemas.identity import LoginRequest, PasswordChangeRequest, RefreshTokenRequest, UserOut, WechatLoginRequest
 from app.schemas.invitation import InvitationRegister
@@ -33,6 +34,87 @@ def user_out(user: User) -> dict:
     data = UserOut.model_validate(user).model_dump()
     data["role_code"] = normalized_role(user)
     return data
+
+
+def _basic_user_profile(user: User, role: str) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "phone": user.phone,
+        "email": user.email,
+        "avatar": user.avatar,
+        "role_code": role,
+        "status": user.status,
+        "must_change_password": user.must_change_password,
+        "last_login_at": user.last_login_at,
+        "created_at": user.created_at,
+        "updated_at": user.updated_at,
+    }
+
+
+def _workshop_item(workshop: Workshop | None) -> dict | None:
+    if workshop is None:
+        return None
+    return {
+        "id": workshop.id,
+        "name": workshop.name,
+        "code": workshop.code,
+        "status": workshop.status,
+    }
+
+
+async def _worker_profile(db: AsyncSession, user: User) -> dict | None:
+    profile = await db.scalar(
+        select(WorkerProfile).where(WorkerProfile.user_id == user.id, WorkerProfile.deleted_at.is_(None))
+    )
+    if profile is None:
+        return None
+    workshop = await db.get(Workshop, profile.workshop_id) if profile.workshop_id else None
+    team = await db.get(Team, profile.team_id) if profile.team_id else None
+    position = await db.get(Position, profile.position_id) if profile.position_id else None
+    return {
+        "id": profile.id,
+        "employee_no": profile.employee_no,
+        "real_name": profile.real_name,
+        "phone": profile.phone,
+        "workshop": _workshop_item(workshop),
+        "team": {
+            "id": team.id,
+            "name": team.name,
+            "code": team.code,
+            "status": team.status,
+        }
+        if team
+        else None,
+        "position": {
+            "id": position.id,
+            "name": position.name,
+            "code": position.code,
+            "status": position.status,
+        }
+        if position
+        else None,
+        "employment_status": profile.employment_status,
+        "activation_status": profile.activation_status,
+        "created_at": profile.created_at,
+        "updated_at": profile.updated_at,
+    }
+
+
+async def _workshop_admin_scope(db: AsyncSession, user: User) -> list[dict]:
+    rows = await db.execute(
+        select(Workshop)
+        .join(WorkshopAdminScope, WorkshopAdminScope.workshop_id == Workshop.id)
+        .where(
+            WorkshopAdminScope.user_id == user.id,
+            WorkshopAdminScope.tenant_id == user.tenant_id,
+            Workshop.tenant_id == user.tenant_id,
+            Workshop.deleted_at.is_(None),
+        )
+        .order_by(Workshop.name)
+    )
+    return [_workshop_item(workshop) for workshop in rows.scalars().all()]
 
 
 @router.post("/login")
@@ -158,3 +240,29 @@ async def change_password(
 @router.get("/me")
 async def get_me(user: Annotated[User, Depends(get_current_user)]):
     return success(user_out(user))
+
+
+@router.get("/me/profile")
+async def get_my_profile(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    role = normalized_role(user)
+    profile = {
+        "account": _basic_user_profile(user, role),
+        "role_code": role,
+        "scope": {
+            "type": "GLOBAL" if role == "SYSTEM_ADMIN" else role,
+            "label": "全公司" if role == "SYSTEM_ADMIN" else "授权车间" if role == "WORKSHOP_ADMIN" else "本人档案",
+            "workshops": [],
+        },
+        "worker_profile": None,
+    }
+    if role == "WORKSHOP_ADMIN":
+        profile["scope"]["workshops"] = await _workshop_admin_scope(db, user)
+    elif role == "WORKER":
+        worker_profile = await _worker_profile(db, user)
+        profile["worker_profile"] = worker_profile
+        if worker_profile and worker_profile.get("workshop"):
+            profile["scope"]["workshops"] = [worker_profile["workshop"]]
+    return success(profile)

@@ -1,16 +1,39 @@
 <view class="container">
-  <!-- 用户信息 -->
-  <view class="profile-header">
+  <view wx:if="{{profile}}" class="profile-header">
     <view class="avatar">
-      <text class="avatar-text">{{userInfo.display_name ? userInfo.display_name[0] : 'U'}}</text>
+      <text class="avatar-text">{{avatarText}}</text>
     </view>
     <view class="user-detail">
-      <text class="username">{{userInfo.display_name || '用户'}}</text>
-      <text class="user-type">{{roleLabel}}{{userInfo.employee_no ? ' · 工号 ' + userInfo.employee_no : ''}}</text>
+      <text class="username">{{displayName}}</text>
+      <text class="user-type">{{roleLabel}}</text>
     </view>
   </view>
 
-  <!-- 菜单列表 -->
+  <view wx:if="{{profile}}" class="info-card">
+    <view class="card-title">账号信息</view>
+    <view wx:for="{{accountRows}}" wx:key="label" class="info-row">
+      <text class="info-label">{{item.label}}</text>
+      <text class="info-value">{{item.value}}</text>
+    </view>
+  </view>
+
+  <view wx:if="{{profile}}" class="info-card">
+    <view class="card-title">权限范围</view>
+    <view wx:if="{{isSystemAdmin}}" class="scope-tag">全公司数据</view>
+    <view wx:elif="{{scopeWorkshops.length}}" class="scope-list">
+      <view wx:for="{{scopeWorkshops}}" wx:key="id" class="scope-tag">{{item.name}}（{{item.code}}）</view>
+    </view>
+    <view wx:else class="empty-text">暂无授权范围</view>
+  </view>
+
+  <view wx:if="{{workerProfile}}" class="info-card">
+    <view class="card-title">工人档案</view>
+    <view wx:for="{{workerRows}}" wx:key="label" class="info-row">
+      <text class="info-label">{{item.label}}</text>
+      <text class="info-value">{{item.value}}</text>
+    </view>
+  </view>
+
   <view class="menu-list">
     <view 
       wx:for="{{menuItems}}"
@@ -26,14 +49,13 @@
   </view>
 
   <view wx:if="{{passwordVisible}}" class="password-panel">
-    <text class="password-title">{{userInfo.must_change_password ? '首次登录，请设置新密码' : '修改密码'}}</text>
-    <text class="password-tip">至少12位，包含大小写字母、数字和特殊字符</text>
+    <text class="password-title">{{account.must_change_password ? '首次登录，请设置新密码' : '修改密码'}}</text>
+    <text class="password-tip">至少12位，并包含大小写字母、数字和特殊字符</text>
     <input class="password-input" password placeholder="当前密码" value="{{currentPassword}}" data-field="currentPassword" bindinput="onPasswordInput" />
     <input class="password-input" password placeholder="新密码" value="{{newPassword}}" data-field="newPassword" bindinput="onPasswordInput" />
     <input class="password-input" password placeholder="确认新密码" value="{{confirmPassword}}" data-field="confirmPassword" bindinput="onPasswordInput" />
     <button class="btn-password" loading="{{changingPassword}}" disabled="{{changingPassword}}" bindtap="changePassword">确认修改</button>
   </view>
 
-  <!-- 退出登录 -->
   <button class="btn-logout" bindtap="handleLogout">退出登录</button>
 </view>
