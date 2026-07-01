@@ -59,3 +59,5 @@ infra/docker/data/
 design_doc*.txt
 /test/
 /backups/
+/artifacts/db-cleanup/*.dump
+/artifacts/db-cleanup/*.sql

@@ -1,0 +1,14 @@
+{
+  "database": "smartexam",
+  "cleanup_time": "2026-07-01T01:45:52.075971+00:00",
+  "environment": "dev",
+  "preserved_admin_count": 1,
+  "preserved_role_count": 3,
+  "preserved_permission_count": 3,
+  "preserved_config_count": 0,
+  "business_record_count": 1,
+  "migration_status": "valid",
+  "application_startup": "passed",
+  "admin_login": "passed",
+  "backup_verified": true
+}
