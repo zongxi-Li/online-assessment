@@ -1,15 +1,39 @@
 # AI 图片题系统任务进度
 
-更新时间：2026-06-24
+更新时间：2026-07-01
 
 ## 当前状态
 
-- 当前阶段：全部可推进阶段已完成
-- 当前阶段文件：无
+- 当前阶段：第一阶段现有功能冻结与兼容改造已完成
+- 当前阶段文件：`docs/phase1-existing-system-audit.md`、`docs/phase1-delivery-report.md`
 - 总体状态：COMPLETED_WITH_KNOWN_ISSUES
 - 当前分支：`feat/v1.0-full-delivery`
 - 最近已完成阶段：阶段 5 生产加固与完整回归
 - 当前负责人：Codex
+
+## 2026-07-01 第一阶段兼容改造
+
+- 状态：COMPLETED
+- 迁移：`apps/api/alembic/versions/0017_document_ai_task_candidates.py`
+- 审计文档：`docs/phase1-existing-system-audit.md`
+- 交付文档：`docs/phase1-delivery-report.md`
+- 完成内容：
+  - 复用 `questions.source`，将历史 `manual` 映射为 `MANUAL`，历史 `ai/ai_image` 映射为 `LEGACY_AI`，预留 `DOCUMENT_AI`。
+  - 扩展 `question_generation_tasks`，新增候选题计数和 `metadata`，创建任务默认 `PENDING`，不触发模型调用。
+  - 新增独立 `generated_question_candidates` 表，候选题不进入正式题库、组卷、考试或成绩统计。
+  - 新增任务创建、列表、详情、候选题列表和候选题详情接口。
+  - 管理端 `AI 出题` 页面新增任务列表、创建空任务、详情和候选题列表；保留旧版资料生成入口。
+- 真实测试结果：
+  - `cd apps/api; pytest -q tests/test_question.py tests/test_phase1_ai_generation_tasks.py`：12 passed
+  - `cd apps/api; pytest -q`：86 passed
+  - `docker compose exec -T api pytest -q`：86 passed
+  - `cd apps/api; ruff check app tests alembic`：All checks passed
+  - `docker compose exec -T api ruff check app tests alembic`：All checks passed
+  - `cd apps/admin; npm run build`：PASS，存在既有 chunk size 警告
+  - 小程序 JS 语法检查：PASS
+  - `docker compose up -d --build api worker admin-web`：PASS
+  - Alembic 当前库、回滚再升级、空库迁移、旧数据兼容升级：PASS，当前 `0017 (head)`
+- 本阶段未新增开放已知问题。
 
 ## 阶段状态
 

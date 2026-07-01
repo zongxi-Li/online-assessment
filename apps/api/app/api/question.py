@@ -18,6 +18,7 @@ from app.core.deps import (
 from app.database import get_db
 from app.models.operations import PaperQuestion, QuestionResult
 from app.models.question import (
+    GeneratedQuestionCandidate,
     Question,
     QuestionGenerationTask,
     QuestionReview,
@@ -26,6 +27,8 @@ from app.models.question import (
     StyleProfileVersion,
 )
 from app.schemas.business import (
+    GeneratedQuestionCandidateCreate,
+    GeneratedQuestionCandidateOut,
     QuestionCreate,
     QuestionGenerationTaskCreate,
     QuestionGenerationTaskOut,
@@ -56,6 +59,34 @@ async def question_to_out(db: AsyncSession, q: Question) -> dict:
         await presigned_get_object(q.source_context_image_object_key) if q.source_context_image_object_key else None
     )
     return d
+
+
+def generation_task_to_out(task: QuestionGenerationTask) -> dict:
+    data = QuestionGenerationTaskOut.model_validate(task).model_dump()
+    data["metadata"] = parse_json_value(task.metadata_json, {})
+    return data
+
+
+def candidate_to_out(candidate: GeneratedQuestionCandidate) -> dict:
+    data = GeneratedQuestionCandidateOut.model_validate(candidate).model_dump()
+    data["options"] = parse_json_value(candidate.options, [])
+    data["correct_answers"] = parse_json_value(candidate.correct_answers, [])
+    data["validation_result"] = parse_json_value(candidate.validation_result, {})
+    return data
+
+
+async def get_scoped_generation_task(db: AsyncSession, user: CurrentUser, task_id: str) -> QuestionGenerationTask:
+    task = await db.scalar(
+        select(QuestionGenerationTask).where(
+            QuestionGenerationTask.id == task_id,
+            QuestionGenerationTask.tenant_id == user.tenant_id,
+            QuestionGenerationTask.deleted_at.is_(None),
+        )
+    )
+    if task is None:
+        raise HTTPException(status_code=404, detail="出题任务不存在")
+    ensure_workshop_access(user, task.workshop_id)
+    return task
 
 
 # ===== 题库 =====
@@ -135,7 +166,7 @@ async def create_question(
         score=data.score,
         knowledge_point_ids=json.dumps(data.knowledge_point_ids),
         tags=json.dumps(data.tags),
-        source="manual",
+        source="MANUAL",
         created_by=user.id,
     )
     db.add(q)
@@ -415,10 +446,18 @@ async def create_generation_task(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
 ):
+    workshop_id = data.workshop_id or user.workshop_id
+    if workshop_id:
+        ensure_workshop_access(user, workshop_id)
+    elif not user.is_super_admin and (user.role_code or "").upper() != "SYSTEM_ADMIN":
+        raise HTTPException(status_code=403, detail="创建任务必须指定有权限的车间")
     task = QuestionGenerationTask(
         tenant_id=user.tenant_id,
+        workshop_id=workshop_id,
         course_id=data.course_id,
-        status="queued",
+        status="PENDING",
+        progress=0,
+        stage="pending",
         config=json.dumps(
             {
                 "difficulty_min": data.difficulty_min,
@@ -432,15 +471,47 @@ async def create_generation_task(
         difficulty_min=data.difficulty_min,
         difficulty_max=data.difficulty_max,
         style_profile_id=data.style_profile_id,
-        idempotency_key=f"gen-{user.tenant_id}-{data.question_type}-{data.count}",
+        total_candidate_count=0,
+        passed_candidate_count=0,
+        failed_candidate_count=0,
+        generated_count=0,
+        accepted_count=0,
+        metadata_json=json.dumps(data.metadata, ensure_ascii=False),
+        idempotency_key=f"document-ai-{user.tenant_id}-{user.id}-{datetime.now(timezone.utc).timestamp()}",
+        created_by=user.id,
     )
     db.add(task)
     await db.flush()
-    # 同步执行 Mock 生成
-    from app.services.question_service import run_generation_task_sync
+    add_audit_log(db, user, "create", "question_generation_task", task.id, after=generation_task_to_out(task))
+    return success(generation_task_to_out(task))
 
-    await run_generation_task_sync(db, task.id, user.tenant_id, user.id)
-    return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
+
+@router.get("/question-generation-tasks")
+async def list_generation_tasks(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status: str | None = None,
+    workshop_id: str | None = None,
+):
+    query = select(QuestionGenerationTask).where(
+        QuestionGenerationTask.tenant_id == user.tenant_id,
+        QuestionGenerationTask.deleted_at.is_(None),
+    )
+    query = apply_workshop_scope(query, QuestionGenerationTask.workshop_id, user)
+    if workshop_id:
+        ensure_workshop_access(user, workshop_id)
+        query = query.where(QuestionGenerationTask.workshop_id == workshop_id)
+    if status:
+        query = query.where(QuestionGenerationTask.status == status.upper())
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = (
+        await db.execute(
+            query.order_by(QuestionGenerationTask.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+        )
+    ).scalars().all()
+    return success(paginate([generation_task_to_out(row) for row in rows], total, page, page_size))
 
 
 @router.get("/question-generation-tasks/{task_id}")
@@ -449,11 +520,92 @@ async def get_generation_task(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    result = await db.execute(select(QuestionGenerationTask).where(QuestionGenerationTask.id == task_id))
-    task = result.scalar_one_or_none()
-    if task is None:
-        raise HTTPException(status_code=404, detail="出题任务不存在")
-    return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
+    return success(generation_task_to_out(await get_scoped_generation_task(db, user, task_id)))
+
+
+@router.get("/question-generation-tasks/{task_id}/candidates")
+async def list_generation_task_candidates(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    query = select(GeneratedQuestionCandidate).where(
+        GeneratedQuestionCandidate.tenant_id == user.tenant_id,
+        GeneratedQuestionCandidate.generation_task_id == task.id,
+        GeneratedQuestionCandidate.deleted_at.is_(None),
+    )
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = (
+        await db.execute(
+            query.order_by(GeneratedQuestionCandidate.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
+        )
+    ).scalars().all()
+    return success(paginate([candidate_to_out(row) for row in rows], total, page, page_size))
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates")
+async def create_generation_task_candidate(
+    task_id: str,
+    data: GeneratedQuestionCandidateCreate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = GeneratedQuestionCandidate(
+        tenant_id=user.tenant_id,
+        generation_task_id=task.id,
+        source_document_id=data.source_document_id,
+        question_type=data.question_type,
+        stem=data.stem,
+        options=json.dumps(data.options, ensure_ascii=False),
+        correct_answers=json.dumps(data.correct_answers, ensure_ascii=False),
+        status=data.status,
+        validation_status=data.validation_status,
+        validation_result=json.dumps(data.validation_result, ensure_ascii=False),
+        generation_attempts=data.generation_attempts,
+        created_by=user.id,
+    )
+    db.add(candidate)
+    task.total_candidate_count += 1
+    if candidate.validation_status == "PASSED":
+        task.passed_candidate_count += 1
+    elif candidate.validation_status == "FAILED":
+        task.failed_candidate_count += 1
+    await db.flush()
+    add_audit_log(
+        db,
+        user,
+        "create",
+        "generated_question_candidate",
+        candidate.id,
+        after={"generation_task_id": task.id, "status": candidate.status},
+    )
+    return success(candidate_to_out(candidate))
+
+
+@router.get("/question-generation-tasks/{task_id}/candidates/{candidate_id}")
+async def get_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await db.scalar(
+        select(GeneratedQuestionCandidate).where(
+            GeneratedQuestionCandidate.id == candidate_id,
+            GeneratedQuestionCandidate.generation_task_id == task.id,
+            GeneratedQuestionCandidate.tenant_id == user.tenant_id,
+            GeneratedQuestionCandidate.deleted_at.is_(None),
+        )
+    )
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="候选题不存在")
+    return success(candidate_to_out(candidate))
 
 
 @router.post("/question-generation-tasks/{task_id}/retry")
@@ -467,13 +619,8 @@ async def retry_generation_task(
     task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=404, detail="出题任务不存在")
-    task.status = "queued"
-    task.retry_count += 1
-    await db.flush()
-    from app.services.question_service import run_generation_task_sync
-
-    await run_generation_task_sync(db, task.id, user.tenant_id, user.id)
-    return success(QuestionGenerationTaskOut.model_validate(task).model_dump())
+    ensure_workshop_access(user, task.workshop_id)
+    raise HTTPException(status_code=501, detail="第一阶段不实现重新生成")
 
 
 # ===== 风格校准 =====

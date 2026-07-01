@@ -505,7 +505,7 @@ async def generate_document_paper(
         paper_version_id=paper_version.id,
         question_type="mixed",
         count=sum(item.count for item in request.question_types),
-        status="running",
+        status="PROCESSING",
         stage="generating",
         config=request.model_dump_json(),
         created_by=user.id,
@@ -596,7 +596,7 @@ async def generate_document_paper(
                     difficulty=DIFFICULTY.get(str(item["difficulty"]).lower(), 0.5),
                     score=type_config.score,
                     status="draft",
-                    source="ai",
+                    source="LEGACY_AI",
                     source_task_id=task.id,
                     source_document_id=item["source_document_id"],
                     source_document_version_id=item["source_document_version_id"],
@@ -672,17 +672,20 @@ async def generate_document_paper(
                 task.generated_count = len(generated)
                 task.progress = int(len(generated) / task.count * 100)
                 await db.flush()
-        task.status = "succeeded"
+        task.status = "COMPLETED"
         task.stage = "completed"
         task.accepted_count = len(generated)
+        task.total_candidate_count = len(generated)
+        task.passed_candidate_count = len(generated)
+        task.failed_candidate_count = 0
         task.progress = 100
     except HTTPException as exc:
-        task.status = "failed"
+        task.status = "FAILED"
         task.stage = "validation_failed"
         task.error_message = str(exc.detail)
         raise
     except Exception as exc:
-        task.status = "failed"
+        task.status = "FAILED"
         task.stage = "validation_failed"
         task.error_message = str(exc)
         raise HTTPException(status_code=422, detail=f"AI 出题失败: {exc}") from exc

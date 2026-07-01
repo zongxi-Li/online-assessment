@@ -30,7 +30,8 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     status: Mapped[str] = mapped_column(String(30), default="draft")
     # generating / draft / pending_review / published / disabled / archived
     current_version: Mapped[int] = mapped_column(Integer, default=1)
-    source: Mapped[str] = mapped_column(String(30), default="manual")  # manual/ai
+    source: Mapped[str] = mapped_column(String(30), default="MANUAL")
+    # MANUAL / LEGACY_AI / DOCUMENT_AI
     source_task_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     source_document_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("documents.id"), index=True, nullable=True
@@ -122,8 +123,8 @@ class QuestionGenerationTask(TimestampMixin, TenantMixin, AuditMixin, SoftDelete
     paper_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("papers.id"), nullable=True)
     paper_version_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("paper_versions.id"), nullable=True)
     generation_scope: Mapped[str] = mapped_column(String(30), default="BATCH")
-    status: Mapped[str] = mapped_column(String(20), default="queued")
-    # queued/running/succeeded/failed/cancelled
+    status: Mapped[str] = mapped_column(String(20), default="PENDING")
+    # PENDING / PROCESSING / VALIDATING / PENDING_REVIEW / COMPLETED / FAILED
     progress: Mapped[int] = mapped_column(Integer, default=0)
     stage: Mapped[str] = mapped_column(String(50), default="preparing")
     config: Mapped[str] = mapped_column(Text, default="{}")  # JSON: 生成配置
@@ -135,6 +136,9 @@ class QuestionGenerationTask(TimestampMixin, TenantMixin, AuditMixin, SoftDelete
     style_profile_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     generated_count: Mapped[int] = mapped_column(Integer, default=0)
     accepted_count: Mapped[int] = mapped_column(Integer, default=0)
+    total_candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    passed_candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    failed_candidate_count: Mapped[int] = mapped_column(Integer, default=0)
     idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
     max_retries: Mapped[int] = mapped_column(Integer, default=3)
@@ -144,6 +148,28 @@ class QuestionGenerationTask(TimestampMixin, TenantMixin, AuditMixin, SoftDelete
     prompt_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
     cost: Mapped[float] = mapped_column(Float, default=0.0)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}")
+
+
+class GeneratedQuestionCandidate(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
+    """AI 生成候选题，独立于正式题库。"""
+
+    __tablename__ = "generated_question_candidates"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    generation_task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("question_generation_tasks.id"), index=True, nullable=False
+    )
+    source_document_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("documents.id"), nullable=True)
+    question_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    stem: Mapped[str] = mapped_column(Text, nullable=False)
+    options: Mapped[str] = mapped_column(Text, default="[]")
+    correct_answers: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(30), default="DRAFT")
+    # DRAFT / VALIDATING / PENDING_REVIEW / APPROVED / REJECTED / FAILED
+    validation_status: Mapped[str] = mapped_column(String(30), default="PENDING")
+    validation_result: Mapped[str] = mapped_column(Text, default="{}")
+    generation_attempts: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class StyleProfile(TimestampMixin, TenantMixin, Base):

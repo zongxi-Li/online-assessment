@@ -98,3 +98,27 @@
 | P-10 | 标准、扫描、混合 PDF 端到端通过 | PASS | 自动化测试覆盖标准 embedded、扫描页 fallback、混合路由和通道 B 出题 |
 | P-11 | 原有核心功能回归已执行 | PASS | `pytest` 最终 `68 passed`，覆盖认证、邀请、题库、考试、统计相关回归 |
 | P-12 | 部署、测试、交付和故障文档完整 | PASS | 新增 `docs/图片题系统总体架构.md`、部署指南、测试报告、故障排查、交付报告 |
+
+## 2026-07-01 第一阶段：现有功能冻结与兼容改造
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| F1-01 | 已完成现有系统审计 | PASS | `docs/phase1-existing-system-audit.md` |
+| F1-02 | 已执行基线测试和构建 | PASS | 容器后端 `86 passed`；管理端构建通过；小程序 JS 检查通过；本地依赖补齐后 `86 passed` |
+| F1-03 | 判断题、单选题、多选题功能未删除 | PASS | `grade_objective()` 未修改；`test_exam.py`、`test_question.py` 和容器全量 `86 passed` |
+| F1-04 | 人工录题、编辑、题库查询未破坏 | PASS | `test_create_question`、`test_list_questions`、`test_manual_question_source_is_compatible` |
+| F1-05 | 已增加题目来源区分 | PASS | `questions.source` 复用并迁移为 `MANUAL/LEGACY_AI/DOCUMENT_AI`；兼容临时库验证答案不变 |
+| F1-06 | 已建立 AI 生成任务基础模型 | PASS | `question_generation_tasks` 新增 `total_candidate_count`、`passed_candidate_count`、`failed_candidate_count`、`metadata`；`POST /api/question-generation-tasks` 默认 `PENDING` |
+| F1-07 | 已建立候选题隔离机制 | PASS | 新表 `generated_question_candidates`；`test_candidate_isolated_from_formal_question_bank_and_paper` |
+| F1-08 | 数据库迁移可执行并可回滚 | PASS | `alembic downgrade 0016; alembic upgrade head`；空库迁移到 `0017 (head)` |
+| F1-09 | 历史题目数量和答案不变 | PASS | 临时 `0016` 库插入 3 道旧题后升级 `0017`，数量仍为 3，答案字符串不变 |
+| F1-10 | 可以创建、分页查询和详情查询任务 | PASS | `test_generation_task_create_list_detail_and_candidates` |
+| F1-11 | 创建任务不触发模型和正式题生成 | PASS | `test_ai_generation_task` 断言任务 `PENDING` 且正式题总数不变 |
+| F1-12 | 权限控制有效 | PASS | `test_generation_task_permission_scope` |
+| F1-13 | 可以查询任务下候选题和候选题详情 | PASS | `GET /api/question-generation-tasks/{taskId}/candidates`；`test_generation_task_create_list_detail_and_candidates` |
+| F1-14 | 非法状态值被拒绝 | PASS | `test_candidate_validation_rejects_bad_status_and_missing_task` 返回 422 |
+| F1-15 | 候选题必须关联有效生成任务 | PASS | `test_candidate_validation_rejects_bad_status_and_missing_task` 返回 404 |
+| F1-16 | 候选题不会出现在正式题库 | PASS | `GET /api/questions?keyword=候选题隔离验证题干` 总数为 0 |
+| F1-17 | 候选题不会被组卷和考试读取 | PASS | 使用候选题 ID 组卷返回 400；考试只读取 `paper_questions`/`exam_snapshot` |
+| F1-18 | 管理端可查看 AI 出题任务并创建空任务 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` 通过 |
+| F1-19 | 未提前实现第二阶段能力 | PASS | 创建任务仅写入 `PENDING`；retry 返回 501；未新增解析、OCR、考点、模型调用或批准入库逻辑 |

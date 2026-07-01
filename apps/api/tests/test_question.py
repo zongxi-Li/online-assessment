@@ -133,20 +133,24 @@ async def test_approve_question(auth_client):
 
 @pytest.mark.asyncio
 async def test_ai_generation_task(auth_client):
-    """AI 出题任务"""
+    """AI 出题任务只创建待处理任务，不直接生成正式题。"""
+    before = await auth_client.get("/api/questions")
+    before_total = before.json()["data"]["total"]
     resp = await auth_client.post(
         "/api/question-generation-tasks",
         json={
-            "question_type": "single_choice",
-            "count": 3,
-            "difficulty_min": 0.3,
-            "difficulty_max": 0.7,
+            "metadata": {"source": "phase1-test"},
         },
     )
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
-    assert data["status"] == "succeeded"
-    assert data["accepted_count"] == 3
+    assert data["status"] == "PENDING"
+    assert data["total_candidate_count"] == 0
+    assert data["passed_candidate_count"] == 0
+    assert data["failed_candidate_count"] == 0
+
+    after = await auth_client.get("/api/questions")
+    assert after.json()["data"]["total"] == before_total
 
 
 @pytest.mark.asyncio

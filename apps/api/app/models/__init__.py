@@ -35,6 +35,7 @@ from app.models.operations import (
 from app.models.paper import Paper, PaperBlueprint, PaperItem
 from app.models.platform import AuditLog, FileRecord, Notification, SystemConfig
 from app.models.question import (
+    GeneratedQuestionCandidate,
     Question,
     QuestionGenerationTask,
     QuestionReview,
@@ -79,6 +80,7 @@ __all__ = [
     "QuestionAcceptedAnswer",
     "QuestionReview",
     "QuestionGenerationTask",
+    "GeneratedQuestionCandidate",
     "StyleProfile",
     "StyleProfileVersion",
     # paper

@@ -60,7 +60,7 @@ async def run_generation_task_sync(db: AsyncSession, task_id: str, tenant_id: st
     if task is None:
         return
 
-    task.status = "running"
+    task.status = "PROCESSING"
     task.progress = 10
     task.stage = "preparing"
     task.started_at = datetime.now(timezone.utc)
@@ -126,7 +126,7 @@ async def run_generation_task_sync(db: AsyncSession, task_id: str, tenant_id: st
             cognitive_level=q_data.get("cognitive_level"),
             score=1.0,
             status="draft",
-            source="ai",
+            source="LEGACY_AI",
             source_task_id=task_id,
             knowledge_point_ids=json.dumps(kp_ids),
             quality_score=0.85,  # Mock 质量评分
@@ -156,8 +156,11 @@ async def run_generation_task_sync(db: AsyncSession, task_id: str, tenant_id: st
 
     task.progress = 100
     task.stage = "completed"
-    task.status = "succeeded"
+    task.status = "COMPLETED"
     task.accepted_count = accepted
+    task.total_candidate_count = len(generated)
+    task.passed_candidate_count = accepted
+    task.failed_candidate_count = max(len(generated) - accepted, 0)
     task.finished_at = datetime.now(timezone.utc)
     task.tokens_used = accepted * 200  # Mock
     task.cost = accepted * 0.01  # Mock

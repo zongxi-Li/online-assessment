@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 
 def _parse_json_field(v: Any, default: Any = None) -> Any:
@@ -98,11 +98,38 @@ class QuestionOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+QUESTION_GENERATION_TASK_STATUSES = {
+    "PENDING",
+    "PROCESSING",
+    "VALIDATING",
+    "PENDING_REVIEW",
+    "COMPLETED",
+    "FAILED",
+}
+
+GENERATED_QUESTION_CANDIDATE_STATUSES = {
+    "DRAFT",
+    "VALIDATING",
+    "PENDING_REVIEW",
+    "APPROVED",
+    "REJECTED",
+    "FAILED",
+}
+
+QUESTION_CANDIDATE_VALIDATION_STATUSES = {
+    "PENDING",
+    "PASSED",
+    "FAILED",
+}
+
+
 class QuestionGenerationTaskCreate(BaseModel):
+    workshop_id: str | None = None
     course_id: str | None = None
-    knowledge_point_ids: list[str] = []
-    question_type: str = "single_choice"
-    count: int = 5
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    knowledge_point_ids: list[str] = Field(default_factory=list)
+    question_type: str = "document_ai"
+    count: int = 0
     difficulty_min: float = 0.3
     difficulty_max: float = 0.7
     style_profile_id: str | None = None
@@ -110,6 +137,8 @@ class QuestionGenerationTaskCreate(BaseModel):
 
 class QuestionGenerationTaskOut(BaseModel):
     id: str
+    workshop_id: str | None = None
+    course_id: str | None = None
     status: str
     progress: int
     stage: str
@@ -117,10 +146,77 @@ class QuestionGenerationTaskOut(BaseModel):
     count: int
     generated_count: int
     accepted_count: int
+    total_candidate_count: int = 0
+    passed_candidate_count: int = 0
+    failed_candidate_count: int = 0
     error_message: str | None
     model_used: str | None
+    created_by: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_json")
     created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def parse_metadata(cls, v):
+        return _parse_json_field(v, {})
+
+    model_config = {"from_attributes": True, "populate_by_name": True}
+
+
+class GeneratedQuestionCandidateCreate(BaseModel):
+    source_document_id: str | None = None
+    question_type: str
+    stem: str
+    options: list[dict[str, Any]] = Field(default_factory=list)
+    correct_answers: list[Any] = Field(default_factory=list)
+    status: str = "DRAFT"
+    validation_status: str = "PENDING"
+    validation_result: dict[str, Any] = Field(default_factory=dict)
+    generation_attempts: int = 0
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value):
+        normalized = value.upper()
+        if normalized not in GENERATED_QUESTION_CANDIDATE_STATUSES:
+            raise ValueError("候选题状态非法")
+        return normalized
+
+    @field_validator("validation_status")
+    @classmethod
+    def validate_validation_status(cls, value):
+        normalized = value.upper()
+        if normalized not in QUESTION_CANDIDATE_VALIDATION_STATUSES:
+            raise ValueError("候选题校验状态非法")
+        return normalized
+
+
+class GeneratedQuestionCandidateOut(BaseModel):
+    id: str
+    generation_task_id: str
+    source_document_id: str | None = None
+    question_type: str
+    stem: str
+    options: list[dict[str, Any]] = Field(default_factory=list)
+    correct_answers: list[Any] = Field(default_factory=list)
+    status: str
+    validation_status: str
+    validation_result: dict[str, Any] = Field(default_factory=dict)
+    generation_attempts: int
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
     model_config = {"from_attributes": True}
+
+    @field_validator("options", "correct_answers", mode="before")
+    @classmethod
+    def parse_candidate_lists(cls, v):
+        return _parse_json_field(v, [])
+
+    @field_validator("validation_result", mode="before")
+    @classmethod
+    def parse_validation_result(cls, v):
+        return _parse_json_field(v, {})
 
 
 class ReviewRequest(BaseModel):

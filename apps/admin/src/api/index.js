@@ -20,6 +20,10 @@ export const publishQuestion = (id) => request.post(`/questions/${id}/publish`)
 export const disableQuestion = (id) => request.post(`/questions/${id}/disable`)
 export const deleteQuestion = (id) => request.delete(`/questions/${id}`)
 export const aiGenerateQuestions = (data) => request.post('/question-generation-tasks', data)
+export const createQuestionGenerationTask = (data = {}) => request.post('/question-generation-tasks', data)
+export const listQuestionGenerationTasks = (params) => request.get('/question-generation-tasks', { params })
+export const getQuestionGenerationTask = (id) => request.get(`/question-generation-tasks/${id}`)
+export const listQuestionGenerationTaskCandidates = (id, params) => request.get(`/question-generation-tasks/${id}/candidates`, { params })
 
 // 试卷
 export const listPaperBlueprints = (params) => request.get('/paper-blueprints', { params })

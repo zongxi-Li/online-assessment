@@ -449,7 +449,7 @@ async def generate_image_single_choice_question(
         workshop_id=document.workshop_id,
         document_ids=_json_dumps([document.id]),
         generation_scope="IMAGE_ASSET",
-        status="running",
+        status="PROCESSING",
         progress=10,
         stage="generating",
         config=_json_dumps(
@@ -482,7 +482,7 @@ async def generate_image_single_choice_question(
         )
         normalized = validate_image_question_payload(payload, asset=asset, instruction=instruction)
     except Exception as exc:
-        task.status = "failed"
+        task.status = "FAILED"
         task.progress = 100
         task.stage = "failed"
         task.error_message = str(exc)[:1000]
@@ -503,7 +503,7 @@ async def generate_image_single_choice_question(
         cognitive_level="understand",
         score=score,
         status="draft",
-        source="ai_image",
+        source="LEGACY_AI",
         source_task_id=task.id,
         source_document_id=document.id,
         source_page=asset.page_number,
@@ -564,11 +564,14 @@ async def generate_image_single_choice_question(
             )
         )
 
-    task.status = "succeeded"
+    task.status = "COMPLETED"
     task.progress = 100
     task.stage = "completed"
     task.generated_count = 1
     task.accepted_count = 0
+    task.total_candidate_count = 1
+    task.passed_candidate_count = 0
+    task.failed_candidate_count = 0
     task.model_used = ai_response.model
     task.prompt_version = IMAGE_QUESTION_PROMPT_VERSION
     task.tokens_used = ai_response.tokens_input + ai_response.tokens_output
