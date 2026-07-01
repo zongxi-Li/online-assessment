@@ -57,6 +57,32 @@ def generate_questions_task(self, task_id: str, tenant_id: str, user_id: str):
     asyncio.run(_run())
 
 
+@celery_app.task(name="generate_question_candidates", bind=True, max_retries=2)
+def generate_question_candidates_task(self, task_id: str, tenant_id: str, user_id: str, payload: dict):
+    """Generate phase-3 isolated document-AI question candidates."""
+    import asyncio
+
+    from app.database import async_session_factory
+    from app.models.question import QuestionGenerationTask
+    from app.services.candidate_generation_service import QuestionCandidateGenerationService
+
+    async def _run():
+        async with async_session_factory() as db:
+            task = await db.get(QuestionGenerationTask, task_id)
+            if task is None or task.tenant_id != tenant_id:
+                return
+            await QuestionCandidateGenerationService().generate_for_task(
+                db,
+                task,
+                user_id,
+                knowledge_point_ids=payload.get("knowledgePointIds") or None,
+                option_count=payload.get("optionCount", 2),
+            )
+            await db.commit()
+
+    asyncio.run(_run())
+
+
 @celery_app.task(name="grade_submission", bind=True, max_retries=2)
 def grade_submission_task(self, attempt_id: str, tenant_id: str):
     """阅卷异步任务"""

@@ -1,0 +1,938 @@
+"""Phase 3 document-AI candidate generation, validation, and repair services."""
+
+from __future__ import annotations
+
+import json
+import re
+import string
+from collections import defaultdict
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from typing import Any
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.gateway import AIResponse, gateway
+from app.models.document_knowledge import DocumentKnowledgePoint
+from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
+
+GENERATOR_PROMPT_VERSION = "question-generator-v1"
+REVIEW_PROMPT_VERSION = "question-reviewer-v1"
+VALIDATOR_VERSION = "phase3-v1"
+MAX_GENERATION_ATTEMPTS = 3
+
+ALLOWED_QUESTION_TYPES = {"single_choice", "multiple_choice"}
+TYPE_ALIASES = {
+    "SINGLE_CHOICE": "single_choice",
+    "MULTIPLE_CHOICE": "multiple_choice",
+    "single_choice": "single_choice",
+    "multiple_choice": "multiple_choice",
+}
+REPAIRABLE_CODES = {
+    "DISTRACTOR_TOO_SIMILAR",
+    "DISTRACTOR_AMBIGUOUS",
+    "DISTRACTOR_TOO_CHILDISH",
+    "STEM_NOT_CONCISE",
+    "STEM_FORMAT_INVALID",
+    "OPTION_RATIO_INVALID",
+    "OPTION_COUNT_INVALID",
+    "ANSWER_CONSISTENCY_INVALID",
+}
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _json_loads(value: Any, default: Any) -> Any:
+    if value is None:
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return default
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _normalize_question_type(value: str) -> str:
+    return TYPE_ALIASES.get(value, value.lower())
+
+
+def _normalize_text(value: str) -> str:
+    table = str.maketrans("", "", string.punctuation + "，。！？、；：“”‘’（）【】《》—－-~～ ")
+    return (value or "").lower().translate(table)
+
+
+def _issue(code: str, field: str, reason: str, *, repairable: bool | None = None) -> dict[str, Any]:
+    if repairable is None:
+        repairable = code in REPAIRABLE_CODES
+    return {"code": code, "field": field, "reason": reason, "repairable": repairable}
+
+
+class CandidateOptionPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    key: str
+    content: str
+    correct: bool
+    knowledge_point_id: str | None = Field(default=None, alias="knowledgePointId")
+
+
+class SourceEvidencePayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    knowledge_point_id: str = Field(alias="knowledgePointId")
+    source_text: str = Field(alias="sourceText")
+    document_id: str = Field(alias="documentId")
+    page_id: str | None = Field(default=None, alias="pageId")
+    region_id: str | None = Field(default=None, alias="regionId")
+    snapshot: dict[str, Any] = Field(default_factory=dict)
+
+
+class GeneratedCandidatePayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    question_type: str = Field(alias="questionType")
+    stem: str
+    options: list[CandidateOptionPayload] = Field(min_length=2)
+    correct_answers: list[str] = Field(alias="correctAnswers", min_length=1)
+    knowledge_point_ids: list[str] = Field(alias="knowledgePointIds", min_length=1)
+    source_evidence: list[SourceEvidencePayload] = Field(alias="sourceEvidence", min_length=1)
+
+    def normalized(self) -> dict[str, Any]:
+        data = self.model_dump(by_alias=True)
+        data["questionType"] = _normalize_question_type(data["questionType"])
+        return data
+
+
+class SemanticReviewResult(BaseModel):
+    passed: bool
+    issues: list[dict[str, Any]] = Field(default_factory=list)
+
+
+def knowledge_point_snapshot(point: DocumentKnowledgePoint) -> dict[str, Any]:
+    return {
+        "knowledge_point_id": point.id,
+        "category": point.category,
+        "inspection_object": point.inspection_object,
+        "inspection_action": point.inspection_action,
+        "standard": point.standard,
+        "knowledge_text": point.knowledge_text,
+        "source_text": point.source_text,
+        "source_locator": _json_loads(point.source_locator, {}),
+        "document_id": point.document_id,
+        "page_id": point.page_id,
+        "region_id": point.region_id,
+    }
+
+
+def recalculate_generation_task_counts_sync(task: QuestionGenerationTask, rows: list[GeneratedQuestionCandidate]) -> None:
+    active = [row for row in rows if row.deleted_at is None]
+    task.total_candidate_count = len(active)
+    task.passed_candidate_count = sum(1 for row in active if row.validation_status == "PASSED")
+    task.failed_candidate_count = sum(1 for row in active if row.validation_status == "FAILED")
+    task.generated_count = task.total_candidate_count
+    task.accepted_count = task.passed_candidate_count
+
+
+async def recalculate_generation_task_counts(db: AsyncSession, task_id: str) -> QuestionGenerationTask:
+    task = await db.get(QuestionGenerationTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="出题任务不存在")
+    total = await db.scalar(
+        select(func.count()).select_from(GeneratedQuestionCandidate).where(
+            GeneratedQuestionCandidate.generation_task_id == task_id,
+            GeneratedQuestionCandidate.deleted_at.is_(None),
+        )
+    ) or 0
+    passed = await db.scalar(
+        select(func.count()).select_from(GeneratedQuestionCandidate).where(
+            GeneratedQuestionCandidate.generation_task_id == task_id,
+            GeneratedQuestionCandidate.deleted_at.is_(None),
+            GeneratedQuestionCandidate.validation_status == "PASSED",
+        )
+    ) or 0
+    failed = await db.scalar(
+        select(func.count()).select_from(GeneratedQuestionCandidate).where(
+            GeneratedQuestionCandidate.generation_task_id == task_id,
+            GeneratedQuestionCandidate.deleted_at.is_(None),
+            GeneratedQuestionCandidate.validation_status == "FAILED",
+        )
+    ) or 0
+    task.total_candidate_count = total
+    task.passed_candidate_count = passed
+    task.failed_candidate_count = failed
+    task.generated_count = total
+    task.accepted_count = passed
+    return task
+
+
+class QuestionCandidateModelGenerator:
+    """Generate strict candidate JSON through the shared model gateway."""
+
+    async def generate(self, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
+        if gateway.is_mock:
+            return self._mock_generate(points, option_count)
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You generate only strict JSON for inspection multiple choice candidates. "
+                    "Use only supplied confirmed knowledge points and evidence. Never output Markdown."
+                ),
+            },
+            {"role": "user", "content": _json_dumps({"optionCount": option_count, "points": [knowledge_point_snapshot(p) for p in points]})},
+        ]
+        started_at = _utcnow()
+        response = await gateway.chat(messages)
+        metadata = self._metadata_from_response(response, started_at, success=True, prompt_version=GENERATOR_PROMPT_VERSION)
+        payload = self._parse_payload(response.content)
+        return payload, metadata
+
+    async def repair_structure(self, raw_content: str, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
+        if gateway.is_mock:
+            return self._mock_generate(points, option_count)
+        messages = [
+            {"role": "system", "content": "Repair the invalid response into the required JSON schema only."},
+            {
+                "role": "user",
+                "content": _json_dumps(
+                    {
+                        "invalidResponse": raw_content[:2000],
+                        "optionCount": option_count,
+                        "points": [knowledge_point_snapshot(p) for p in points],
+                    }
+                ),
+            },
+        ]
+        started_at = _utcnow()
+        response = await gateway.chat(messages)
+        metadata = self._metadata_from_response(response, started_at, success=True, prompt_version=GENERATOR_PROMPT_VERSION)
+        return self._parse_payload(response.content), metadata
+
+    def _mock_generate(self, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
+        if option_count == 4 and len(points) >= 2:
+            selected = points[:2]
+            question_type = "MULTIPLE_CHOICE"
+            stem = self._stem_for(selected)
+            options = [
+                self._option("A", selected[0], True),
+                self._option("B", selected[1], True),
+                {"key": "C", "content": self._distractor_for(selected[0]), "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": self._distractor_for(selected[1]), "correct": False, "knowledgePointId": None},
+            ]
+            correct_answers = ["A", "B"]
+        else:
+            selected = points[:1]
+            question_type = "SINGLE_CHOICE"
+            stem = self._stem_for(selected)
+            options = [
+                self._option("A", selected[0], True),
+                {"key": "B", "content": self._distractor_for(selected[0]), "correct": False, "knowledgePointId": None},
+            ]
+            correct_answers = ["A"]
+        evidence = [self._evidence(point) for point in selected]
+        payload = GeneratedCandidatePayload.model_validate(
+            {
+                "questionType": question_type,
+                "stem": stem,
+                "options": options,
+                "correctAnswers": correct_answers,
+                "knowledgePointIds": [point.id for point in selected],
+                "sourceEvidence": evidence,
+            }
+        )
+        return payload, {
+            "generation": {
+                "provider": "mock",
+                "model": "deterministic-phase3",
+                "promptVersion": GENERATOR_PROMPT_VERSION,
+                "success": True,
+                "startedAt": _utcnow().isoformat(),
+                "finishedAt": _utcnow().isoformat(),
+            }
+        }
+
+    def _option(self, key: str, point: DocumentKnowledgePoint, correct: bool) -> dict[str, Any]:
+        return {
+            "key": key,
+            "content": point.standard or point.knowledge_text,
+            "correct": correct,
+            "knowledgePointId": point.id,
+        }
+
+    def _evidence(self, point: DocumentKnowledgePoint) -> dict[str, Any]:
+        snapshot = knowledge_point_snapshot(point)
+        return {
+            "knowledgePointId": point.id,
+            "sourceText": point.source_text,
+            "documentId": point.document_id,
+            "pageId": point.page_id,
+            "regionId": point.region_id,
+            "snapshot": snapshot,
+        }
+
+    def _stem_for(self, points: list[DocumentKnowledgePoint]) -> str:
+        first = points[0]
+        category = f"{first.category}中，" if first.category else ""
+        obj = first.inspection_object or "该项"
+        action = first.inspection_action or "要求"
+        if len(points) >= 2:
+            return f"{category}{obj}{action}要求包括哪些？"
+        return f"{category}{obj}{action}要求是什么？"
+
+    def _distractor_for(self, point: DocumentKnowledgePoint) -> str:
+        source = point.standard or point.knowledge_text
+        return make_distractor(source)
+
+    def _parse_payload(self, content: str) -> GeneratedCandidatePayload:
+        data = json.loads(content)
+        return GeneratedCandidatePayload.model_validate(data)
+
+    def _metadata_from_response(
+        self, response: AIResponse, started_at: datetime, *, success: bool, prompt_version: str
+    ) -> dict[str, Any]:
+        return {
+            "generation": {
+                "provider": "gateway",
+                "model": response.model,
+                "promptVersion": prompt_version,
+                "requestId": response.trace_id,
+                "startedAt": started_at.isoformat(),
+                "finishedAt": _utcnow().isoformat(),
+                "success": success,
+                "tokensInput": response.tokens_input,
+                "tokensOutput": response.tokens_output,
+                "latencyMs": response.latency_ms,
+            }
+        }
+
+
+def make_distractor(correct: str) -> str:
+    text = (correct or "").strip()
+    numeric = re.search(r"(\d+)", text)
+    if numeric:
+        number = int(numeric.group(1))
+        replacement = str(number * 2 if number else 1)
+        return text[: numeric.start()] + replacement + text[numeric.end() :]
+    if "无" in text:
+        return text.replace("无", "允许明显", 1)
+    if "正确" in text:
+        return text.replace("正确", "错误", 1)
+    if "平整" in text:
+        return text.replace("平整", "明显起伏", 1)
+    if text:
+        return f"不符合{text}"
+    return "与资料要求不符"
+
+
+class CandidateValidationContext:
+    def __init__(self, task: QuestionGenerationTask, knowledge_points: list[DocumentKnowledgePoint]):
+        self.task = task
+        self.knowledge_points = {point.id: point for point in knowledge_points}
+        self.confirmed_points = [point for point in knowledge_points if point.status == "CONFIRMED"]
+
+
+class QuestionValidator:
+    code = "VALIDATION_ERROR"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        return []
+
+
+class QuestionTypeValidator(QuestionValidator):
+    code = "QUESTION_TYPE_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        if _normalize_question_type(candidate.get("question_type", "")) not in ALLOWED_QUESTION_TYPES:
+            return [_issue(self.code, "question_type", "本阶段只允许单选或多选候选题", repairable=False)]
+        return []
+
+
+class OptionCountValidator(QuestionValidator):
+    code = "OPTION_COUNT_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        count = len(candidate.get("options", []))
+        if count not in {2, 4}:
+            return [_issue(self.code, "options", "本阶段只允许2个或4个选项")]
+        return []
+
+
+class OptionRatioValidator(QuestionValidator):
+    code = "OPTION_RATIO_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        options = candidate.get("options", [])
+        correct_count = sum(1 for option in options if option.get("correct") is True)
+        wrong_count = sum(1 for option in options if option.get("correct") is False)
+        if correct_count != wrong_count:
+            return [_issue(self.code, "options", "正确项与错误项数量必须保持1:1")]
+        return []
+
+
+class AnswerConsistencyValidator(QuestionValidator):
+    code = "ANSWER_CONSISTENCY_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        options = candidate.get("options", [])
+        keys = [str(option.get("key", "")).upper() for option in options]
+        correct_keys = [str(option.get("key", "")).upper() for option in options if option.get("correct") is True]
+        answer_keys = [str(key).upper() for key in candidate.get("correct_answers", [])]
+        if len(answer_keys) != len(set(answer_keys)):
+            return [_issue(self.code, "correct_answers", "正确答案包含重复Key")]
+        if any(key not in keys for key in answer_keys):
+            return [_issue(self.code, "correct_answers", "正确答案Key不存在于选项")]
+        if set(answer_keys) != set(correct_keys):
+            return [_issue(self.code, "correct_answers", "正确答案与选项correct标记不一致")]
+        question_type = _normalize_question_type(candidate.get("question_type", ""))
+        if question_type == "single_choice" and len(answer_keys) != 1:
+            return [_issue(self.code, "correct_answers", "二选一单选题只能有1个正确答案")]
+        if question_type == "multiple_choice" and len(answer_keys) != 2:
+            return [_issue(self.code, "correct_answers", "四选二多选题必须有2个正确答案")]
+        return []
+
+
+class OptionUniqueValidator(QuestionValidator):
+    code = "OPTION_DUPLICATED"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        seen_keys: set[str] = set()
+        seen_texts: set[str] = set()
+        for index, option in enumerate(candidate.get("options", [])):
+            key = str(option.get("key", "")).upper()
+            content = str(option.get("content") or option.get("text") or "").strip()
+            if not content:
+                return [_issue(self.code, f"options.{index}", "选项内容不能为空")]
+            if key in seen_keys:
+                return [_issue(self.code, f"options.{key}", "选项Key重复")]
+            seen_keys.add(key)
+            normalized = _normalize_text(content)
+            if normalized in seen_texts:
+                return [_issue(self.code, f"options.{key}", "选项文本重复或仅存在标点空格差异")]
+            seen_texts.add(normalized)
+        return []
+
+
+class KnowledgePointBindingValidator(QuestionValidator):
+    code = "KNOWLEDGE_POINT_BINDING_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        candidate_point_ids = set(candidate.get("knowledge_point_ids", []))
+        if not candidate_point_ids:
+            return [_issue(self.code, "knowledge_point_ids", "候选题必须绑定至少一个考点", repairable=False)]
+        for point_id in candidate_point_ids:
+            point = context.knowledge_points.get(point_id)
+            if point is None or point.generation_task_id != context.task.id or point.status != "CONFIRMED":
+                return [_issue(self.code, "knowledge_point_ids", "绑定考点必须属于当前任务且已确认", repairable=False)]
+        for option in candidate.get("options", []):
+            key = option.get("key")
+            kp_id = option.get("knowledgePointId") or option.get("knowledge_point_id")
+            if option.get("correct") is True and not kp_id:
+                return [_issue(self.code, f"options.{key}", "正确选项必须绑定对应考点")]
+            if option.get("correct") is True and kp_id not in candidate_point_ids:
+                return [_issue(self.code, f"options.{key}", "正确选项绑定考点不属于候选题")]
+            if option.get("correct") is False and kp_id:
+                return [_issue(self.code, f"options.{key}", "错误选项不得伪造考点绑定")]
+        return []
+
+
+class SourceEvidenceValidator(QuestionValidator):
+    code = "SOURCE_EVIDENCE_MISSING"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        evidence_list = candidate.get("source_evidence", [])
+        evidence_by_point = {item.get("knowledgePointId") or item.get("knowledge_point_id"): item for item in evidence_list}
+        for option in candidate.get("options", []):
+            if option.get("correct") is not True:
+                continue
+            key = option.get("key")
+            kp_id = option.get("knowledgePointId") or option.get("knowledge_point_id")
+            evidence = evidence_by_point.get(kp_id)
+            if not evidence:
+                return [_issue(self.code, f"options.{key}", "每个正确选项必须有来源依据")]
+            if not (evidence.get("sourceText") or evidence.get("source_text")):
+                return [_issue(self.code, f"source_evidence.{kp_id}", "来源文本不能为空")]
+            document_id = evidence.get("documentId") or evidence.get("document_id")
+            if not any(evidence.get(name) for name in ("documentId", "document_id", "pageId", "page_id", "regionId", "region_id")):
+                return [_issue(self.code, f"source_evidence.{kp_id}", "来源定位不能全部为空")]
+            point = context.knowledge_points.get(kp_id)
+            if point is None or document_id != point.document_id:
+                return [_issue(self.code, f"source_evidence.{kp_id}", "来源必须对应当前任务考点")]
+        return []
+
+
+class StemFormatValidator(QuestionValidator):
+    code = "STEM_FORMAT_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        stem = str(candidate.get("stem") or "").strip()
+        if not stem:
+            return [_issue(self.code, "stem", "题干不能为空")]
+        if re.search(r"答案(是|为)|正确答案|解析|总结|以下是", stem):
+            return [_issue(self.code, "stem", "题干包含答案泄露或模型式前言")]
+        correct_texts = [str(option.get("content", "")) for option in candidate.get("options", []) if option.get("correct")]
+        if correct_texts and all(text and text in stem for text in correct_texts):
+            return [_issue(self.code, "stem", "题干不能直接列出全部正确内容")]
+        return []
+
+
+class DistractorSimilarityValidator(QuestionValidator):
+    code = "DISTRACTOR_TOO_SIMILAR"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        correct_options = [option for option in candidate.get("options", []) if option.get("correct") is True]
+        wrong_options = [option for option in candidate.get("options", []) if option.get("correct") is False]
+        for wrong in wrong_options:
+            wrong_text = str(wrong.get("content") or "")
+            wrong_norm = _normalize_text(wrong_text)
+            for correct in correct_options:
+                correct_text = str(correct.get("content") or "")
+                if wrong_norm == _normalize_text(correct_text):
+                    return [_issue(self.code, f"options.{wrong.get('key')}", "错误项与正确项完全相同或仅标点空格不同")]
+                ratio = SequenceMatcher(None, wrong_norm, _normalize_text(correct_text)).ratio()
+                if ratio >= 0.88 or _is_trivial_numeric_change(correct_text, wrong_text):
+                    return [_issue(self.code, f"options.{wrong.get('key')}", "错误项与正确项高度相似")]
+        return []
+
+
+def _is_trivial_numeric_change(correct: str, wrong: str) -> bool:
+    c_nums = [int(value) for value in re.findall(r"\d+", correct)]
+    w_nums = [int(value) for value in re.findall(r"\d+", wrong)]
+    if not c_nums or len(c_nums) != len(w_nums):
+        return False
+    diffs = [abs(c - w) for c, w in zip(c_nums, w_nums, strict=False)]
+    return all(diff <= 1 for diff in diffs)
+
+
+class QuestionHardValidationService:
+    def __init__(self) -> None:
+        self.validators: list[QuestionValidator] = [
+            QuestionTypeValidator(),
+            OptionCountValidator(),
+            OptionRatioValidator(),
+            AnswerConsistencyValidator(),
+            OptionUniqueValidator(),
+            KnowledgePointBindingValidator(),
+            SourceEvidenceValidator(),
+            StemFormatValidator(),
+            DistractorSimilarityValidator(),
+        ]
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
+        issues: list[dict[str, Any]] = []
+        for validator in self.validators:
+            issues.extend(validator.validate(candidate, context))
+        return {"passed": not issues, "issues": issues}
+
+
+class QuestionSemanticReviewService:
+    async def review(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
+        if gateway.is_mock:
+            return self._mock_review(candidate, context)
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Review the candidate question only. Return strict JSON with passed and issues. "
+                    "Do not repair or rewrite the question."
+                ),
+            },
+            {
+                "role": "user",
+                "content": _json_dumps(
+                    {
+                        "candidate": candidate,
+                        "confirmedKnowledgePoints": [knowledge_point_snapshot(p) for p in context.confirmed_points],
+                    }
+                ),
+            },
+        ]
+        started_at = _utcnow()
+        response = await gateway.chat(messages)
+        try:
+            result = SemanticReviewResult.model_validate(json.loads(response.content)).model_dump()
+        except (json.JSONDecodeError, ValidationError) as exc:
+            result = {
+                "passed": False,
+                "issues": [
+                    _issue(
+                        "SEMANTIC_REVIEW_INVALID",
+                        "semanticValidation",
+                        f"审核模型返回结构非法: {type(exc).__name__}",
+                        repairable=False,
+                    )
+                ],
+            }
+        result["modelMetadata"] = {
+            "provider": "gateway",
+            "model": response.model,
+            "promptVersion": REVIEW_PROMPT_VERSION,
+            "requestId": response.trace_id,
+            "startedAt": started_at.isoformat(),
+            "finishedAt": _utcnow().isoformat(),
+            "success": result["passed"],
+        }
+        return result
+
+    def _mock_review(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
+        issues: list[dict[str, Any]] = []
+        source_text = "\n".join(point.source_text for point in context.confirmed_points if point.source_text)
+        kp_text = "\n".join(
+            " ".join(filter(None, [point.category, point.inspection_object, point.inspection_action, point.standard, point.knowledge_text]))
+            for point in context.confirmed_points
+        )
+        for option in candidate.get("options", []):
+            key = option.get("key")
+            content = str(option.get("content") or "")
+            if option.get("correct"):
+                kp_id = option.get("knowledgePointId") or option.get("knowledge_point_id")
+                point = context.knowledge_points.get(kp_id)
+                grounded_text = " ".join(
+                    filter(None, [point.standard if point else "", point.knowledge_text if point else "", point.source_text if point else ""])
+                )
+                if content and content not in grounded_text:
+                    issues.append(_issue("CORRECT_OPTION_UNGROUNDED", f"options.{key}", "正确项不能从绑定考点和来源直接得出", repairable=False))
+            else:
+                normalized = _normalize_text(content)
+                if normalized and (normalized in _normalize_text(source_text) or normalized in _normalize_text(kp_text)):
+                    issues.append(_issue("DISTRACTOR_AMBIGUOUS", f"options.{key}", "错误项在当前任务资料或其他确认考点中也可能成立"))
+                childish_tokens = ("蜡烛", "800℃", "把产品扔掉", "随便", "无所谓", "不需要拉链", "candle")
+                if any(token in content.lower() for token in childish_tokens):
+                    issues.append(_issue("DISTRACTOR_TOO_CHILDISH", f"options.{key}", "错误项不属于同一专业语境或明显荒谬"))
+        stem = str(candidate.get("stem") or "")
+        if len(stem) > 60 or any(token in stem for token in ("生产线上的成品", "为确保", "全面质量检验", "工作人员应当")):
+            issues.append(_issue("STEM_NOT_CONCISE", "stem", "题干包含不必要背景或重复修饰"))
+        return {
+            "passed": not issues,
+            "issues": issues,
+            "modelMetadata": {
+                "provider": "mock",
+                "model": "deterministic-phase3-reviewer",
+                "promptVersion": REVIEW_PROMPT_VERSION,
+                "requestId": None,
+                "startedAt": _utcnow().isoformat(),
+                "finishedAt": _utcnow().isoformat(),
+                "success": not issues,
+            },
+        }
+
+
+class QuestionCandidateRepairService:
+    def repair(self, candidate: dict[str, Any], issues: list[dict[str, Any]], context: CandidateValidationContext) -> dict[str, Any]:
+        if not issues:
+            return candidate
+        repaired = json.loads(_json_dumps(candidate))
+        changes: list[dict[str, Any]] = []
+        issue_codes = {issue["code"] for issue in issues}
+        if issue_codes <= {"DISTRACTOR_TOO_SIMILAR", "DISTRACTOR_AMBIGUOUS", "DISTRACTOR_TOO_CHILDISH"}:
+            for issue_item in issues:
+                key = issue_item["field"].split(".")[-1]
+                for option in repaired.get("options", []):
+                    if str(option.get("key")) == key and option.get("correct") is False:
+                        old = option.get("content")
+                        correct = self._nearest_correct(repaired)
+                        option["content"] = make_distractor(f"{correct}2") if old == make_distractor(correct) else make_distractor(correct)
+                        changes.append({"field": f"options.{key}", "before": old, "after": option["content"]})
+        elif issue_codes <= {"STEM_NOT_CONCISE", "STEM_FORMAT_INVALID"}:
+            old = repaired.get("stem")
+            repaired["stem"] = self._concise_stem(context)
+            changes.append({"field": "stem", "before": old, "after": repaired["stem"]})
+        else:
+            repaired = self._rebuild_structure(repaired, context)
+            changes.append({"field": "options", "before": "structural invalid", "after": "rebuilt from confirmed knowledge points"})
+        repaired.setdefault("_repairChanges", []).extend(changes)
+        return repaired
+
+    def _nearest_correct(self, candidate: dict[str, Any]) -> str:
+        correct = next((option for option in candidate.get("options", []) if option.get("correct")), {})
+        return str(correct.get("content") or "资料要求")
+
+    def _concise_stem(self, context: CandidateValidationContext) -> str:
+        point = context.confirmed_points[0]
+        category = f"{point.category}中，" if point.category else ""
+        return f"{category}{point.inspection_object or '该项'}{point.inspection_action or '要求'}要求是什么？"
+
+    def _rebuild_structure(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
+        points = context.confirmed_points[:2] if candidate.get("question_type") == "multiple_choice" else context.confirmed_points[:1]
+        payload, _ = QuestionCandidateModelGenerator()._mock_generate(points, 4 if len(points) == 2 else 2)
+        return payload.normalized()
+
+
+class QuestionCandidateValidationOrchestrator:
+    def __init__(self) -> None:
+        self.hard = QuestionHardValidationService()
+        self.semantic = QuestionSemanticReviewService()
+        self.repair = QuestionCandidateRepairService()
+
+    async def validate_candidate(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> dict[str, Any]:
+        context = await self._context(db, task, candidate)
+        payload = candidate_to_payload(candidate)
+        candidate.status = "VALIDATING"
+        candidate.validation_status = "PENDING"
+        hard_result = self.hard.validate(payload, context)
+        if hard_result["passed"]:
+            semantic_result = await self.semantic.review(payload, context)
+        else:
+            semantic_result = {"passed": False, "issues": [], "modelMetadata": None}
+        result = self._validation_result(hard_result, semantic_result, _json_loads(candidate.validation_result, {}).get("repairHistory", []))
+        self._apply_validation_result(candidate, result)
+        await recalculate_generation_task_counts(db, task.id)
+        return result
+
+    async def repair_candidate(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> dict[str, Any]:
+        if candidate.validation_status != "FAILED":
+            raise HTTPException(status_code=409, detail="仅允许修复校验失败的候选题")
+        if candidate.generation_attempts >= MAX_GENERATION_ATTEMPTS:
+            raise HTTPException(status_code=409, detail="候选题已达到最大自动修复次数")
+        existing = _json_loads(candidate.validation_result, {})
+        issues = (existing.get("hardValidation") or {}).get("issues", []) + (existing.get("semanticValidation") or {}).get("issues", [])
+        context = await self._context(db, task, candidate)
+        before = candidate_to_payload(candidate)
+        repaired = self.repair.repair(before, issues, context)
+        changes = repaired.pop("_repairChanges", [])
+        candidate.stem = repaired["stem"]
+        candidate.question_type = _normalize_question_type(repaired["questionType"] if "questionType" in repaired else repaired["question_type"])
+        candidate.options = _json_dumps(repaired["options"])
+        candidate.correct_answers = _json_dumps(repaired["correctAnswers"] if "correctAnswers" in repaired else repaired["correct_answers"])
+        candidate.knowledge_point_ids = _json_dumps(repaired["knowledgePointIds"] if "knowledgePointIds" in repaired else repaired["knowledge_point_ids"])
+        candidate.source_evidence = _json_dumps(repaired["sourceEvidence"] if "sourceEvidence" in repaired else repaired["source_evidence"])
+        candidate.generation_attempts += 1
+        history = existing.get("repairHistory", [])
+        history.append(
+            {
+                "attempt": candidate.generation_attempts - 1,
+                "repairedAt": _utcnow().isoformat(),
+                "issues": issues,
+                "changes": changes,
+            }
+        )
+        result = await self.validate_candidate(db, task, candidate)
+        latest = _json_loads(candidate.validation_result, {})
+        latest["repairHistory"] = history
+        candidate.validation_result = _json_dumps(latest)
+        return result
+
+    async def _context(
+        self, db: AsyncSession, task: QuestionGenerationTask, candidate: GeneratedQuestionCandidate
+    ) -> CandidateValidationContext:
+        point_ids = _json_loads(candidate.knowledge_point_ids, [])
+        points = (
+            await db.scalars(
+                select(DocumentKnowledgePoint).where(
+                    DocumentKnowledgePoint.generation_task_id == task.id,
+                    DocumentKnowledgePoint.tenant_id == task.tenant_id,
+                    DocumentKnowledgePoint.deleted_at.is_(None),
+                    or_(DocumentKnowledgePoint.id.in_(point_ids or [""]), DocumentKnowledgePoint.status == "CONFIRMED"),
+                )
+            )
+        ).all()
+        return CandidateValidationContext(task, list(points))
+
+    def _validation_result(
+        self,
+        hard_result: dict[str, Any],
+        semantic_result: dict[str, Any],
+        repair_history: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        passed = hard_result["passed"] and semantic_result["passed"]
+        return {
+            "passed": passed,
+            "validatedAt": _utcnow().isoformat(),
+            "validatorVersion": VALIDATOR_VERSION,
+            "generatorPromptVersion": GENERATOR_PROMPT_VERSION,
+            "reviewPromptVersion": REVIEW_PROMPT_VERSION,
+            "hardValidation": hard_result,
+            "semanticValidation": {
+                "passed": semantic_result["passed"],
+                "issues": semantic_result.get("issues", []),
+            },
+            "repairHistory": repair_history,
+        }
+
+    def _apply_validation_result(self, candidate: GeneratedQuestionCandidate, result: dict[str, Any]) -> None:
+        candidate.validation_result = _json_dumps(result)
+        candidate.validated_at = _utcnow()
+        if result["passed"]:
+            candidate.status = "PENDING_REVIEW"
+            candidate.validation_status = "PASSED"
+        else:
+            candidate.status = "FAILED"
+            candidate.validation_status = "FAILED"
+
+
+def candidate_to_payload(candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
+    return {
+        "question_type": _normalize_question_type(candidate.question_type),
+        "stem": candidate.stem,
+        "options": _json_loads(candidate.options, []),
+        "correct_answers": _json_loads(candidate.correct_answers, []),
+        "knowledge_point_ids": _json_loads(candidate.knowledge_point_ids, []),
+        "source_evidence": _json_loads(candidate.source_evidence, []),
+    }
+
+
+class QuestionCandidateGenerationService:
+    def __init__(self) -> None:
+        self.generator = QuestionCandidateModelGenerator()
+        self.orchestrator = QuestionCandidateValidationOrchestrator()
+
+    async def generate_for_task(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        user_id: str,
+        *,
+        knowledge_point_ids: list[str] | None = None,
+        option_count: int = 2,
+    ) -> list[GeneratedQuestionCandidate]:
+        if option_count not in {2, 4}:
+            raise HTTPException(status_code=422, detail="optionCount 仅允许 2 或 4")
+        points = await self._load_points(db, task, knowledge_point_ids)
+        plans = self._plans(points, option_count)
+        if not plans:
+            raise HTTPException(status_code=409, detail="任务下没有可用于生成的已确认考点")
+        task.status = "PROCESSING"
+        task.stage = "candidate_generation"
+        task.error_message = None
+        await db.flush()
+        created: list[GeneratedQuestionCandidate] = []
+        for plan in plans:
+            try:
+                candidate = await self._create_candidate_from_plan(db, task, user_id, plan, option_count)
+                created.append(candidate)
+            except Exception as exc:
+                task.error_message = f"候选题生成失败: {type(exc).__name__}: {exc}"
+        task.status = "VALIDATING"
+        task.stage = "candidate_validation"
+        await db.flush()
+        for candidate in created:
+            await self._validate_with_repairs(db, task, candidate)
+        await recalculate_generation_task_counts(db, task.id)
+        if created:
+            task.status = "PENDING_REVIEW"
+            task.stage = "pending_manual_review"
+            task.error_message = None
+        else:
+            task.status = "FAILED"
+            task.stage = "candidate_generation_failed"
+            task.error_message = task.error_message or "未能生成任何候选题"
+        return created
+
+    async def _load_points(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        knowledge_point_ids: list[str] | None,
+    ) -> list[DocumentKnowledgePoint]:
+        query = select(DocumentKnowledgePoint).where(
+            DocumentKnowledgePoint.generation_task_id == task.id,
+            DocumentKnowledgePoint.tenant_id == task.tenant_id,
+            DocumentKnowledgePoint.deleted_at.is_(None),
+        )
+        if knowledge_point_ids:
+            query = query.where(DocumentKnowledgePoint.id.in_(knowledge_point_ids))
+        else:
+            query = query.where(DocumentKnowledgePoint.status == "CONFIRMED")
+        rows = (await db.scalars(query.order_by(DocumentKnowledgePoint.sort_order.asc(), DocumentKnowledgePoint.created_at.asc()))).all()
+        if knowledge_point_ids and len(rows) != len(set(knowledge_point_ids)):
+            raise HTTPException(status_code=422, detail="指定考点必须全部属于当前任务")
+        invalid = [row.id for row in rows if row.status != "CONFIRMED"]
+        if invalid:
+            raise HTTPException(status_code=422, detail="只能使用已确认考点生成候选题")
+        if not rows:
+            raise HTTPException(status_code=409, detail="任务下没有已确认考点")
+        return list(rows)
+
+    def _plans(self, points: list[DocumentKnowledgePoint], option_count: int) -> list[list[DocumentKnowledgePoint]]:
+        if option_count == 2:
+            return [[point] for point in points]
+        grouped: dict[tuple[str | None, str | None], list[DocumentKnowledgePoint]] = defaultdict(list)
+        for point in points:
+            grouped[(point.category, point.inspection_object)].append(point)
+        plans: list[list[DocumentKnowledgePoint]] = []
+        used: set[str] = set()
+        for group_points in grouped.values():
+            if len(group_points) >= 2:
+                pair = group_points[:2]
+                plans.append(pair)
+                used.update(point.id for point in pair)
+        if not plans:
+            return [[point] for point in points]
+        plans.extend([[point] for point in points if point.id not in used])
+        return plans
+
+    async def _create_candidate_from_plan(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        user_id: str,
+        points: list[DocumentKnowledgePoint],
+        requested_option_count: int,
+    ) -> GeneratedQuestionCandidate:
+        option_count = 4 if requested_option_count == 4 and len(points) >= 2 else 2
+        raw_error: dict[str, Any] | None = None
+        try:
+            payload, model_metadata = await self.generator.generate(points, option_count)
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raw_error = {"errorType": type(exc).__name__, "message": str(exc)[:500]}
+            payload, model_metadata = await self.generator.repair_structure(str(raw_error), points, option_count)
+        normalized = payload.normalized()
+        evidence = normalized["sourceEvidence"]
+        candidate = GeneratedQuestionCandidate(
+            tenant_id=task.tenant_id,
+            generation_task_id=task.id,
+            question_type=normalized["questionType"],
+            stem=normalized["stem"],
+            options=_json_dumps(normalized["options"]),
+            correct_answers=_json_dumps(normalized["correctAnswers"]),
+            status="DRAFT",
+            validation_status="PENDING",
+            validation_result=_json_dumps(
+                {"generationError": raw_error, "repairHistory": [], "generatorPromptVersion": GENERATOR_PROMPT_VERSION}
+            ),
+            generation_attempts=1,
+            knowledge_point_ids=_json_dumps(normalized["knowledgePointIds"]),
+            source_evidence=_json_dumps(evidence),
+            generation_prompt_version=GENERATOR_PROMPT_VERSION,
+            review_prompt_version=REVIEW_PROMPT_VERSION,
+            model_metadata=_json_dumps(model_metadata),
+            generated_at=_utcnow(),
+            created_by=user_id,
+        )
+        db.add(candidate)
+        await db.flush()
+        await db.refresh(candidate)
+        return candidate
+
+    async def _validate_with_repairs(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> None:
+        await self.orchestrator.validate_candidate(db, task, candidate)
+        while candidate.validation_status == "FAILED" and candidate.generation_attempts < MAX_GENERATION_ATTEMPTS:
+            latest = _json_loads(candidate.validation_result, {})
+            issues = (latest.get("hardValidation") or {}).get("issues", []) + (latest.get("semanticValidation") or {}).get("issues", [])
+            if not issues or not all(issue.get("repairable") for issue in issues):
+                break
+            await self.orchestrator.repair_candidate(db, task, candidate)

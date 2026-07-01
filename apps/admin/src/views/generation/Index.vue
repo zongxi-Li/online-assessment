@@ -259,12 +259,107 @@
           </el-tab-pane>
 
           <el-tab-pane label="候选题" name="candidates">
+            <el-alert
+              class="task-alert"
+              type="warning"
+              :closable="false"
+              show-icon
+              title="当前题目仅为候选题，尚未进入正式题库。"
+            />
+            <div class="inline-actions">
+              <el-select v-model="candidateKnowledgePointIds" multiple collapse-tags clearable placeholder="选择已确认考点">
+                <el-option
+                  v-for="item in confirmedKnowledgePoints"
+                  :key="item.id"
+                  :label="item.knowledge_text"
+                  :value="item.id"
+                />
+              </el-select>
+              <el-select v-model="candidateOptionCount" placeholder="选项数量">
+                <el-option label="AB 二选一" :value="2" />
+                <el-option label="ABCD 四选二" :value="4" />
+              </el-select>
+              <el-button
+                type="primary"
+                :icon="MagicStick"
+                :loading="generatingCandidates"
+                :disabled="!confirmedKnowledgePoints.length"
+                @click="generateCandidates"
+              >
+                生成候选题
+              </el-button>
+              <el-button :icon="Refresh" :loading="loadingCandidates" @click="loadCandidates">刷新</el-button>
+            </div>
+            <el-descriptions v-if="selectedTask" :column="3" border class="candidate-counts">
+              <el-descriptions-item label="候选题总数">{{ selectedTask.total_candidate_count }}</el-descriptions-item>
+              <el-descriptions-item label="通过">{{ selectedTask.passed_candidate_count }}</el-descriptions-item>
+              <el-descriptions-item label="失败">{{ selectedTask.failed_candidate_count }}</el-descriptions-item>
+            </el-descriptions>
             <el-table v-loading="loadingCandidates" :data="candidates" border>
+              <el-table-column type="expand">
+                <template #default="{ row }">
+                  <div class="candidate-detail">
+                    <div class="section-title">选项</div>
+                    <el-tag
+                      v-for="option in row.options"
+                      :key="option.key"
+                      class="option-tag"
+                      :type="option.correct ? 'success' : 'info'"
+                    >
+                      {{ option.key }}. {{ option.content || option.text }}{{ option.correct ? '（正确）' : '' }}
+                    </el-tag>
+                    <div class="section-title">来源依据</div>
+                    <el-descriptions :column="1" border>
+                      <el-descriptions-item v-for="item in row.source_evidence" :key="item.knowledgePointId" :label="item.knowledgePointId">
+                        {{ item.sourceText || item.source_text }}
+                      </el-descriptions-item>
+                    </el-descriptions>
+                    <div class="section-title">校验结果</div>
+                    <div class="validation-groups">
+                      <div v-for="group in validationGroups(row)" :key="group.title" class="validation-group">
+                        <strong>{{ group.title }}：</strong>
+                        <el-tag :type="group.passed ? 'success' : 'danger'" size="small">{{ group.passed ? '通过' : '失败' }}</el-tag>
+                        <div v-for="issue in group.issues" :key="`${issue.code}-${issue.field}`" class="issue-line">
+                          {{ issue.field }} / {{ issue.code }}：{{ issue.reason }}
+                        </div>
+                      </div>
+                    </div>
+                    <div v-if="repairHistory(row).length" class="section-title">修复记录</div>
+                    <div v-for="record in repairHistory(row)" :key="record.attempt" class="repair-line">
+                      第{{ record.attempt }}次修复：
+                      <span v-for="change in record.changes" :key="change.field">
+                        {{ change.field }}：{{ change.before }} → {{ change.after }}
+                      </span>
+                    </div>
+                  </div>
+                </template>
+              </el-table-column>
               <el-table-column prop="question_type" label="题型" width="140" />
               <el-table-column prop="stem" label="题干" min-width="220" show-overflow-tooltip />
               <el-table-column prop="status" label="状态" width="140" />
               <el-table-column prop="validation_status" label="校验" width="120" />
               <el-table-column prop="generation_attempts" label="尝试" width="90" />
+              <el-table-column label="操作" width="150" align="center">
+                <template #default="{ row }">
+                  <el-button
+                    :icon="Refresh"
+                    circle
+                    text
+                    title="重新校验"
+                    :loading="validatingCandidateId === row.id"
+                    @click="validateCandidate(row)"
+                  />
+                  <el-button
+                    :icon="MagicStick"
+                    circle
+                    text
+                    title="定向修复"
+                    :disabled="row.validation_status !== 'FAILED' || row.generation_attempts >= 3"
+                    :loading="repairingCandidateId === row.id"
+                    @click="repairCandidate(row)"
+                  />
+                </template>
+              </el-table-column>
             </el-table>
           </el-tab-pane>
         </el-tabs>
@@ -315,7 +410,9 @@ import {
   deleteQuestionGenerationTaskKnowledgePoint,
   disableQuestionGenerationTaskKnowledgePoint,
   extractQuestionGenerationTaskKnowledgePoints,
+  generateQuestionGenerationTaskCandidates,
   generateFromDocuments,
+  getQuestionGenerationTask,
   getQuestionGenerationTaskDocumentPage,
   listQuestionGenerationTaskDocumentPages,
   listQuestionGenerationTaskDocuments,
@@ -326,9 +423,11 @@ import {
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
   parseQuestionGenerationTaskDocument,
+  repairQuestionGenerationTaskCandidate,
   splitQuestionGenerationTaskKnowledgePoint,
   updateQuestionGenerationTaskKnowledgePoint,
   uploadQuestionGenerationTaskDocument,
+  validateQuestionGenerationTaskCandidate,
 } from '@/api'
 
 const router = useRouter()
@@ -342,6 +441,9 @@ const loadingCandidates = ref(false)
 const loadingDocuments = ref(false)
 const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
+const generatingCandidates = ref(false)
+const validatingCandidateId = ref('')
+const repairingCandidateId = ref('')
 const taskWorkshopId = ref('')
 const tasks = ref([])
 const candidates = ref([])
@@ -363,6 +465,8 @@ const splitVisible = ref(false)
 const mergeVisible = ref(false)
 const splitText = ref('')
 const mergeText = ref('')
+const candidateOptionCount = ref(2)
+const candidateKnowledgePointIds = ref([])
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
 const knowledgeFilters = reactive({ document_id: '', status: '', keyword: '' })
@@ -403,6 +507,7 @@ const availableDocuments = computed(() =>
   documents.value.filter(item => item.workshop_id === form.workshop_id && item.status === 'PARSED'),
 )
 const totalScore = computed(() => form.question_types.reduce((sum, item) => sum + item.count * item.score, 0))
+const confirmedKnowledgePoints = computed(() => knowledgePoints.value.filter(item => item.status === 'CONFIRMED'))
 const canGenerate = computed(() =>
   form.workshop_id
   && form.document_ids.length
@@ -511,6 +616,104 @@ async function loadCandidates() {
   if (!selectedTask.value) return
   const res = await listQuestionGenerationTaskCandidates(selectedTask.value.id, { page: 1, page_size: 100 })
   candidates.value = res.data.items || []
+}
+
+async function refreshSelectedTask() {
+  if (!selectedTask.value) return
+  const res = await getQuestionGenerationTask(selectedTask.value.id)
+  selectedTask.value = res.data
+  const index = tasks.value.findIndex(item => item.id === res.data.id)
+  if (index >= 0) tasks.value[index] = res.data
+}
+
+async function generateCandidates() {
+  if (!selectedTask.value) return
+  generatingCandidates.value = true
+  try {
+    await generateQuestionGenerationTaskCandidates(selectedTask.value.id, {
+      knowledgePointIds: candidateKnowledgePointIds.value,
+      optionCount: candidateOptionCount.value,
+    })
+    ElMessage.success('候选题生成和校验已启动')
+    await refreshSelectedTask()
+    await Promise.all([loadCandidates(), loadKnowledgePoints()])
+  } finally {
+    generatingCandidates.value = false
+  }
+}
+
+async function validateCandidate(row) {
+  validatingCandidateId.value = row.id
+  try {
+    await validateQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
+    await refreshSelectedTask()
+    await loadCandidates()
+  } finally {
+    validatingCandidateId.value = ''
+  }
+}
+
+async function repairCandidate(row) {
+  repairingCandidateId.value = row.id
+  try {
+    await repairQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
+    await refreshSelectedTask()
+    await loadCandidates()
+  } finally {
+    repairingCandidateId.value = ''
+  }
+}
+
+function validationGroups(row) {
+  const result = row.validation_result || {}
+  const hard = result.hardValidation || { passed: false, issues: [] }
+  const semantic = result.semanticValidation || { passed: false, issues: [] }
+  const semanticIssues = semantic.issues || []
+  return [
+    { title: '结构校验', passed: hard.passed, issues: hard.issues || [] },
+    {
+      title: '来源校验',
+      passed: ![...(hard.issues || []), ...semanticIssues].some(item => ['SOURCE_EVIDENCE_MISSING', 'KNOWLEDGE_POINT_BINDING_INVALID', 'CORRECT_OPTION_UNGROUNDED'].includes(item.code)),
+      issues: [...(hard.issues || []), ...semanticIssues].filter(item => ['SOURCE_EVIDENCE_MISSING', 'KNOWLEDGE_POINT_BINDING_INVALID', 'CORRECT_OPTION_UNGROUNDED'].includes(item.code)),
+    },
+    {
+      title: '错误选项相似性',
+      passed: ![...(hard.issues || []), ...semanticIssues].some(item => item.code === 'DISTRACTOR_TOO_SIMILAR'),
+      issues: [...(hard.issues || []), ...semanticIssues].filter(item => item.code === 'DISTRACTOR_TOO_SIMILAR'),
+    },
+    {
+      title: '错误选项歧义',
+      passed: !semanticIssues.some(item => item.code === 'DISTRACTOR_AMBIGUOUS'),
+      issues: semanticIssues.filter(item => item.code === 'DISTRACTOR_AMBIGUOUS'),
+    },
+    {
+      title: '错误选项合理性',
+      passed: !semanticIssues.some(item => item.code === 'DISTRACTOR_TOO_CHILDISH'),
+      issues: semanticIssues.filter(item => item.code === 'DISTRACTOR_TOO_CHILDISH'),
+    },
+    {
+      title: '题干简洁性',
+      passed: !semanticIssues.some(item => item.code === 'STEM_NOT_CONCISE'),
+      issues: semanticIssues.filter(item => item.code === 'STEM_NOT_CONCISE'),
+    },
+  ]
+}
+
+function repairHistory(row) {
+  return row.validation_result?.repairHistory || []
+}
+
+function candidateStatusTag(status) {
+  if (status === 'FAILED') return 'danger'
+  if (status === 'PENDING_REVIEW') return 'success'
+  if (status === 'VALIDATING') return 'warning'
+  return 'info'
+}
+
+function validationStatusTag(status) {
+  if (status === 'FAILED') return 'danger'
+  if (status === 'PASSED') return 'success'
+  return 'info'
 }
 
 async function loadTaskDocuments() {
@@ -705,6 +908,13 @@ p{margin:6px 0 0;color:#606266}
 .inline-actions .el-select{width:180px}
 .inline-actions .el-input{width:220px}
 .bottom-actions{margin-top:12px}
+.candidate-counts{margin:10px 0 12px}
+.candidate-detail{padding:8px 4px 12px}
+.option-tag{margin:0 8px 8px 0}
+.validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
+.issue-line{margin-top:6px;font-size:12px;color:#c45656}
+.repair-line{margin:6px 0;font-size:13px;color:#606266}
 .section-title{font-weight:600;margin:6px 0 12px;color:#303133}
 .page-preview{display:grid;grid-template-columns:minmax(220px,320px) 1fr;gap:16px;margin-top:14px;align-items:start}
 .page-preview img{width:100%;border:1px solid #dcdfe6;border-radius:4px;background:#f5f7fa}

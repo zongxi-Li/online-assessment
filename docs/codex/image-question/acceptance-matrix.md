@@ -142,3 +142,20 @@
 | F2-13 | 迁移可升级、降级、再升级 | PASS | 当前库 `0017 -> 0018`；临时库空库 `upgrade head`、`downgrade 0017`、再 `upgrade head` |
 | F2-14 | 原功能回归通过 | PASS | `cd apps/api; pytest -q`：89 passed；容器内 `docker compose exec -T api pytest -q`：89 passed |
 | F2-15 | 管理端构建和 Docker 验证通过 | PASS | `cd apps/admin; npm run build` 通过；`docker compose up -d --build api worker admin-web` 通过；API 健康 `status=healthy` |
+
+## 2026-07-01 第三阶段：规范化候选题生成与自动校验
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| F3-01 | 只能从 `CONFIRMED` 考点生成候选题 | PASS | `test_phase3_generates_two_option_candidate_from_confirmed_points_only`、`test_phase3_rejects_unconfirmed_or_cross_task_points` |
+| F3-02 | 支持 AB 二选一且正确/错误 1:1 | PASS | `POST /api/question-generation-tasks/{taskId}/generate-candidates`，第三阶段测试断言 2 选项 1 正 1 错 |
+| F3-03 | 支持 ABCD 四选二且正确/错误 1:1 | PASS | `test_phase3_generates_four_option_candidate_only_for_related_points` |
+| F3-04 | 不安全组合降级为二选一，不强行编造第二正确项 | PASS | `test_phase3_falls_back_to_two_option_when_points_are_unrelated` |
+| F3-05 | 硬规则校验错误码完整 | PASS | `test_phase3_hard_validation_error_codes` |
+| F3-06 | 语义审核结构化保存 | PASS | `QuestionSemanticReviewService`，`test_phase3_semantic_review_and_repair_are_structured` |
+| F3-07 | 定向修复最多两轮 | PASS | `QuestionCandidateRepairService`，`test_phase3_repair_endpoint_limits_attempts_and_updates_counts` |
+| F3-08 | 任务和候选题统计由后端维护 | PASS | `recalculate_generation_task_counts()`，阶段测试断言通过/失败/总数 |
+| F3-09 | 候选题不进入正式题库 | PASS | 阶段测试断言 `/api/questions` 数量不变，`Question` 计数为 0 |
+| F3-10 | 管理端可启动生成、查看校验和触发修复 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` 通过 |
+| F3-11 | 数据库迁移可升级、降级、空库执行 | PASS | 当前库和 `smartexam_phase3_empty` 均完成 `0018 -> 0019 -> 0018 -> 0019` |
+| F3-12 | 原功能回归通过 | PASS | 本地和容器 `pytest -q` 均为 `97 passed` |
+| F3-13 | Docker 服务健康 | PASS | `docker compose ps` 显示 api、worker、admin-web、postgres、redis、minio 运行；健康检查 `status=healthy` |

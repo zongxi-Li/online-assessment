@@ -1,0 +1,311 @@
+import json
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app.database import async_session_factory
+from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, DocumentRegion, SourceDocument
+from app.models.question import GeneratedQuestionCandidate, Question
+from app.services.candidate_generation_service import (
+    CandidateValidationContext,
+    QuestionCandidateRepairService,
+    QuestionHardValidationService,
+    QuestionSemanticReviewService,
+)
+
+
+async def _create_task(auth_client) -> dict:
+    suffix = uuid4().hex[:8]
+    workshop = await auth_client.post("/api/workshops", json={"name": f"Phase3 {suffix}", "code": f"P3-{suffix}"})
+    assert workshop.status_code == 200, workshop.text
+    task = await auth_client.post("/api/question-generation-tasks", json={"workshop_id": workshop.json()["data"]["id"]})
+    assert task.status_code == 200, task.text
+    return task.json()["data"]
+
+
+async def _add_source_point(
+    task_id: str,
+    *,
+    status: str = "CONFIRMED",
+    category: str = "Front lining",
+    obj: str = "Zipper",
+    action: str = "switch",
+    standard: str = "5 times",
+) -> str:
+    async with async_session_factory() as session:
+        task = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task_id)
+        document_id = str(uuid4())
+        page_id = str(uuid4())
+        region_id = str(uuid4())
+        session.add(
+            SourceDocument(
+                id=document_id,
+                tenant_id=task.tenant_id,
+                generation_task_id=task.id,
+                original_filename=f"{document_id}.pdf",
+                storage_key=f"question-generation/{task.tenant_id}/{task.id}/{document_id}.pdf",
+                mime_type="application/pdf",
+                file_size=100,
+                checksum=uuid4().hex,
+                document_type="PDF",
+                status="PARSED",
+                page_count=1,
+            )
+        )
+        session.add(
+            DocumentPage(
+                id=page_id,
+                tenant_id=task.tenant_id,
+                document_id=document_id,
+                page_number=1,
+                raw_text=f"{obj} {action} {standard}",
+                normalized_text=f"{obj} {action} {standard}",
+                parse_status="PARSED",
+                parse_channel="DIRECT",
+            )
+        )
+        session.add(
+            DocumentRegion(
+                id=region_id,
+                tenant_id=task.tenant_id,
+                document_id=document_id,
+                page_id=page_id,
+                region_type="TEXT",
+                extracted_text=f"{obj} {action} {standard}",
+            )
+        )
+        point = DocumentKnowledgePoint(
+            tenant_id=task.tenant_id,
+            generation_task_id=task.id,
+            document_id=document_id,
+            page_id=page_id,
+            region_id=region_id,
+            category=category,
+            inspection_object=obj,
+            inspection_action=action,
+            standard=standard,
+            knowledge_text=f"{category} {obj} {action} {standard}",
+            source_text=f"{obj} {action} {standard}",
+            source_locator=json.dumps({"pageNumber": 1, "regionId": region_id}),
+            status=status,
+            confidence=0.95,
+        )
+        session.add(point)
+        await session.commit()
+        return point.id
+
+
+@pytest.mark.asyncio
+async def test_phase3_generates_two_option_candidate_from_confirmed_points_only(auth_client):
+    task = await _create_task(auth_client)
+    confirmed_id = await _add_source_point(task["id"], standard="5 times")
+    await _add_source_point(task["id"], status="AUTO_EXTRACTED", standard="auto point")
+    await _add_source_point(task["id"], status="DISABLED", standard="disabled point")
+    before_questions = (await auth_client.get("/api/questions")).json()["data"]["total"]
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [], "optionCount": 2},
+    )
+    assert response.status_code == 200, response.text
+    generated = response.json()["data"]["created"]
+    assert len(generated) == 1
+    candidate = generated[0]
+    assert candidate["question_type"] == "single_choice"
+    assert candidate["status"] == "PENDING_REVIEW"
+    assert candidate["validation_status"] == "PASSED"
+    assert candidate["knowledge_point_ids"] == [confirmed_id]
+    assert len(candidate["options"]) == 2
+    assert sum(1 for item in candidate["options"] if item["correct"]) == 1
+    assert candidate["source_evidence"][0]["knowledgePointId"] == confirmed_id
+    assert candidate["validation_result"]["hardValidation"]["passed"] is True
+    after_questions = (await auth_client.get("/api/questions")).json()["data"]["total"]
+    assert after_questions == before_questions
+
+
+@pytest.mark.asyncio
+async def test_phase3_rejects_unconfirmed_or_cross_task_points(auth_client):
+    task = await _create_task(auth_client)
+    other_task = await _create_task(auth_client)
+    disabled_id = await _add_source_point(task["id"], status="DISABLED")
+    cross_id = await _add_source_point(other_task["id"], status="CONFIRMED")
+
+    disabled = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [disabled_id], "optionCount": 2},
+    )
+    assert disabled.status_code == 422
+
+    cross = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [cross_id], "optionCount": 2},
+    )
+    assert cross.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_phase3_generates_four_option_candidate_only_for_related_points(auth_client):
+    task = await _create_task(auth_client)
+    first_id = await _add_source_point(task["id"], standard="5 times")
+    second_id = await _add_source_point(task["id"], standard="no wave")
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [first_id, second_id], "optionCount": 4},
+    )
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]["created"][0]
+    assert candidate["question_type"] == "multiple_choice"
+    assert len(candidate["options"]) == 4
+    assert sum(1 for item in candidate["options"] if item["correct"]) == 2
+    assert sum(1 for item in candidate["options"] if not item["correct"]) == 2
+    assert set(candidate["correct_answers"]) == {"A", "B"}
+
+
+@pytest.mark.asyncio
+async def test_phase3_falls_back_to_two_option_when_points_are_unrelated(auth_client):
+    task = await _create_task(auth_client)
+    first_id = await _add_source_point(task["id"], category="Front", obj="Zipper", standard="5 times")
+    second_id = await _add_source_point(task["id"], category="Back", obj="Logo", action="position", standard="correct")
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [first_id, second_id], "optionCount": 4},
+    )
+    assert response.status_code == 200, response.text
+    candidates = response.json()["data"]["created"]
+    assert len(candidates) == 2
+    assert all(item["question_type"] == "single_choice" for item in candidates)
+
+
+@pytest.mark.asyncio
+async def test_phase3_manual_candidate_create_cannot_bypass_validation(auth_client):
+    task = await _create_task(auth_client)
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/candidates",
+        json={
+            "question_type": "single_choice",
+            "stem": "manual bypass",
+            "options": [{"key": "A", "content": "ok", "correct": True}],
+            "correct_answers": ["A"],
+            "status": "PENDING_REVIEW",
+            "validation_status": "PASSED",
+        },
+    )
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]
+    assert candidate["status"] == "DRAFT"
+    assert candidate["validation_status"] == "PENDING"
+    detail = (await auth_client.get(f"/api/question-generation-tasks/{task['id']}")).json()["data"]
+    assert detail["total_candidate_count"] == 1
+    assert detail["passed_candidate_count"] == 0
+    assert detail["failed_candidate_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_phase3_hard_validation_error_codes(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"])
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        invalid = {
+            "question_type": "true_false",
+            "stem": "答案是5 times",
+            "options": [
+                {"key": "A", "content": "5 times", "correct": True, "knowledgePointId": point.id},
+                {"key": "A", "content": "5 times", "correct": True, "knowledgePointId": point.id},
+                {"key": "C", "content": "6 times", "correct": False, "knowledgePointId": "fake"},
+            ],
+            "correct_answers": ["A", "A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [],
+        }
+        result = QuestionHardValidationService().validate(invalid, context)
+        codes = {issue["code"] for issue in result["issues"]}
+        assert {
+            "QUESTION_TYPE_INVALID",
+            "OPTION_COUNT_INVALID",
+            "OPTION_RATIO_INVALID",
+            "ANSWER_CONSISTENCY_INVALID",
+            "OPTION_DUPLICATED",
+            "KNOWLEDGE_POINT_BINDING_INVALID",
+            "SOURCE_EVIDENCE_MISSING",
+            "STEM_FORMAT_INVALID",
+        }.issubset(codes)
+
+
+@pytest.mark.asyncio
+async def test_phase3_semantic_review_and_repair_are_structured(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"], standard="cold white fluorescent lamp")
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "When inspecting production line finished products, what should workers choose to ensure quality?",
+            "options": [
+                {"key": "A", "content": "cold white fluorescent lamp", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "candle", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+        review = await QuestionSemanticReviewService().review(candidate, context)
+        codes = {issue["code"] for issue in review["issues"]}
+        assert "DISTRACTOR_TOO_CHILDISH" in codes
+        assert "STEM_NOT_CONCISE" in codes
+        repaired = QuestionCandidateRepairService().repair(
+            candidate,
+            [issue for issue in review["issues"] if issue["code"] == "DISTRACTOR_TOO_CHILDISH"],
+            context,
+        )
+        assert repaired["stem"] == candidate["stem"]
+        assert repaired["options"][0]["content"] == "cold white fluorescent lamp"
+        assert repaired["options"][1]["content"] != "candle"
+
+
+@pytest.mark.asyncio
+async def test_phase3_repair_endpoint_limits_attempts_and_updates_counts(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"], standard="5 times")
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+    candidate = generated.json()["data"]["created"][0]
+    async with async_session_factory() as session:
+        stored = await session.get(GeneratedQuestionCandidate, candidate["id"])
+        stored.status = "FAILED"
+        stored.validation_status = "FAILED"
+        stored.generation_attempts = 3
+        stored.validation_result = json.dumps(
+            {
+                "hardValidation": {"passed": False, "issues": [{"code": "DISTRACTOR_TOO_SIMILAR", "field": "options.B", "reason": "too similar", "repairable": True}]},
+                "semanticValidation": {"passed": False, "issues": []},
+                "repairHistory": [{"attempt": 1}, {"attempt": 2}],
+            }
+        )
+        await session.commit()
+    repair = await auth_client.post(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}/repair")
+    assert repair.status_code == 409
+
+    detail = (await auth_client.get(f"/api/question-generation-tasks/{task['id']}")).json()["data"]
+    assert detail["total_candidate_count"] == 1
+    assert detail["passed_candidate_count"] in {0, 1}
+    async with async_session_factory() as session:
+        formal_count = await session.scalar(select(__import__("sqlalchemy").func.count()).select_from(Question))
+        assert formal_count == 0

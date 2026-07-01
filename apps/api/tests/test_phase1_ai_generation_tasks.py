@@ -54,7 +54,7 @@ async def test_generation_task_create_list_detail_and_candidates(auth_client):
     candidate = candidate_create.json()["data"]
     assert candidate["generation_task_id"] == task["id"]
     assert candidate["status"] == "DRAFT"
-    assert candidate["validation_status"] == "PASSED"
+    assert candidate["validation_status"] == "PENDING"
 
     candidates = await auth_client.get(f"/api/question-generation-tasks/{task['id']}/candidates")
     assert candidates.json()["data"]["total"] == 1
@@ -63,7 +63,7 @@ async def test_generation_task_create_list_detail_and_candidates(auth_client):
     updated_detail = await auth_client.get(f"/api/question-generation-tasks/{task['id']}")
     updated = updated_detail.json()["data"]
     assert updated["total_candidate_count"] == 1
-    assert updated["passed_candidate_count"] == 1
+    assert updated["passed_candidate_count"] == 0
     assert updated["failed_candidate_count"] == 0
 
 

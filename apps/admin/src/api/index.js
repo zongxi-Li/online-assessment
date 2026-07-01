@@ -24,6 +24,9 @@ export const createQuestionGenerationTask = (data = {}) => request.post('/questi
 export const listQuestionGenerationTasks = (params) => request.get('/question-generation-tasks', { params })
 export const getQuestionGenerationTask = (id) => request.get(`/question-generation-tasks/${id}`)
 export const listQuestionGenerationTaskCandidates = (id, params) => request.get(`/question-generation-tasks/${id}/candidates`, { params })
+export const generateQuestionGenerationTaskCandidates = (id, data) => request.post(`/question-generation-tasks/${id}/generate-candidates`, data, { timeout: 180000 })
+export const validateQuestionGenerationTaskCandidate = (taskId, candidateId) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/validate`, {}, { timeout: 120000 })
+export const repairQuestionGenerationTaskCandidate = (taskId, candidateId) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/repair`, {}, { timeout: 120000 })
 export const uploadQuestionGenerationTaskDocument = (id, data) => request.post(`/question-generation-tasks/${id}/documents`, data, {
   headers: { 'Content-Type': 'multipart/form-data' },
   timeout: 120000,

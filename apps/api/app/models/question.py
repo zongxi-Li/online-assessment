@@ -170,6 +170,13 @@ class GeneratedQuestionCandidate(TimestampMixin, TenantMixin, AuditMixin, SoftDe
     validation_status: Mapped[str] = mapped_column(String(30), default="PENDING")
     validation_result: Mapped[str] = mapped_column(Text, default="{}")
     generation_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    knowledge_point_ids: Mapped[str] = mapped_column(Text, default="[]")
+    source_evidence: Mapped[str] = mapped_column(Text, default="[]")
+    generation_prompt_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    review_prompt_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    model_metadata: Mapped[str] = mapped_column(Text, default="{}")
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class StyleProfile(TimestampMixin, TenantMixin, Base):

@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.deps import (
     CurrentUser,
     apply_workshop_scope,
@@ -28,7 +30,6 @@ from app.models.question import (
 )
 from app.schemas.business import (
     GeneratedQuestionCandidateCreate,
-    GeneratedQuestionCandidateOut,
     QuestionCreate,
     QuestionGenerationTaskCreate,
     QuestionGenerationTaskOut,
@@ -38,6 +39,11 @@ from app.schemas.business import (
 )
 from app.schemas.common import paginate, success
 from app.services.audit_service import add_audit_log
+from app.services.candidate_generation_service import (
+    QuestionCandidateGenerationService,
+    QuestionCandidateValidationOrchestrator,
+    recalculate_generation_task_counts,
+)
 from app.services.question_service import (
     get_current_question_version,
     get_question_options,
@@ -46,6 +52,18 @@ from app.services.question_service import (
 from app.services.storage_service import presigned_get_object
 
 router = APIRouter(tags=["题库与出题"], dependencies=[Depends(require_admin_role)])
+
+
+class CandidateGenerationRequest(BaseModel):
+    knowledgePointIds: list[str] = Field(default_factory=list)
+    optionCount: int = 2
+
+    @field_validator("optionCount")
+    @classmethod
+    def validate_option_count(cls, value: int) -> int:
+        if value not in {2, 4}:
+            raise ValueError("optionCount 仅允许 2 或 4")
+        return value
 
 
 async def question_to_out(db: AsyncSession, q: Question) -> dict:
@@ -68,11 +86,29 @@ def generation_task_to_out(task: QuestionGenerationTask) -> dict:
 
 
 def candidate_to_out(candidate: GeneratedQuestionCandidate) -> dict:
-    data = GeneratedQuestionCandidateOut.model_validate(candidate).model_dump()
-    data["options"] = parse_json_value(candidate.options, [])
-    data["correct_answers"] = parse_json_value(candidate.correct_answers, [])
-    data["validation_result"] = parse_json_value(candidate.validation_result, {})
-    return data
+    values = candidate.__dict__
+    return {
+        "id": candidate.id,
+        "generation_task_id": candidate.generation_task_id,
+        "source_document_id": candidate.source_document_id,
+        "question_type": candidate.question_type,
+        "stem": candidate.stem,
+        "options": parse_json_value(candidate.options, []),
+        "correct_answers": parse_json_value(candidate.correct_answers, []),
+        "status": candidate.status,
+        "validation_status": candidate.validation_status,
+        "validation_result": parse_json_value(candidate.validation_result, {}),
+        "generation_attempts": candidate.generation_attempts,
+        "knowledge_point_ids": parse_json_value(candidate.knowledge_point_ids, []),
+        "source_evidence": parse_json_value(candidate.source_evidence, []),
+        "generation_prompt_version": candidate.generation_prompt_version,
+        "review_prompt_version": candidate.review_prompt_version,
+        "model_metadata": parse_json_value(candidate.model_metadata, {}),
+        "generated_at": values.get("generated_at"),
+        "validated_at": values.get("validated_at"),
+        "created_at": values.get("created_at"),
+        "updated_at": values.get("updated_at"),
+    }
 
 
 async def get_scoped_generation_task(db: AsyncSession, user: CurrentUser, task_id: str) -> QuestionGenerationTask:
@@ -87,6 +123,25 @@ async def get_scoped_generation_task(db: AsyncSession, user: CurrentUser, task_i
         raise HTTPException(status_code=404, detail="出题任务不存在")
     ensure_workshop_access(user, task.workshop_id)
     return task
+
+
+async def get_scoped_generation_task_candidate(
+    db: AsyncSession,
+    user: CurrentUser,
+    task: QuestionGenerationTask,
+    candidate_id: str,
+) -> GeneratedQuestionCandidate:
+    candidate = await db.scalar(
+        select(GeneratedQuestionCandidate).where(
+            GeneratedQuestionCandidate.id == candidate_id,
+            GeneratedQuestionCandidate.generation_task_id == task.id,
+            GeneratedQuestionCandidate.tenant_id == user.tenant_id,
+            GeneratedQuestionCandidate.deleted_at.is_(None),
+        )
+    )
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="候选题不存在")
+    return candidate
 
 
 # ===== 题库 =====
@@ -523,6 +578,49 @@ async def get_generation_task(
     return success(generation_task_to_out(await get_scoped_generation_task(db, user, task_id)))
 
 
+@router.post("/question-generation-tasks/{task_id}/generate-candidates")
+async def generate_generation_task_candidates(
+    task_id: str,
+    payload: CandidateGenerationRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    add_audit_log(
+        db,
+        user,
+        "start_candidate_generation",
+        "question_generation_task",
+        task.id,
+        after={"knowledgePointIds": payload.knowledgePointIds, "optionCount": payload.optionCount},
+    )
+    if settings.APP_ENV == "test":
+        created = await QuestionCandidateGenerationService().generate_for_task(
+            db,
+            task,
+            user.id,
+            knowledge_point_ids=payload.knowledgePointIds or None,
+            option_count=payload.optionCount,
+        )
+        await db.flush()
+        await db.refresh(task)
+        return success({"task": generation_task_to_out(task), "created": [candidate_to_out(row) for row in created]})
+
+    task.status = "PROCESSING"
+    task.stage = "candidate_generation_queued"
+    await db.flush()
+    from app.worker.celery_app import generate_question_candidates_task
+
+    generate_question_candidates_task.delay(
+        task.id,
+        user.tenant_id,
+        user.id,
+        {"knowledgePointIds": payload.knowledgePointIds, "optionCount": payload.optionCount},
+    )
+    return success({"task": generation_task_to_out(task), "queued": True})
+
+
 @router.get("/question-generation-tasks/{task_id}/candidates")
 async def list_generation_task_candidates(
     task_id: str,
@@ -563,26 +661,32 @@ async def create_generation_task_candidate(
         stem=data.stem,
         options=json.dumps(data.options, ensure_ascii=False),
         correct_answers=json.dumps(data.correct_answers, ensure_ascii=False),
-        status=data.status,
-        validation_status=data.validation_status,
-        validation_result=json.dumps(data.validation_result, ensure_ascii=False),
-        generation_attempts=data.generation_attempts,
+        status="DRAFT",
+        validation_status="PENDING",
+        validation_result=json.dumps(
+            {
+                "manualCreate": True,
+                "providedValidationStatus": data.validation_status,
+                "providedStatus": data.status,
+                "providedValidationResult": data.validation_result,
+            },
+            ensure_ascii=False,
+        ),
+        generation_attempts=0,
+        knowledge_point_ids=json.dumps(data.knowledge_point_ids, ensure_ascii=False),
+        source_evidence=json.dumps(data.source_evidence, ensure_ascii=False),
         created_by=user.id,
     )
     db.add(candidate)
-    task.total_candidate_count += 1
-    if candidate.validation_status == "PASSED":
-        task.passed_candidate_count += 1
-    elif candidate.validation_status == "FAILED":
-        task.failed_candidate_count += 1
     await db.flush()
+    await recalculate_generation_task_counts(db, task.id)
     add_audit_log(
         db,
         user,
         "create",
         "generated_question_candidate",
         candidate.id,
-        after={"generation_task_id": task.id, "status": candidate.status},
+        after={"generation_task_id": task.id, "status": candidate.status, "validation_status": candidate.validation_status},
     )
     return success(candidate_to_out(candidate))
 
@@ -595,16 +699,61 @@ async def get_generation_task_candidate(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     task = await get_scoped_generation_task(db, user, task_id)
-    candidate = await db.scalar(
-        select(GeneratedQuestionCandidate).where(
-            GeneratedQuestionCandidate.id == candidate_id,
-            GeneratedQuestionCandidate.generation_task_id == task.id,
-            GeneratedQuestionCandidate.tenant_id == user.tenant_id,
-            GeneratedQuestionCandidate.deleted_at.is_(None),
-        )
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    return success(candidate_to_out(candidate))
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/validate")
+async def validate_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    before = candidate_to_out(candidate)
+    result = await QuestionCandidateValidationOrchestrator().validate_candidate(db, task, candidate)
+    await db.flush()
+    await db.refresh(candidate)
+    await db.refresh(task)
+    add_audit_log(
+        db,
+        user,
+        "validate",
+        "generated_question_candidate",
+        candidate.id,
+        before={"status": before["status"], "validation_status": before["validation_status"]},
+        after={"status": candidate.status, "validation_status": candidate.validation_status, "issues": result},
     )
-    if candidate is None:
-        raise HTTPException(status_code=404, detail="候选题不存在")
+    return success(candidate_to_out(candidate))
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/repair")
+async def repair_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    before = candidate_to_out(candidate)
+    result = await QuestionCandidateValidationOrchestrator().repair_candidate(db, task, candidate)
+    await db.flush()
+    await db.refresh(candidate)
+    await db.refresh(task)
+    add_audit_log(
+        db,
+        user,
+        "repair",
+        "generated_question_candidate",
+        candidate.id,
+        before={"status": before["status"], "validation_status": before["validation_status"]},
+        after={"status": candidate.status, "validation_status": candidate.validation_status, "issues": result},
+    )
     return success(candidate_to_out(candidate))
 
 

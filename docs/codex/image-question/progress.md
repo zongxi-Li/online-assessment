@@ -126,3 +126,26 @@
   - `docker compose exec -T api alembic current`：`0018 (head)`
   - 临时库空库升级、`0018 -> 0017` 降级、再升级到 `0018`：PASS
 - 本阶段未新增开放已知问题。
+
+## 2026-07-01 第三阶段：规范化候选题生成与自动校验
+- 状态：COMPLETED
+- 迁移：`apps/api/alembic/versions/0019_candidate_generation_validation.py`
+- 设计文档：`docs/phase3-question-generation-validation-design.md`
+- 交付文档：`docs/phase3-delivery-report.md`
+- 完成内容：
+  - 新增 `generated_question_candidates` 的生成快照、来源依据、模型元数据、提示词版本、生成时间和校验时间字段。
+  - 新增候选题生成、硬规则校验、语义审核、定向修复和统计聚合服务。
+  - 新增 `POST /api/question-generation-tasks/{taskId}/generate-candidates`、`POST /api/question-generation-tasks/{taskId}/candidates/{candidateId}/validate`、`POST /api/question-generation-tasks/{taskId}/candidates/{candidateId}/repair`。
+  - 管理端在现有 AI 出题任务详情中扩展候选题生成、校验报告、来源依据和修复展示。
+  - 第三阶段只生成隔离候选题，任务停在 `PENDING_REVIEW`，不写入正式题库。
+- 真实测试结果：
+  - `cd apps/api; pytest -q`：97 passed
+  - `docker compose exec -T api pytest -q`：97 passed
+  - `cd apps/api; ruff check app tests alembic`：All checks passed
+  - `docker compose exec -T api ruff check app tests alembic`：All checks passed
+  - `cd apps/admin; npm run build`：PASS，存在既有 chunk size 警告
+  - 小程序 JS 检查：PASS
+  - `docker compose up -d --build api worker admin-web`：PASS
+  - `docker compose exec -T api alembic current`：`0019 (head)`
+  - 当前库与临时空库 `0018 -> 0019`、`0019 -> 0018`、再次 `0018 -> 0019`：PASS
+- 本阶段未新增开放已知问题。

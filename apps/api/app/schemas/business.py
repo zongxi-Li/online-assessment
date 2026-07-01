@@ -174,6 +174,8 @@ class GeneratedQuestionCandidateCreate(BaseModel):
     validation_status: str = "PENDING"
     validation_result: dict[str, Any] = Field(default_factory=dict)
     generation_attempts: int = 0
+    knowledge_point_ids: list[str] = Field(default_factory=list)
+    source_evidence: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("status")
     @classmethod
@@ -204,16 +206,23 @@ class GeneratedQuestionCandidateOut(BaseModel):
     validation_status: str
     validation_result: dict[str, Any] = Field(default_factory=dict)
     generation_attempts: int
+    knowledge_point_ids: list[str] = Field(default_factory=list)
+    source_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    generation_prompt_version: str | None = None
+    review_prompt_version: str | None = None
+    model_metadata: dict[str, Any] = Field(default_factory=dict)
+    generated_at: datetime | None = None
+    validated_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     model_config = {"from_attributes": True}
 
-    @field_validator("options", "correct_answers", mode="before")
+    @field_validator("options", "correct_answers", "knowledge_point_ids", "source_evidence", mode="before")
     @classmethod
     def parse_candidate_lists(cls, v):
         return _parse_json_field(v, [])
 
-    @field_validator("validation_result", mode="before")
+    @field_validator("validation_result", "model_metadata", mode="before")
     @classmethod
     def parse_validation_result(cls, v):
         return _parse_json_field(v, {})
