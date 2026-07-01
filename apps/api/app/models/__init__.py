@@ -12,6 +12,7 @@ from app.models.content import (
     ParseJob,
 )
 from app.models.document_image import DocumentImageAsset, DocumentPageExtraction
+from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, DocumentRegion, SourceDocument
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
 from app.models.grading import Appeal, GradingTask, Submission
 from app.models.identity import Class, ClassMember, Organization, Role, Tenant, User
@@ -73,6 +74,10 @@ __all__ = [
     "DocumentChunk",
     "DocumentPageExtraction",
     "DocumentImageAsset",
+    "SourceDocument",
+    "DocumentPage",
+    "DocumentRegion",
+    "DocumentKnowledgePoint",
     # question
     "Question",
     "QuestionVersion",

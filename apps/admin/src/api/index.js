@@ -24,6 +24,22 @@ export const createQuestionGenerationTask = (data = {}) => request.post('/questi
 export const listQuestionGenerationTasks = (params) => request.get('/question-generation-tasks', { params })
 export const getQuestionGenerationTask = (id) => request.get(`/question-generation-tasks/${id}`)
 export const listQuestionGenerationTaskCandidates = (id, params) => request.get(`/question-generation-tasks/${id}/candidates`, { params })
+export const uploadQuestionGenerationTaskDocument = (id, data) => request.post(`/question-generation-tasks/${id}/documents`, data, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+  timeout: 120000,
+})
+export const listQuestionGenerationTaskDocuments = (id) => request.get(`/question-generation-tasks/${id}/documents`)
+export const parseQuestionGenerationTaskDocument = (taskId, documentId) => request.post(`/question-generation-tasks/${taskId}/documents/${documentId}/parse`, {}, { timeout: 180000 })
+export const listQuestionGenerationTaskDocumentPages = (taskId, documentId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages`)
+export const getQuestionGenerationTaskDocumentPage = (taskId, documentId, pageId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages/${pageId}`)
+export const extractQuestionGenerationTaskKnowledgePoints = (id) => request.post(`/question-generation-tasks/${id}/extract-knowledge-points`, {}, { timeout: 180000 })
+export const listQuestionGenerationTaskKnowledgePoints = (id, params) => request.get(`/question-generation-tasks/${id}/knowledge-points`, { params })
+export const updateQuestionGenerationTaskKnowledgePoint = (taskId, pointId, data) => request.patch(`/question-generation-tasks/${taskId}/knowledge-points/${pointId}`, data)
+export const confirmQuestionGenerationTaskKnowledgePoint = (taskId, pointId) => request.post(`/question-generation-tasks/${taskId}/knowledge-points/${pointId}/confirm`)
+export const disableQuestionGenerationTaskKnowledgePoint = (taskId, pointId) => request.post(`/question-generation-tasks/${taskId}/knowledge-points/${pointId}/disable`)
+export const deleteQuestionGenerationTaskKnowledgePoint = (taskId, pointId) => request.delete(`/question-generation-tasks/${taskId}/knowledge-points/${pointId}`)
+export const splitQuestionGenerationTaskKnowledgePoint = (taskId, pointId, data) => request.post(`/question-generation-tasks/${taskId}/knowledge-points/${pointId}/split`, data)
+export const mergeQuestionGenerationTaskKnowledgePoints = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/knowledge-points/merge`, data)
 
 // 试卷
 export const listPaperBlueprints = (params) => request.get('/paper-blueprints', { params })

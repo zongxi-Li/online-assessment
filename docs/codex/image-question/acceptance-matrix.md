@@ -122,3 +122,23 @@
 | F1-17 | 候选题不会被组卷和考试读取 | PASS | 使用候选题 ID 组卷返回 400；考试只读取 `paper_questions`/`exam_snapshot` |
 | F1-18 | 管理端可查看 AI 出题任务并创建空任务 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` 通过 |
 | F1-19 | 未提前实现第二阶段能力 | PASS | 创建任务仅写入 `PENDING`；retry 返回 501；未新增解析、OCR、考点、模型调用或批准入库逻辑 |
+
+## 2026-07-01 第二阶段：文档解析与原子考点库
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| F2-01 | PDF、DOCX、图片可上传并关联任务 | PASS | `POST /api/question-generation-tasks/{taskId}/documents`；`test_phase2_docx_image_and_upload_validation` |
+| F2-02 | 文件安全校验有效 | PASS | 空文件、MIME/扩展不一致、超限文件返回 422/413；`test_phase2_docx_image_and_upload_validation` |
+| F2-03 | PDF 可直接提取文本块和内嵌图片 | PASS | `DocumentRegion` 生成 `TEXT` 与 `IMAGE`；`test_phase2_pdf_parse_extract_and_manual_knowledge_flow` |
+| F2-04 | PDF 低文本页可渲染页面 | PASS | 空白页保存 `parse_channel=RENDERED` 与 `rendered_image_url`；`test_phase2_pdf_parse_extract_and_manual_knowledge_flow` |
+| F2-05 | DOCX 段落、表格和逻辑定位可解析 | PASS | `DOCX_DOCUMENT`、`DOCX_PARAGRAPH`、`DOCX_TABLE` metadata；`test_phase2_docx_image_and_upload_validation` |
+| F2-06 | 图片资料作为单页整图处理且不伪造 OCR | PASS | 图片页 `parse_channel=RENDERED`，整图区域 `IMAGE_NORMALIZED`；`test_phase2_docx_image_and_upload_validation` |
+| F2-07 | 自动考点有来源文本和来源区域 | PASS | 断言 `source_text` 与 `source_locator.pageNumber/regionId`；`test_phase2_pdf_parse_extract_and_manual_knowledge_flow` |
+| F2-08 | 并列、数值和状态要求可拆成原子考点 | PASS | `5 times`、`smooth`、`direction correct` 分别入库；中文 DOCX `商标位置正确` 入库 |
+| F2-09 | 考点可修改、确认、禁用、删除、拆分、合并 | PASS | 同一测试覆盖 PATCH、confirm、disable、DELETE、split、merge |
+| F2-10 | 跨任务资源访问被拒绝 | PASS | wrong task parse/get point 返回 404；`test_phase2_requires_parsed_documents_and_valid_task_document_relation` |
+| F2-11 | 未解析资料不能提取考点 | PASS | `POST /extract-knowledge-points` 在无 PARSED 资料时返回 409 |
+| F2-12 | 本阶段不创建候选题和正式题 | PASS | 候选题列表 total 为 0；数据库 `GeneratedQuestionCandidate` 计数为 0；未调用正式题库写入 |
+| F2-13 | 迁移可升级、降级、再升级 | PASS | 当前库 `0017 -> 0018`；临时库空库 `upgrade head`、`downgrade 0017`、再 `upgrade head` |
+| F2-14 | 原功能回归通过 | PASS | `cd apps/api; pytest -q`：89 passed；容器内 `docker compose exec -T api pytest -q`：89 passed |
+| F2-15 | 管理端构建和 Docker 验证通过 | PASS | `cd apps/admin; npm run build` 通过；`docker compose up -d --build api worker admin-web` 通过；API 健康 `status=healthy` |

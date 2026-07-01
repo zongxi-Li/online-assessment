@@ -1,0 +1,99 @@
+"""Document parsing and atomic knowledge point records for document AI tasks."""
+
+from sqlalchemy import Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+from app.models.base import AuditMixin, SoftDeleteMixin, TenantMixin, TimestampMixin, gen_uuid
+
+
+class SourceDocument(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
+    """Uploaded source document bound to a question generation task."""
+
+    __tablename__ = "source_documents"
+    __table_args__ = (
+        UniqueConstraint("generation_task_id", "checksum", name="uq_source_documents_task_checksum"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    generation_task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("question_generation_tasks.id"), index=True, nullable=False
+    )
+    original_filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    file_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    checksum: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    document_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="UPLOADED", index=True, nullable=False)
+    page_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)
+
+
+class DocumentPage(TimestampMixin, TenantMixin, Base):
+    """Page-level normalized parse result."""
+
+    __tablename__ = "document_pages"
+    __table_args__ = (
+        UniqueConstraint("document_id", "page_number", name="uq_document_pages_document_page"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    width: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rendered_image_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    raw_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    normalized_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parse_status: Mapped[str] = mapped_column(String(30), default="PENDING", nullable=False)
+    parse_channel: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)
+
+
+class DocumentRegion(TimestampMixin, TenantMixin, Base):
+    """Traceable content region within a parsed document page."""
+
+    __tablename__ = "document_regions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=False)
+    page_id: Mapped[str] = mapped_column(String(36), ForeignKey("document_pages.id"), index=True, nullable=False)
+    region_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    x: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    y: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    width: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    height: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    coordinate_system: Mapped[str] = mapped_column(String(40), default="NORMALIZED", nullable=False)
+    extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)
+
+
+class DocumentKnowledgePoint(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
+    """Atomic inspection knowledge point extracted from a task source document."""
+
+    __tablename__ = "document_knowledge_points"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    generation_task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("question_generation_tasks.id"), index=True, nullable=False
+    )
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=False)
+    page_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("document_pages.id"), index=True, nullable=True)
+    region_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_regions.id"), index=True, nullable=True
+    )
+    category: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    inspection_object: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    inspection_action: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    standard: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    knowledge_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    source_locator: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="AUTO_EXTRACTED", index=True, nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)

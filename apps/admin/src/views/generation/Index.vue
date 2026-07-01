@@ -165,31 +165,170 @@
           title="任务已创建，尚未开始资料解析和题目生成。"
         />
 
-        <h3>候选题</h3>
-        <el-table v-loading="loadingCandidates" :data="candidates" border>
-          <el-table-column prop="question_type" label="题型" width="140" />
-          <el-table-column prop="stem" label="题干" min-width="220" show-overflow-tooltip />
-          <el-table-column prop="status" label="状态" width="140" />
-          <el-table-column prop="validation_status" label="校验" width="120" />
-          <el-table-column prop="generation_attempts" label="尝试" width="90" />
-        </el-table>
+        <el-tabs v-model="detailTab" class="detail-tabs">
+          <el-tab-pane label="资料" name="documents">
+            <div class="inline-actions">
+              <el-upload :auto-upload="false" :show-file-list="false" :on-change="uploadTaskDocument">
+                <el-button type="primary" :icon="Upload" :loading="uploadingDocument">上传资料</el-button>
+              </el-upload>
+              <el-button :icon="Refresh" :loading="loadingDocuments" @click="loadTaskDocuments">刷新</el-button>
+            </div>
+            <el-table v-loading="loadingDocuments" :data="taskDocuments" border>
+              <el-table-column prop="original_filename" label="文件名" min-width="180" show-overflow-tooltip />
+              <el-table-column prop="document_type" label="类型" width="90" />
+              <el-table-column prop="file_size" label="大小" width="110">
+                <template #default="{ row }">{{ formatSize(row.file_size) }}</template>
+              </el-table-column>
+              <el-table-column prop="status" label="状态" width="130">
+                <template #default="{ row }">
+                  <el-tag :type="documentStatusTag(row.status)">{{ row.status }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="page_count" label="页数" width="80" />
+              <el-table-column prop="error_message" label="失败原因" min-width="160" show-overflow-tooltip />
+              <el-table-column label="操作" width="150" align="center">
+                <template #default="{ row }">
+                  <el-button :icon="Refresh" circle text title="启动解析" :loading="parsingDocumentId === row.id" @click="parseTaskDocument(row)" />
+                  <el-button :icon="View" circle text title="查看解析结果" @click="openDocumentPages(row)" />
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane label="解析结果" name="pages">
+            <el-empty v-if="!selectedDocument" description="请选择资料查看解析结果" />
+            <template v-else>
+              <div class="section-title">{{ selectedDocument.original_filename }}</div>
+              <el-table v-loading="loadingPages" :data="documentPages" border>
+                <el-table-column prop="page_number" label="页码" width="90" />
+                <el-table-column prop="parse_channel" label="通道" width="120" />
+                <el-table-column prop="parse_status" label="状态" width="120" />
+                <el-table-column prop="normalized_text" label="文字" min-width="220" show-overflow-tooltip />
+                <el-table-column label="操作" width="90" align="center">
+                  <template #default="{ row }">
+                    <el-button :icon="View" circle text title="查看页面" @click="openPageDetail(row)" />
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div v-if="selectedPage" class="page-preview">
+                <img v-if="selectedPage.rendered_image_url" :src="selectedPage.rendered_image_url" alt="页面预览" />
+                <div class="region-list">
+                  <div class="section-title">来源区域</div>
+                  <el-tag v-for="region in selectedPage.regions" :key="region.id" class="region-tag">
+                    {{ region.region_type }} · {{ region.coordinate_system }}
+                  </el-tag>
+                  <el-input v-model="selectedPage.normalized_text" type="textarea" :rows="5" readonly />
+                </div>
+              </div>
+            </template>
+          </el-tab-pane>
+
+          <el-tab-pane label="考点库" name="knowledge">
+            <div class="inline-actions">
+              <el-select v-model="knowledgeFilters.document_id" clearable placeholder="按资料筛选" @change="loadKnowledgePoints">
+                <el-option v-for="item in taskDocuments" :key="item.id" :label="item.original_filename" :value="item.id" />
+              </el-select>
+              <el-select v-model="knowledgeFilters.status" clearable placeholder="状态" @change="loadKnowledgePoints">
+                <el-option label="自动提取" value="AUTO_EXTRACTED" />
+                <el-option label="已确认" value="CONFIRMED" />
+                <el-option label="已禁用" value="DISABLED" />
+              </el-select>
+              <el-input v-model="knowledgeFilters.keyword" clearable placeholder="搜索考点" @change="loadKnowledgePoints" />
+              <el-button type="primary" :icon="MagicStick" :loading="extractingKnowledge" @click="extractKnowledge">提取考点</el-button>
+            </div>
+            <el-table v-loading="loadingKnowledge" :data="knowledgePoints" border @selection-change="onKnowledgeSelectionChange">
+              <el-table-column type="selection" width="45" />
+              <el-table-column prop="knowledge_text" label="考点" min-width="220" show-overflow-tooltip />
+              <el-table-column prop="category" label="分类" width="140" show-overflow-tooltip />
+              <el-table-column prop="inspection_object" label="对象" width="110" show-overflow-tooltip />
+              <el-table-column prop="standard" label="标准" width="120" show-overflow-tooltip />
+              <el-table-column prop="status" label="状态" width="120" />
+              <el-table-column label="操作" width="210" align="center">
+                <template #default="{ row }">
+                  <el-button :icon="Edit" circle text title="编辑" @click="openKnowledgeEdit(row)" />
+                  <el-button :icon="Check" circle text title="确认" @click="confirmKnowledge(row)" />
+                  <el-button :icon="CircleClose" circle text title="禁用" @click="disableKnowledge(row)" />
+                  <el-button :icon="Delete" circle text type="danger" title="删除" @click="deleteKnowledge(row)" />
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="inline-actions bottom-actions">
+              <el-button :disabled="selectedKnowledgeRows.length !== 1" @click="openSplitDialog">拆分</el-button>
+              <el-button :disabled="selectedKnowledgeRows.length < 2" @click="openMergeDialog">合并</el-button>
+            </div>
+          </el-tab-pane>
+
+          <el-tab-pane label="候选题" name="candidates">
+            <el-table v-loading="loadingCandidates" :data="candidates" border>
+              <el-table-column prop="question_type" label="题型" width="140" />
+              <el-table-column prop="stem" label="题干" min-width="220" show-overflow-tooltip />
+              <el-table-column prop="status" label="状态" width="140" />
+              <el-table-column prop="validation_status" label="校验" width="120" />
+              <el-table-column prop="generation_attempts" label="尝试" width="90" />
+            </el-table>
+          </el-tab-pane>
+        </el-tabs>
       </template>
     </el-drawer>
+
+    <el-dialog v-model="knowledgeEditVisible" title="编辑考点" width="620px">
+      <el-form :model="knowledgeForm" label-width="100px">
+        <el-form-item label="分类"><el-input v-model="knowledgeForm.category" /></el-form-item>
+        <el-form-item label="检查对象"><el-input v-model="knowledgeForm.inspection_object" /></el-form-item>
+        <el-form-item label="检查动作"><el-input v-model="knowledgeForm.inspection_action" /></el-form-item>
+        <el-form-item label="标准"><el-input v-model="knowledgeForm.standard" /></el-form-item>
+        <el-form-item label="考点文本"><el-input v-model="knowledgeForm.knowledge_text" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item label="来源文本"><el-input v-model="knowledgeForm.source_text" type="textarea" :rows="3" readonly /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="knowledgeEditVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveKnowledge">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="splitVisible" title="拆分考点" width="680px">
+      <el-input v-model="splitText" type="textarea" :rows="6" placeholder="每行一个新考点" />
+      <template #footer>
+        <el-button @click="splitVisible = false">取消</el-button>
+        <el-button type="primary" @click="splitKnowledge">拆分</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="mergeVisible" title="合并考点" width="680px">
+      <el-input v-model="mergeText" type="textarea" :rows="4" placeholder="合并后的考点文本" />
+      <template #footer>
+        <el-button @click="mergeVisible = false">取消</el-button>
+        <el-button type="primary" @click="mergeKnowledge">合并</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { Delete, MagicStick, Plus, View } from '@element-plus/icons-vue'
+import { Check, CircleClose, Delete, Edit, MagicStick, Plus, Refresh, Upload, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
   createQuestionGenerationTask,
+  confirmQuestionGenerationTaskKnowledgePoint,
+  deleteQuestionGenerationTaskKnowledgePoint,
+  disableQuestionGenerationTaskKnowledgePoint,
+  extractQuestionGenerationTaskKnowledgePoints,
   generateFromDocuments,
+  getQuestionGenerationTaskDocumentPage,
+  listQuestionGenerationTaskDocumentPages,
+  listQuestionGenerationTaskDocuments,
   listQuestionGenerationTaskCandidates,
+  listQuestionGenerationTaskKnowledgePoints,
   listQuestionGenerationTasks,
   listTrainingDocuments,
   listWorkshops,
+  mergeQuestionGenerationTaskKnowledgePoints,
+  parseQuestionGenerationTaskDocument,
+  splitQuestionGenerationTaskKnowledgePoint,
+  updateQuestionGenerationTaskKnowledgePoint,
+  uploadQuestionGenerationTaskDocument,
 } from '@/api'
 
 const router = useRouter()
@@ -200,13 +339,41 @@ const generating = ref(false)
 const creatingTask = ref(false)
 const loadingTasks = ref(false)
 const loadingCandidates = ref(false)
+const loadingDocuments = ref(false)
+const loadingPages = ref(false)
+const loadingKnowledge = ref(false)
 const taskWorkshopId = ref('')
 const tasks = ref([])
 const candidates = ref([])
+const taskDocuments = ref([])
+const documentPages = ref([])
+const knowledgePoints = ref([])
 const selectedTask = ref(null)
+const selectedDocument = ref(null)
+const selectedPage = ref(null)
+const selectedKnowledge = ref(null)
+const selectedKnowledgeRows = ref([])
 const detailVisible = ref(false)
+const detailTab = ref('documents')
+const uploadingDocument = ref(false)
+const extractingKnowledge = ref(false)
+const parsingDocumentId = ref('')
+const knowledgeEditVisible = ref(false)
+const splitVisible = ref(false)
+const mergeVisible = ref(false)
+const splitText = ref('')
+const mergeText = ref('')
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
+const knowledgeFilters = reactive({ document_id: '', status: '', keyword: '' })
+const knowledgeForm = reactive({
+  category: '',
+  inspection_object: '',
+  inspection_action: '',
+  standard: '',
+  knowledge_text: '',
+  source_text: '',
+})
 
 const typeOptions = [
   { label: '单项选择题', value: 'single_choice' },
@@ -252,8 +419,22 @@ function formatDate(value) {
 function statusTag(status) {
   if (status === 'FAILED') return 'danger'
   if (status === 'COMPLETED') return 'success'
-  if (status === 'PROCESSING' || status === 'VALIDATING') return 'warning'
+  if (['PROCESSING', 'VALIDATING', 'PARSING', 'EXTRACTING_KNOWLEDGE', 'PENDING_REVIEW'].includes(status)) return 'warning'
   return 'info'
+}
+
+function documentStatusTag(status) {
+  if (status === 'FAILED') return 'danger'
+  if (status === 'PARSED') return 'success'
+  if (status === 'PARSING') return 'warning'
+  return 'info'
+}
+
+function formatSize(value) {
+  if (!value) return '0 B'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${(value / 1024 / 1024).toFixed(1)} MB`
 }
 
 function syncDocuments() {
@@ -315,13 +496,178 @@ async function createEmptyTask() {
 async function openTask(task) {
   selectedTask.value = task
   detailVisible.value = true
+  detailTab.value = 'documents'
+  selectedDocument.value = null
+  selectedPage.value = null
   loadingCandidates.value = true
   try {
-    const res = await listQuestionGenerationTaskCandidates(task.id, { page: 1, page_size: 100 })
-    candidates.value = res.data.items || []
+    await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgePoints()])
   } finally {
     loadingCandidates.value = false
   }
+}
+
+async function loadCandidates() {
+  if (!selectedTask.value) return
+  const res = await listQuestionGenerationTaskCandidates(selectedTask.value.id, { page: 1, page_size: 100 })
+  candidates.value = res.data.items || []
+}
+
+async function loadTaskDocuments() {
+  if (!selectedTask.value) return
+  loadingDocuments.value = true
+  try {
+    const res = await listQuestionGenerationTaskDocuments(selectedTask.value.id)
+    taskDocuments.value = res.data || []
+  } finally {
+    loadingDocuments.value = false
+  }
+}
+
+async function uploadTaskDocument(file) {
+  if (!selectedTask.value || !file?.raw) return
+  uploadingDocument.value = true
+  try {
+    const formData = new FormData()
+    formData.append('file', file.raw)
+    await uploadQuestionGenerationTaskDocument(selectedTask.value.id, formData)
+    ElMessage.success('资料已上传')
+    await loadTaskDocuments()
+  } finally {
+    uploadingDocument.value = false
+  }
+}
+
+async function parseTaskDocument(row) {
+  parsingDocumentId.value = row.id
+  try {
+    await parseQuestionGenerationTaskDocument(selectedTask.value.id, row.id)
+    ElMessage.success('解析完成')
+    await loadTaskDocuments()
+    await openDocumentPages(row)
+  } finally {
+    parsingDocumentId.value = ''
+  }
+}
+
+async function openDocumentPages(row) {
+  selectedDocument.value = row
+  selectedPage.value = null
+  detailTab.value = 'pages'
+  loadingPages.value = true
+  try {
+    const res = await listQuestionGenerationTaskDocumentPages(selectedTask.value.id, row.id)
+    documentPages.value = res.data || []
+  } finally {
+    loadingPages.value = false
+  }
+}
+
+async function openPageDetail(row) {
+  if (!selectedDocument.value) return
+  const res = await getQuestionGenerationTaskDocumentPage(selectedTask.value.id, selectedDocument.value.id, row.id)
+  selectedPage.value = res.data
+}
+
+async function extractKnowledge() {
+  if (!selectedTask.value) return
+  extractingKnowledge.value = true
+  try {
+    const res = await extractQuestionGenerationTaskKnowledgePoints(selectedTask.value.id)
+    ElMessage.success(`已提取 ${res.data.created || 0} 个考点`)
+    await loadKnowledgePoints()
+  } finally {
+    extractingKnowledge.value = false
+  }
+}
+
+async function loadKnowledgePoints() {
+  if (!selectedTask.value) return
+  loadingKnowledge.value = true
+  try {
+    const res = await listQuestionGenerationTaskKnowledgePoints(selectedTask.value.id, {
+      page: 1,
+      page_size: 100,
+      document_id: knowledgeFilters.document_id || undefined,
+      status: knowledgeFilters.status || undefined,
+      keyword: knowledgeFilters.keyword || undefined,
+    })
+    knowledgePoints.value = res.data.items || []
+  } finally {
+    loadingKnowledge.value = false
+  }
+}
+
+function openKnowledgeEdit(row) {
+  selectedKnowledge.value = row
+  Object.assign(knowledgeForm, {
+    category: row.category || '',
+    inspection_object: row.inspection_object || '',
+    inspection_action: row.inspection_action || '',
+    standard: row.standard || '',
+    knowledge_text: row.knowledge_text || '',
+    source_text: row.source_text || '',
+  })
+  knowledgeEditVisible.value = true
+}
+
+function onKnowledgeSelectionChange(rows) {
+  selectedKnowledgeRows.value = rows
+}
+
+async function saveKnowledge() {
+  await updateQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, selectedKnowledge.value.id, {
+    category: knowledgeForm.category || null,
+    inspection_object: knowledgeForm.inspection_object || null,
+    inspection_action: knowledgeForm.inspection_action || null,
+    standard: knowledgeForm.standard || null,
+    knowledge_text: knowledgeForm.knowledge_text,
+  })
+  knowledgeEditVisible.value = false
+  ElMessage.success('考点已更新')
+  await loadKnowledgePoints()
+}
+
+async function confirmKnowledge(row) {
+  await confirmQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
+  await loadKnowledgePoints()
+}
+
+async function disableKnowledge(row) {
+  await disableQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
+  await loadKnowledgePoints()
+}
+
+async function deleteKnowledge(row) {
+  await deleteQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
+  await loadKnowledgePoints()
+}
+
+function openSplitDialog() {
+  splitText.value = selectedKnowledgeRows.value[0]?.knowledge_text || ''
+  splitVisible.value = true
+}
+
+async function splitKnowledge() {
+  const source = selectedKnowledgeRows.value[0]
+  const points = splitText.value.split('\n').map(item => item.trim()).filter(Boolean).map(text => ({ knowledge_text: text }))
+  await splitQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, source.id, { points })
+  splitVisible.value = false
+  await loadKnowledgePoints()
+}
+
+function openMergeDialog() {
+  mergeText.value = selectedKnowledgeRows.value.map(item => item.knowledge_text).join('；')
+  mergeVisible.value = true
+}
+
+async function mergeKnowledge() {
+  await mergeQuestionGenerationTaskKnowledgePoints(selectedTask.value.id, {
+    point_ids: selectedKnowledgeRows.value.map(item => item.id),
+    knowledge_text: mergeText.value,
+  })
+  mergeVisible.value = false
+  await loadKnowledgePoints()
 }
 
 async function generate() {
@@ -354,6 +700,16 @@ p{margin:6px 0 0;color:#606266}
 .task-actions .el-select{width:260px}
 .task-alert{margin:12px 0 16px}
 .pagination-row{display:flex;justify-content:flex-end;margin-top:16px}
+.detail-tabs{margin-top:18px}
+.inline-actions{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.inline-actions .el-select{width:180px}
+.inline-actions .el-input{width:220px}
+.bottom-actions{margin-top:12px}
+.section-title{font-weight:600;margin:6px 0 12px;color:#303133}
+.page-preview{display:grid;grid-template-columns:minmax(220px,320px) 1fr;gap:16px;margin-top:14px;align-items:start}
+.page-preview img{width:100%;border:1px solid #dcdfe6;border-radius:4px;background:#f5f7fa}
+.region-list{min-width:0}
+.region-tag{margin:0 6px 6px 0}
 .generation-form{max-width:980px}
 .generation-form :deep(.el-select){width:100%}
 .type-table{width:100%}
@@ -363,6 +719,10 @@ p{margin:6px 0 0;color:#606266}
 @media(max-width:768px){
   .task-actions{display:block}
   .task-actions .el-select{width:100%;margin-bottom:10px}
+  .inline-actions{display:block}
+  .inline-actions .el-select,.inline-actions .el-input{width:100%;margin-bottom:10px}
+  .page-preview{display:block}
+  .page-preview img{margin-bottom:12px}
   .generation-form{padding:0 12px}
   .generation-form :deep(.el-form-item){display:block}
   .generation-form :deep(.el-form-item__content){margin-left:0!important}

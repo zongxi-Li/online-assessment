@@ -100,3 +100,29 @@
 - `IQ-0001`：旧学习/阅卷接口仍引用已清理旧表，图片题主链路不依赖。
 - `IQ-0002`：通道 B 当前为 CPU fallback，共享现有 API/worker 镜像，尚非独立 layout-worker。
 - `IQ-0003`：任务取消、单页重试和 MinIO 孤儿对象巡检未完整实现。
+
+## 2026-07-01 第二阶段：文档解析与原子考点库
+
+- 状态：COMPLETED
+- 迁移：`apps/api/alembic/versions/0018_document_parsing_knowledge_points.py`
+- 设计文档：`docs/phase2-document-knowledge-design.md`
+- 交付文档：`docs/phase2-delivery-report.md`
+- 完成内容：
+  - 新增 `source_documents`、`document_pages`、`document_regions`、`document_knowledge_points`。
+  - 新增任务资料上传、解析、页面查询、考点提取、考点列表/详情/修改/确认/禁用/删除/拆分/合并接口。
+  - PDF 使用 PyMuPDF 直接提取文本块和内嵌图片，并渲染页面图片作为低文本密度兜底通道。
+  - DOCX 解析段落、表格和内嵌图片；图片资料作为单页整图保存，不伪造 OCR 文本。
+  - 管理端 `AI 出题任务` 详情增加资料、解析结果、考点库页签。
+  - 本阶段未生成正式题目，未创建候选题，未修改判题和考试快照。
+- 真实测试结果：
+  - `cd apps/api; pytest -q tests/test_phase2_document_knowledge.py tests/test_phase1_ai_generation_tasks.py`：8 passed
+  - `cd apps/api; pytest -q`：89 passed
+  - `cd apps/api; ruff check app tests alembic`：All checks passed
+  - `cd apps/admin; npm run build`：PASS，存在既有 chunk size 警告
+  - 小程序 JS 检查：PASS
+  - `docker compose up -d --build api worker admin-web`：PASS
+  - `docker compose exec -T api pytest -q`：89 passed
+  - `docker compose exec -T api ruff check app tests alembic`：All checks passed
+  - `docker compose exec -T api alembic current`：`0018 (head)`
+  - 临时库空库升级、`0018 -> 0017` 降级、再升级到 `0018`：PASS
+- 本阶段未新增开放已知问题。
