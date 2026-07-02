@@ -149,3 +149,29 @@
   - `docker compose exec -T api alembic current`：`0019 (head)`
   - 当前库与临时空库 `0018 -> 0019`、`0019 -> 0018`、再次 `0018 -> 0019`：PASS
 - 本阶段未新增开放已知问题。
+
+## 2026-07-02 第四阶段：考点覆盖、人工审核、正式入库与验收演示
+- 状态：COMPLETED_WITH_MANUAL_DEMO_PENDING
+- 迁移：`apps/api/alembic/versions/0020_candidate_review_publish.py`
+- 设计文档：`docs/phase4-review-publish-acceptance-design.md`
+- 交付文档：`docs/phase4-delivery-report.md`
+- 演示脚本：`docs/phase4-demo-script.md`
+- 验收报告：`docs/phase4-acceptance-report.md`
+- 完成内容：
+  - 新增候选题内容版本、内容哈希、校验哈希、审核哈希、审核/驳回/发布映射和重复检测结果字段。
+  - 新增 `question_document_ai_sources`，保存正式题目到任务、候选题、考点、文档、页面、区域和来源文本的不可变追溯。
+  - 新增覆盖矩阵、多级覆盖率、未覆盖考点查询和补题接口。
+  - 新增候选题编辑、重新校验、批准、驳回、重新生成、单题发布和批量操作接口。
+  - 正式入库写入 `questions`、`question_versions`、`question_options`，来源为 `DOCUMENT_AI`，不修改原判题算法。
+  - 管理端 AI 出题任务详情增加覆盖情况、审核与入库、批量操作、编辑、驳回、正式入库确认和批量结果展示。
+- 真实测试结果：
+  - `cd apps/api; pytest -q tests/test_phase4_review_publish_coverage.py`：6 passed, 1 skipped（SQLite 并发写限制）
+  - PostgreSQL 临时库并发发布测试：1 passed
+  - `cd apps/api; pytest -q tests/test_phase1_ai_generation_tasks.py tests/test_phase2_document_knowledge.py tests/test_phase3_question_generation_validation.py tests/test_phase4_review_publish_coverage.py`：23 passed, 1 skipped
+  - `cd apps/api; pytest -q`：104 passed, 1 skipped（SQLite 并发写限制）
+  - `cd apps/api; ruff check app tests alembic`：All checks passed
+  - `cd apps/admin; npm run build`：PASS，存在既有 Rollup 注释和 chunk size 警告
+- 说明：
+  - Mock Provider 自动化端到端已覆盖候选题、覆盖补齐、审核、发布、题库、组卷和判分。
+  - 甲方真实资料现场人工演示需按 `docs/phase4-demo-script.md` 执行后补充真实数据；当前未伪造人工现场数字。
+- 本阶段未新增开放已知问题。

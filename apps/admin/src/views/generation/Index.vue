@@ -296,7 +296,8 @@
               <el-descriptions-item label="通过">{{ selectedTask.passed_candidate_count }}</el-descriptions-item>
               <el-descriptions-item label="失败">{{ selectedTask.failed_candidate_count }}</el-descriptions-item>
             </el-descriptions>
-            <el-table v-loading="loadingCandidates" :data="candidates" border>
+            <el-table v-loading="loadingCandidates" :data="candidates" border @selection-change="onCandidateSelectionChange">
+              <el-table-column type="selection" width="45" />
               <el-table-column type="expand">
                 <template #default="{ row }">
                   <div class="candidate-detail">
@@ -331,6 +332,13 @@
                       <span v-for="change in record.changes" :key="change.field">
                         {{ change.field }}：{{ change.before }} → {{ change.after }}
                       </span>
+                    </div>
+                    <div class="section-title">重复检测</div>
+                    <el-tag :type="duplicateTag(row.duplicate_check_result?.maxLevel)">
+                      {{ row.duplicate_check_result?.maxLevel || '未发现阻塞重复' }}
+                    </el-tag>
+                    <div v-for="item in row.duplicate_check_result?.matches || []" :key="`${item.targetType}-${item.targetId}`" class="issue-line">
+                      {{ item.level }} · {{ item.targetType }} · {{ item.reason }}
                     </div>
                   </div>
                 </template>
@@ -367,6 +375,100 @@
                     :disabled="!repairHistory(row).length"
                     @click="openCandidateCompare(row)"
                   />
+                  <el-button :icon="Edit" circle text title="编辑候选题" :disabled="row.status === 'PUBLISHED'" @click="openCandidateEdit(row)" />
+                  <el-button :icon="Check" circle text title="批准" :disabled="row.status !== 'PENDING_REVIEW' || row.validation_status !== 'PASSED'" @click="approveCandidate(row)" />
+                  <el-button :icon="CircleClose" circle text title="驳回" :disabled="row.status === 'PUBLISHED'" @click="openRejectDialog(row)" />
+                  <el-button :icon="MagicStick" circle text title="重新生成" @click="regenerateCandidate(row)" />
+                  <el-button :icon="Upload" circle text title="正式入库" :disabled="row.status !== 'APPROVED'" @click="publishCandidate(row)" />
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane label="覆盖情况" name="coverage">
+            <div class="coverage-grid" v-if="coverageSummary">
+              <div class="coverage-card">
+                <strong>确认考点</strong>
+                <span>{{ coverageSummary.confirmedKnowledgePointCount }}</span>
+              </div>
+              <div class="coverage-card">
+                <strong>自动校验覆盖</strong>
+                <span>{{ coverageSummary.validatedCoveredCount }} / {{ coverageSummary.confirmedKnowledgePointCount }}</span>
+                <el-progress :percentage="ratePercent(coverageSummary.validatedCoverageRate)" />
+              </div>
+              <div class="coverage-card">
+                <strong>人工审核覆盖</strong>
+                <span>{{ coverageSummary.approvedCoveredCount }} / {{ coverageSummary.confirmedKnowledgePointCount }}</span>
+                <el-progress :percentage="ratePercent(coverageSummary.approvedCoverageRate)" />
+              </div>
+              <div class="coverage-card">
+                <strong>正式入库覆盖</strong>
+                <span>{{ coverageSummary.publishedCoveredCount }} / {{ coverageSummary.confirmedKnowledgePointCount }}</span>
+                <el-progress :percentage="ratePercent(coverageSummary.publishedCoverageRate)" />
+              </div>
+            </div>
+            <div class="inline-actions">
+              <el-select v-model="coverageFilters.coverage_status" clearable placeholder="覆盖状态" @change="loadCoveragePoints">
+                <el-option label="未覆盖" value="UNCOVERED" />
+                <el-option label="已生成" value="CANDIDATE_GENERATED" />
+                <el-option label="校验失败" value="VALIDATION_FAILED" />
+                <el-option label="待审核" value="PENDING_REVIEW" />
+                <el-option label="已批准" value="APPROVED" />
+                <el-option label="已入库" value="PUBLISHED" />
+              </el-select>
+              <el-input v-model="coverageFilters.keyword" clearable placeholder="搜索来源或考点" @change="loadCoveragePoints" />
+              <el-button :icon="Refresh" :loading="loadingCoverage" @click="loadCoverage">刷新覆盖</el-button>
+              <el-button type="primary" :icon="MagicStick" :loading="generatingMissing" @click="generateMissingCandidates">为未覆盖考点补题</el-button>
+            </div>
+            <el-table v-loading="loadingCoverage" :data="coveragePoints" border @selection-change="onCoverageSelectionChange">
+              <el-table-column type="selection" width="45" />
+              <el-table-column prop="coverageStatus" label="覆盖状态" width="140" />
+              <el-table-column label="考点" min-width="220" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.knowledgePoint.knowledge_text }}</template>
+              </el-table-column>
+              <el-table-column label="来源" min-width="220" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.knowledgePoint.source_text }}</template>
+              </el-table-column>
+              <el-table-column label="候选题" width="120">
+                <template #default="{ row }">{{ row.candidateIds.length }}</template>
+              </el-table-column>
+              <el-table-column label="正式题" width="120">
+                <template #default="{ row }">{{ row.publishedQuestionIds.length }}</template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <el-tab-pane label="审核与入库" name="review">
+            <el-alert
+              class="task-alert"
+              type="info"
+              :closable="false"
+              show-icon
+              title="发布后题目将进入原有题库，并可被组卷和考试功能使用。"
+            />
+            <div class="inline-actions">
+              <el-button type="success" :disabled="!selectedCandidateRows.length" @click="batchApproveCandidates">批量批准</el-button>
+              <el-button type="warning" :disabled="!selectedCandidateRows.length" @click="openBatchRejectDialog">批量驳回</el-button>
+              <el-button type="primary" :disabled="!selectedCandidateRows.length" @click="confirmBatchPublish">批量正式入库</el-button>
+            </div>
+            <el-descriptions :column="4" border class="candidate-counts">
+              <el-descriptions-item label="候选题">{{ selectedTask?.total_candidate_count || 0 }}</el-descriptions-item>
+              <el-descriptions-item label="校验通过">{{ selectedTask?.passed_candidate_count || 0 }}</el-descriptions-item>
+              <el-descriptions-item label="正式入库">{{ coverageSummary?.publishedCoveredCount || 0 }}</el-descriptions-item>
+              <el-descriptions-item label="任务状态">{{ selectedTask?.status || '-' }}</el-descriptions-item>
+            </el-descriptions>
+            <el-table :data="candidates" border @selection-change="onCandidateSelectionChange">
+              <el-table-column type="selection" width="45" />
+              <el-table-column prop="stem" label="题干" min-width="260" show-overflow-tooltip />
+              <el-table-column prop="status" label="状态" width="130" />
+              <el-table-column prop="validation_status" label="校验" width="110" />
+              <el-table-column prop="content_version" label="版本" width="80" />
+              <el-table-column prop="published_question_id" label="正式题ID" min-width="180" show-overflow-tooltip />
+              <el-table-column label="操作" width="230" align="center">
+                <template #default="{ row }">
+                  <el-button size="small" @click="openCandidateEdit(row)">编辑</el-button>
+                  <el-button size="small" type="success" :disabled="row.status !== 'PENDING_REVIEW'" @click="approveCandidate(row)">批准</el-button>
+                  <el-button size="small" type="primary" :disabled="row.status !== 'APPROVED'" @click="publishCandidate(row)">入库</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -446,6 +548,70 @@
         </template>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="candidateEditVisible" title="编辑候选题" width="760px">
+      <el-form :model="candidateForm" label-width="90px">
+        <el-form-item label="题型">
+          <el-select v-model="candidateForm.question_type">
+            <el-option label="二选一单选" value="single_choice" />
+            <el-option label="四选二多选" value="multiple_choice" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="题干"><el-input v-model="candidateForm.stem" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item label="选项">
+          <div class="candidate-option-editor">
+            <div v-for="(option, index) in candidateForm.options" :key="option.key || index" class="candidate-option-row">
+              <el-input v-model="option.key" class="option-key-input" />
+              <el-input v-model="option.content" />
+              <el-checkbox v-model="option.correct" @change="syncCandidateAnswers">正确</el-checkbox>
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item label="关联考点">
+          <el-select v-model="candidateForm.knowledge_point_ids" multiple filterable collapse-tags>
+            <el-option v-for="item in confirmedKnowledgePoints" :key="item.id" :label="item.knowledge_text" :value="item.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="candidateEditVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveCandidateEdit">保存并使校验失效</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="rejectVisible" title="驳回候选题" width="560px">
+      <el-form :model="rejectForm" label-width="90px">
+        <el-form-item label="原因类型">
+          <el-select v-model="rejectForm.rejectionCode">
+            <el-option label="题干不清晰" value="STEM_UNCLEAR" />
+            <el-option label="正确答案不准确" value="ANSWER_INACCURATE" />
+            <el-option label="错误选项不合适" value="DISTRACTOR_BAD" />
+            <el-option label="来源依据不足" value="EVIDENCE_INSUFFICIENT" />
+            <el-option label="与现有题目重复" value="DUPLICATE" />
+            <el-option label="其他" value="OTHER" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="说明"><el-input v-model="rejectForm.rejectionReason" type="textarea" :rows="4" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="rejectVisible = false">取消</el-button>
+        <el-button type="warning" @click="submitReject">确认驳回</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="batchResultVisible" title="批量操作结果" width="760px">
+      <el-descriptions v-if="batchResult" :column="2" border>
+        <el-descriptions-item label="成功">{{ batchResult.successCount }}</el-descriptions-item>
+        <el-descriptions-item label="失败">{{ batchResult.failedCount }}</el-descriptions-item>
+      </el-descriptions>
+      <el-table :data="batchResult?.items || []" border>
+        <el-table-column prop="candidateId" label="候选题ID" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="success" label="结果" width="90">
+          <template #default="{ row }"><el-tag :type="row.success ? 'success' : 'danger'">{{ row.success ? '成功' : '失败' }}</el-tag></template>
+        </el-table-column>
+        <el-table-column prop="reason" label="原因" min-width="220" show-overflow-tooltip />
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
@@ -456,24 +622,35 @@ import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
   createQuestionGenerationTask,
+  approveQuestionGenerationTaskCandidate,
+  batchApproveQuestionGenerationTaskCandidates,
+  batchPublishQuestionGenerationTaskCandidates,
+  batchRejectQuestionGenerationTaskCandidates,
   confirmQuestionGenerationTaskKnowledgePoint,
   deleteQuestionGenerationTaskKnowledgePoint,
   disableQuestionGenerationTaskKnowledgePoint,
+  editQuestionGenerationTaskCandidate,
   extractQuestionGenerationTaskKnowledgePoints,
+  generateMissingQuestionGenerationTaskCandidates,
   generateQuestionGenerationTaskCandidates,
   generateFromDocuments,
+  getQuestionGenerationTaskCoverage,
   getQuestionGenerationTask,
   getQuestionGenerationTaskDocumentPage,
   listQuestionGenerationTaskDocumentPages,
   listQuestionGenerationTaskDocuments,
   listQuestionGenerationTaskCandidates,
+  listQuestionGenerationTaskCoveragePoints,
   listQuestionGenerationTaskKnowledgePoints,
   listQuestionGenerationTasks,
   listTrainingDocuments,
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
   parseQuestionGenerationTaskDocument,
+  publishQuestionGenerationTaskCandidate,
+  regenerateQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
+  rejectQuestionGenerationTaskCandidateReview,
   splitQuestionGenerationTaskKnowledgePoint,
   updateQuestionGenerationTaskKnowledgePoint,
   uploadQuestionGenerationTaskDocument,
@@ -491,7 +668,9 @@ const loadingCandidates = ref(false)
 const loadingDocuments = ref(false)
 const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
+const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
+const generatingMissing = ref(false)
 const validatingCandidateId = ref('')
 const repairingCandidateId = ref('')
 const candidatePollingActive = ref(false)
@@ -499,6 +678,8 @@ const candidatePollingTimer = ref(null)
 const taskWorkshopId = ref('')
 const tasks = ref([])
 const candidates = ref([])
+const coverageSummary = ref(null)
+const coveragePoints = ref([])
 const taskDocuments = ref([])
 const documentPages = ref([])
 const knowledgePoints = ref([])
@@ -507,6 +688,8 @@ const selectedDocument = ref(null)
 const selectedPage = ref(null)
 const selectedKnowledge = ref(null)
 const selectedKnowledgeRows = ref([])
+const selectedCandidateRows = ref([])
+const selectedCoverageRows = ref([])
 const detailVisible = ref(false)
 const detailTab = ref('documents')
 const uploadingDocument = ref(false)
@@ -516,7 +699,14 @@ const knowledgeEditVisible = ref(false)
 const splitVisible = ref(false)
 const mergeVisible = ref(false)
 const candidateCompareVisible = ref(false)
+const candidateEditVisible = ref(false)
+const rejectVisible = ref(false)
+const batchResultVisible = ref(false)
 const candidateCompareRow = ref(null)
+const candidateEditRow = ref(null)
+const rejectRow = ref(null)
+const batchRejectMode = ref(false)
+const batchResult = ref(null)
 const splitText = ref('')
 const mergeText = ref('')
 const candidateOptionCount = ref(2)
@@ -524,6 +714,7 @@ const candidateKnowledgePointIds = ref([])
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
 const knowledgeFilters = reactive({ document_id: '', status: '', keyword: '' })
+const coverageFilters = reactive({ coverage_status: '', keyword: '' })
 const knowledgeForm = reactive({
   category: '',
   inspection_object: '',
@@ -531,6 +722,18 @@ const knowledgeForm = reactive({
   standard: '',
   knowledge_text: '',
   source_text: '',
+})
+const candidateForm = reactive({
+  question_type: 'single_choice',
+  stem: '',
+  options: [],
+  correct_answers: [],
+  knowledge_point_ids: [],
+  source_evidence: [],
+})
+const rejectForm = reactive({
+  rejectionCode: 'OTHER',
+  rejectionReason: '',
 })
 
 const typeOptions = [
@@ -698,7 +901,7 @@ async function openTask(task) {
   selectedPage.value = null
   loadingCandidates.value = true
   try {
-    await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgePoints()])
+    await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgePoints(), loadCoverage()])
     if (isCandidateTaskRunning(selectedTask.value?.status)) {
       startCandidatePolling()
     }
@@ -722,7 +925,7 @@ async function refreshSelectedTask() {
 }
 
 async function refreshCandidatePanel() {
-  await Promise.all([refreshSelectedTask(), loadCandidates()])
+  await Promise.all([refreshSelectedTask(), loadCandidates(), loadCoverage()])
 }
 
 async function generateCandidates() {
@@ -761,6 +964,183 @@ async function repairCandidate(row) {
   } finally {
     repairingCandidateId.value = ''
   }
+}
+
+function onCandidateSelectionChange(rows) {
+  selectedCandidateRows.value = rows
+}
+
+function onCoverageSelectionChange(rows) {
+  selectedCoverageRows.value = rows
+}
+
+function ratePercent(value) {
+  return Math.round((Number(value) || 0) * 100)
+}
+
+function duplicateTag(level) {
+  if (['EXACT_DUPLICATE', 'NEAR_DUPLICATE'].includes(level)) return 'danger'
+  if (level === 'POSSIBLE_DUPLICATE') return 'warning'
+  return 'success'
+}
+
+async function loadCoverage() {
+  if (!selectedTask.value) return
+  loadingCoverage.value = true
+  try {
+    const [summary] = await Promise.all([
+      getQuestionGenerationTaskCoverage(selectedTask.value.id),
+      loadCoveragePoints(),
+    ])
+    coverageSummary.value = summary.data
+  } finally {
+    loadingCoverage.value = false
+  }
+}
+
+async function loadCoveragePoints() {
+  if (!selectedTask.value) return
+  const res = await listQuestionGenerationTaskCoveragePoints(selectedTask.value.id, {
+    page: 1,
+    page_size: 100,
+    coverage_status: coverageFilters.coverage_status || undefined,
+    keyword: coverageFilters.keyword || undefined,
+  })
+  coveragePoints.value = res.data.items || []
+}
+
+async function generateMissingCandidates() {
+  if (!selectedTask.value) return
+  generatingMissing.value = true
+  try {
+    await generateMissingQuestionGenerationTaskCandidates(selectedTask.value.id, {
+      knowledgePointIds: selectedCoverageRows.value.map(row => row.knowledgePoint.id),
+      optionCount: candidateOptionCount.value,
+      force: false,
+    })
+    ElMessage.success('已为未覆盖考点发起补题')
+    await refreshCandidatePanel()
+  } finally {
+    generatingMissing.value = false
+  }
+}
+
+function openCandidateEdit(row) {
+  candidateEditRow.value = row
+  candidateForm.question_type = row.question_type
+  candidateForm.stem = row.stem
+  candidateForm.options = (row.options || []).map(option => ({
+    key: option.key,
+    content: option.content || option.text || '',
+    correct: Boolean(option.correct),
+    knowledgePointId: option.knowledgePointId || option.knowledge_point_id || null,
+  }))
+  candidateForm.correct_answers = [...(row.correct_answers || [])]
+  candidateForm.knowledge_point_ids = [...(row.knowledge_point_ids || [])]
+  candidateForm.source_evidence = [...(row.source_evidence || [])]
+  candidateEditVisible.value = true
+}
+
+function syncCandidateAnswers() {
+  candidateForm.correct_answers = candidateForm.options.filter(option => option.correct).map(option => option.key)
+}
+
+async function saveCandidateEdit() {
+  if (!selectedTask.value || !candidateEditRow.value) return
+  syncCandidateAnswers()
+  await editQuestionGenerationTaskCandidate(selectedTask.value.id, candidateEditRow.value.id, {
+    question_type: candidateForm.question_type,
+    stem: candidateForm.stem,
+    options: candidateForm.options,
+    correct_answers: candidateForm.correct_answers,
+    knowledge_point_ids: candidateForm.knowledge_point_ids,
+    source_evidence: candidateForm.source_evidence,
+  })
+  candidateEditVisible.value = false
+  ElMessage.success('候选题已保存，需重新校验后才能批准')
+  await refreshCandidatePanel()
+}
+
+async function approveCandidate(row) {
+  await approveQuestionGenerationTaskCandidate(selectedTask.value.id, row.id, { comment: '人工审核通过' })
+  ElMessage.success('候选题已批准')
+  await refreshCandidatePanel()
+}
+
+function openRejectDialog(row) {
+  rejectRow.value = row
+  batchRejectMode.value = false
+  rejectForm.rejectionCode = 'OTHER'
+  rejectForm.rejectionReason = ''
+  rejectVisible.value = true
+}
+
+function openBatchRejectDialog() {
+  batchRejectMode.value = true
+  rejectRow.value = null
+  rejectForm.rejectionCode = 'OTHER'
+  rejectForm.rejectionReason = ''
+  rejectVisible.value = true
+}
+
+async function submitReject() {
+  if (!selectedTask.value) return
+  if (batchRejectMode.value) {
+    const res = await batchRejectQuestionGenerationTaskCandidates(selectedTask.value.id, {
+      candidateIds: selectedCandidateRows.value.map(row => row.id),
+      rejectionCode: rejectForm.rejectionCode,
+      rejectionReason: rejectForm.rejectionReason,
+    })
+    showBatchResult(res.data)
+  } else if (rejectRow.value) {
+    await rejectQuestionGenerationTaskCandidateReview(selectedTask.value.id, rejectRow.value.id, {
+      rejectionCode: rejectForm.rejectionCode,
+      rejectionReason: rejectForm.rejectionReason,
+    })
+    ElMessage.success('候选题已驳回')
+  }
+  rejectVisible.value = false
+  await refreshCandidatePanel()
+}
+
+async function publishCandidate(row) {
+  await publishQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
+  ElMessage.success('候选题已写入正式题库')
+  await refreshCandidatePanel()
+}
+
+async function regenerateCandidate(row) {
+  await regenerateQuestionGenerationTaskCandidate(selectedTask.value.id, row.id, { reason: '人工审核重新生成' })
+  ElMessage.success('已基于原考点重新生成候选题')
+  await refreshCandidatePanel()
+}
+
+async function batchApproveCandidates() {
+  const res = await batchApproveQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: selectedCandidateRows.value.map(row => row.id),
+    comment: '批量人工审核通过',
+  })
+  showBatchResult(res.data)
+  await refreshCandidatePanel()
+}
+
+async function confirmBatchPublish() {
+  const rows = selectedCandidateRows.value
+  const single = rows.filter(row => row.question_type === 'single_choice').length
+  const multiple = rows.filter(row => row.question_type === 'multiple_choice').length
+  const covered = new Set(rows.flatMap(row => row.knowledge_point_ids || [])).size
+  const message = `即将写入正式题库：题目数量 ${rows.length}，单选题 ${single}，多选题 ${multiple}，覆盖考点 ${covered}。发布后题目将进入原有题库，并可被组卷和考试功能使用。`
+  if (!window.confirm(message)) return
+  const res = await batchPublishQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: rows.map(row => row.id),
+  })
+  showBatchResult(res.data)
+  await refreshCandidatePanel()
+}
+
+function showBatchResult(data) {
+  batchResult.value = data
+  batchResultVisible.value = true
 }
 
 function validationGroups(row) {

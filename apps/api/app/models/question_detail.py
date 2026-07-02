@@ -1,6 +1,6 @@
 """Normalized question options and accepted answers."""
 
-from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -19,6 +19,7 @@ class QuestionOption(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, B
     option_key: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_correct: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class QuestionAcceptedAnswer(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):

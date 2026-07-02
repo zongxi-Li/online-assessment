@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -166,7 +166,7 @@ class GeneratedQuestionCandidate(TimestampMixin, TenantMixin, AuditMixin, SoftDe
     options: Mapped[str] = mapped_column(Text, default="[]")
     correct_answers: Mapped[str] = mapped_column(Text, default="[]")
     status: Mapped[str] = mapped_column(String(30), default="DRAFT")
-    # DRAFT / VALIDATING / PENDING_REVIEW / APPROVED / REJECTED / FAILED
+    # DRAFT / VALIDATING / PENDING_REVIEW / APPROVED / REJECTED / FAILED / PUBLISHED
     validation_status: Mapped[str] = mapped_column(String(30), default="PENDING")
     validation_result: Mapped[str] = mapped_column(Text, default="{}")
     generation_attempts: Mapped[int] = mapped_column(Integer, default=0)
@@ -177,6 +177,61 @@ class GeneratedQuestionCandidate(TimestampMixin, TenantMixin, AuditMixin, SoftDe
     model_metadata: Mapped[str] = mapped_column(Text, default="{}")
     generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    content_version: Mapped[int] = mapped_column(Integer, default=1)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    validated_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rejected_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_candidate_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("generated_question_candidates.id"), nullable=True
+    )
+    regeneration_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    published_question_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("questions.id"), nullable=True)
+    published_question_version_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("question_versions.id"), nullable=True
+    )
+    published_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duplicate_check_result: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class QuestionDocumentAiSource(TimestampMixin, TenantMixin, Base):
+    """Immutable source trace from a published document-AI candidate to formal question."""
+
+    __tablename__ = "question_document_ai_sources"
+    __table_args__ = (
+        UniqueConstraint("candidate_id", "knowledge_point_id", name="uq_question_document_ai_sources_candidate_kp"),
+        UniqueConstraint("question_id", "knowledge_point_id", name="uq_question_document_ai_sources_question_kp"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("questions.id"), index=True, nullable=False)
+    question_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("question_versions.id"), index=True, nullable=False
+    )
+    candidate_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("generated_question_candidates.id"), index=True, nullable=False
+    )
+    generation_task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("question_generation_tasks.id"), index=True, nullable=False
+    )
+    knowledge_point_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("document_knowledge_points.id"), index=True, nullable=False
+    )
+    document_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=True)
+    page_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("document_pages.id"), nullable=True)
+    region_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("document_regions.id"), nullable=True)
+    source_text_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+    source_locator_snapshot: Mapped[str] = mapped_column(Text, default="{}")
+    knowledge_point_snapshot: Mapped[str] = mapped_column(Text, default="{}")
+    candidate_snapshot: Mapped[str] = mapped_column(Text, default="{}")
+    published_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
 
 
 class StyleProfile(TimestampMixin, TenantMixin, Base):

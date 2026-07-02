@@ -22,6 +22,7 @@ from app.models.operations import PaperQuestion, QuestionResult
 from app.models.question import (
     GeneratedQuestionCandidate,
     Question,
+    QuestionDocumentAiSource,
     QuestionGenerationTask,
     QuestionReview,
     QuestionVersion,
@@ -43,6 +44,17 @@ from app.services.candidate_generation_service import (
     QuestionCandidateGenerationService,
     QuestionCandidateValidationOrchestrator,
     recalculate_generation_task_counts,
+)
+from app.services.candidate_review_publish_service import (
+    CandidatePublishService,
+    CandidateReviewService,
+    KnowledgePointCoverageService,
+    QuestionDuplicateDetectionService,
+    batch_result,
+    candidate_out,
+    compute_candidate_content_hash,
+    ensure_candidate_hash,
+    json_loads,
 )
 from app.services.question_service import (
     get_current_question_version,
@@ -66,6 +78,54 @@ class CandidateGenerationRequest(BaseModel):
         return value
 
 
+class CoverageGenerateMissingRequest(BaseModel):
+    knowledgePointIds: list[str] = Field(default_factory=list)
+    optionCount: int = 2
+    force: bool = False
+
+    @field_validator("optionCount")
+    @classmethod
+    def validate_option_count(cls, value: int) -> int:
+        if value not in {2, 4}:
+            raise ValueError("optionCount 仅允许 2 或 4")
+        return value
+
+
+class CandidateEditRequest(BaseModel):
+    question_type: str | None = None
+    stem: str | None = None
+    options: list[dict] | None = None
+    correct_answers: list[str] | None = None
+    knowledge_point_ids: list[str] | None = None
+    source_evidence: list[dict] | None = None
+
+
+class CandidateApproveRequest(BaseModel):
+    comment: str | None = None
+    allowPossibleDuplicate: bool = True
+
+
+class CandidateRejectRequest(BaseModel):
+    rejectionCode: str = "OTHER"
+    rejectionReason: str
+
+
+class CandidateRegenerateRequest(BaseModel):
+    reason: str | None = None
+
+
+class BatchCandidateIdsRequest(BaseModel):
+    candidateIds: list[str] = Field(min_length=1)
+    comment: str | None = None
+    allowPossibleDuplicate: bool = True
+
+
+class BatchRejectRequest(BaseModel):
+    candidateIds: list[str] = Field(min_length=1)
+    rejectionCode: str = "OTHER"
+    rejectionReason: str
+
+
 async def question_to_out(db: AsyncSession, q: Question) -> dict:
     d = QuestionOut.model_validate(q).model_dump()
     d["status"] = q.status.lower()
@@ -83,32 +143,6 @@ def generation_task_to_out(task: QuestionGenerationTask) -> dict:
     data = QuestionGenerationTaskOut.model_validate(task).model_dump()
     data["metadata"] = parse_json_value(task.metadata_json, {})
     return data
-
-
-def candidate_to_out(candidate: GeneratedQuestionCandidate) -> dict:
-    values = candidate.__dict__
-    return {
-        "id": candidate.id,
-        "generation_task_id": candidate.generation_task_id,
-        "source_document_id": candidate.source_document_id,
-        "question_type": candidate.question_type,
-        "stem": candidate.stem,
-        "options": parse_json_value(candidate.options, []),
-        "correct_answers": parse_json_value(candidate.correct_answers, []),
-        "status": candidate.status,
-        "validation_status": candidate.validation_status,
-        "validation_result": parse_json_value(candidate.validation_result, {}),
-        "generation_attempts": candidate.generation_attempts,
-        "knowledge_point_ids": parse_json_value(candidate.knowledge_point_ids, []),
-        "source_evidence": parse_json_value(candidate.source_evidence, []),
-        "generation_prompt_version": candidate.generation_prompt_version,
-        "review_prompt_version": candidate.review_prompt_version,
-        "model_metadata": parse_json_value(candidate.model_metadata, {}),
-        "generated_at": values.get("generated_at"),
-        "validated_at": values.get("validated_at"),
-        "created_at": values.get("created_at"),
-        "updated_at": values.get("updated_at"),
-    }
 
 
 async def get_scoped_generation_task(db: AsyncSession, user: CurrentUser, task_id: str) -> QuestionGenerationTask:
@@ -605,7 +639,12 @@ async def generate_generation_task_candidates(
         )
         await db.flush()
         await db.refresh(task)
-        return success({"task": generation_task_to_out(task), "created": [candidate_to_out(row) for row in created]})
+        for row in created:
+            ensure_candidate_hash(row)
+            if row.validation_status == "PASSED":
+                row.validated_content_hash = row.content_hash
+            await QuestionDuplicateDetectionService().check(db, row)
+        return success({"task": generation_task_to_out(task), "created": [candidate_out(row) for row in created]})
 
     task.status = "PROCESSING"
     task.stage = "candidate_generation_queued"
@@ -641,7 +680,9 @@ async def list_generation_task_candidates(
             query.order_by(GeneratedQuestionCandidate.created_at.desc()).offset((page - 1) * page_size).limit(page_size)
         )
     ).scalars().all()
-    return success(paginate([candidate_to_out(row) for row in rows], total, page, page_size))
+    for row in rows:
+        ensure_candidate_hash(row)
+    return success(paginate([candidate_out(row) for row in rows], total, page, page_size))
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates")
@@ -688,7 +729,8 @@ async def create_generation_task_candidate(
         candidate.id,
         after={"generation_task_id": task.id, "status": candidate.status, "validation_status": candidate.validation_status},
     )
-    return success(candidate_to_out(candidate))
+    candidate.content_hash = compute_candidate_content_hash(candidate)
+    return success(candidate_out(candidate))
 
 
 @router.get("/question-generation-tasks/{task_id}/candidates/{candidate_id}")
@@ -700,7 +742,9 @@ async def get_generation_task_candidate(
 ):
     task = await get_scoped_generation_task(db, user, task_id)
     candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
-    return success(candidate_to_out(candidate))
+    ensure_candidate_hash(candidate)
+    await QuestionDuplicateDetectionService().check(db, candidate)
+    return success(candidate_out(candidate))
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/validate")
@@ -713,21 +757,11 @@ async def validate_generation_task_candidate(
 ):
     task = await get_scoped_generation_task(db, user, task_id)
     candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
-    before = candidate_to_out(candidate)
-    result = await QuestionCandidateValidationOrchestrator().validate_candidate(db, task, candidate)
+    candidate = await CandidateReviewService().validate(db, task, candidate, user)
     await db.flush()
     await db.refresh(candidate)
     await db.refresh(task)
-    add_audit_log(
-        db,
-        user,
-        "validate",
-        "generated_question_candidate",
-        candidate.id,
-        before={"status": before["status"], "validation_status": before["validation_status"]},
-        after={"status": candidate.status, "validation_status": candidate.validation_status, "issues": result},
-    )
-    return success(candidate_to_out(candidate))
+    return success(candidate_out(candidate))
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/repair")
@@ -740,7 +774,7 @@ async def repair_generation_task_candidate(
 ):
     task = await get_scoped_generation_task(db, user, task_id)
     candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
-    before = candidate_to_out(candidate)
+    before = candidate_out(candidate)
     result = await QuestionCandidateValidationOrchestrator().repair_candidate(db, task, candidate)
     await db.flush()
     await db.refresh(candidate)
@@ -754,7 +788,11 @@ async def repair_generation_task_candidate(
         before={"status": before["status"], "validation_status": before["validation_status"]},
         after={"status": candidate.status, "validation_status": candidate.validation_status, "issues": result},
     )
-    return success(candidate_to_out(candidate))
+    ensure_candidate_hash(candidate)
+    if candidate.validation_status == "PASSED":
+        candidate.validated_content_hash = candidate.content_hash
+    await QuestionDuplicateDetectionService().check(db, candidate)
+    return success(candidate_out(candidate))
 
 
 @router.post("/question-generation-tasks/{task_id}/retry")
@@ -770,6 +808,300 @@ async def retry_generation_task(
         raise HTTPException(status_code=404, detail="出题任务不存在")
     ensure_workshop_access(user, task.workshop_id)
     raise HTTPException(status_code=501, detail="第一阶段不实现重新生成")
+
+
+# ===== 第四阶段：覆盖、审核和入库 =====
+@router.get("/question-generation-tasks/{task_id}/coverage")
+async def get_generation_task_coverage(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    result = await KnowledgePointCoverageService().summary(db, task)
+    add_audit_log(db, user, "query_coverage", "question_generation_task", task.id, after=result)
+    return success(result)
+
+
+@router.get("/question-generation-tasks/{task_id}/coverage/knowledge-points")
+async def list_generation_task_coverage_knowledge_points(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    coverage_status: str | None = None,
+    document_id: str | None = None,
+    page_id: str | None = None,
+    category: str | None = None,
+    inspection_object: str | None = None,
+    keyword: str | None = None,
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    rows = await KnowledgePointCoverageService().matrix(db, task)
+    if coverage_status:
+        rows = [row for row in rows if row["coverageStatus"] == coverage_status.upper()]
+    if document_id:
+        rows = [row for row in rows if row["knowledgePoint"]["document_id"] == document_id]
+    if page_id:
+        rows = [row for row in rows if row["knowledgePoint"]["page_id"] == page_id]
+    if category:
+        rows = [row for row in rows if row["knowledgePoint"]["category"] == category]
+    if inspection_object:
+        rows = [row for row in rows if row["knowledgePoint"]["inspection_object"] == inspection_object]
+    if keyword:
+        rows = [
+            row
+            for row in rows
+            if keyword in (row["knowledgePoint"].get("knowledge_text") or "")
+            or keyword in (row["knowledgePoint"].get("source_text") or "")
+            or keyword in (row["knowledgePoint"].get("standard") or "")
+        ]
+    total = len(rows)
+    start = (page - 1) * page_size
+    return success(paginate(rows[start : start + page_size], total, page, page_size))
+
+
+@router.post("/question-generation-tasks/{task_id}/coverage/generate-missing")
+async def generate_missing_generation_task_candidates(
+    task_id: str,
+    payload: CoverageGenerateMissingRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    result = await KnowledgePointCoverageService().generate_missing(
+        db,
+        task,
+        user.id,
+        knowledge_point_ids=payload.knowledgePointIds or None,
+        option_count=payload.optionCount,
+        force=payload.force,
+    )
+    add_audit_log(db, user, "generate_missing_candidates", "question_generation_task", task.id, after=result)
+    return success(result)
+
+
+@router.patch("/question-generation-tasks/{task_id}/candidates/{candidate_id}")
+async def edit_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    payload: CandidateEditRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.edit"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    fields = {key: value for key, value in payload.model_dump().items() if value is not None}
+    if not fields:
+        raise HTTPException(status_code=422, detail="没有可更新字段")
+    candidate = await CandidateReviewService().edit(db, task, candidate, user, fields)
+    await db.flush()
+    return success(candidate_out(candidate))
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/approve")
+async def approve_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    payload: CandidateApproveRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    candidate = await CandidateReviewService().approve(
+        db,
+        task,
+        candidate,
+        user,
+        payload.comment,
+        allow_possible_duplicate=payload.allowPossibleDuplicate,
+    )
+    await db.flush()
+    return success(candidate_out(candidate))
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/reject")
+async def reject_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    payload: CandidateRejectRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    candidate = await CandidateReviewService().reject(
+        db,
+        task,
+        candidate,
+        user,
+        rejection_code=payload.rejectionCode,
+        rejection_reason=payload.rejectionReason,
+    )
+    await db.flush()
+    return success(candidate_out(candidate))
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/regenerate")
+async def regenerate_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    payload: CandidateRegenerateRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    created = await CandidateReviewService().regenerate(db, task, candidate, user, reason=payload.reason)
+    await db.flush()
+    return success({"created": [candidate_out(row) for row in created]})
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/publish")
+async def publish_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.publish"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    result = await CandidatePublishService().publish(db, task, candidate, user)
+    await db.flush()
+    return success(result)
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/batch-approve")
+async def batch_approve_generation_task_candidates(
+    task_id: str,
+    payload: BatchCandidateIdsRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+
+    async def handle(candidate_id: str):
+        candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+        approved = await CandidateReviewService().approve(
+            db,
+            task,
+            candidate,
+            user,
+            payload.comment,
+            allow_possible_duplicate=payload.allowPossibleDuplicate,
+        )
+        await db.flush()
+        return candidate_out(approved)
+
+    result = await batch_result(payload.candidateIds, handle)
+    add_audit_log(db, user, "batch_approve", "question_generation_task", task.id, after=result)
+    return success(result)
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/batch-reject")
+async def batch_reject_generation_task_candidates(
+    task_id: str,
+    payload: BatchRejectRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+
+    async def handle(candidate_id: str):
+        candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+        rejected = await CandidateReviewService().reject(
+            db,
+            task,
+            candidate,
+            user,
+            rejection_code=payload.rejectionCode,
+            rejection_reason=payload.rejectionReason,
+        )
+        await db.flush()
+        return candidate_out(rejected)
+
+    result = await batch_result(payload.candidateIds, handle)
+    add_audit_log(db, user, "batch_reject", "question_generation_task", task.id, after=result)
+    return success(result)
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/batch-publish")
+async def batch_publish_generation_task_candidates(
+    task_id: str,
+    payload: BatchCandidateIdsRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.publish"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+
+    async def handle(candidate_id: str):
+        candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+        result = await CandidatePublishService().publish(db, task, candidate, user)
+        await db.flush()
+        return result
+
+    result = await batch_result(payload.candidateIds, handle)
+    add_audit_log(db, user, "batch_publish", "question_generation_task", task.id, after=result)
+    return success(result)
+
+
+@router.get("/questions/{question_id}/document-ai-source")
+async def get_question_document_ai_source(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    question = await db.scalar(
+        select(Question).where(
+            Question.id == question_id,
+            Question.tenant_id == user.tenant_id,
+            Question.deleted_at.is_(None),
+        )
+    )
+    if question is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, question.workshop_id)
+    rows = (
+        await db.scalars(
+            select(QuestionDocumentAiSource).where(
+                QuestionDocumentAiSource.question_id == question.id,
+                QuestionDocumentAiSource.tenant_id == user.tenant_id,
+            )
+        )
+    ).all()
+    result = {
+        "question": {"id": question.id, "source": question.source, "source_task_id": question.source_task_id},
+        "sources": [
+            {
+                "id": row.id,
+                "candidate_id": row.candidate_id,
+                "generation_task_id": row.generation_task_id,
+                "knowledge_point_id": row.knowledge_point_id,
+                "document_id": row.document_id,
+                "page_id": row.page_id,
+                "region_id": row.region_id,
+                "source_text_snapshot": row.source_text_snapshot,
+                "source_locator_snapshot": json_loads(row.source_locator_snapshot, {}),
+                "knowledge_point_snapshot": json_loads(row.knowledge_point_snapshot, {}),
+                "candidate_snapshot": json_loads(row.candidate_snapshot, {}),
+                "created_at": row.created_at,
+            }
+            for row in rows
+        ],
+    }
+    add_audit_log(db, user, "view_document_ai_source", "question", question.id, after={"source_count": len(rows)})
+    return success(result)
 
 
 # ===== 风格校准 =====

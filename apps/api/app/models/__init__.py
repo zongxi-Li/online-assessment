@@ -38,6 +38,7 @@ from app.models.platform import AuditLog, FileRecord, Notification, SystemConfig
 from app.models.question import (
     GeneratedQuestionCandidate,
     Question,
+    QuestionDocumentAiSource,
     QuestionGenerationTask,
     QuestionReview,
     QuestionVersion,
@@ -86,6 +87,7 @@ __all__ = [
     "QuestionReview",
     "QuestionGenerationTask",
     "GeneratedQuestionCandidate",
+    "QuestionDocumentAiSource",
     "StyleProfile",
     "StyleProfileVersion",
     # paper
