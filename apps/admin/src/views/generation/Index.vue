@@ -288,7 +288,8 @@
               >
                 生成候选题
               </el-button>
-              <el-button :icon="Refresh" :loading="loadingCandidates" @click="loadCandidates">刷新</el-button>
+              <el-button :icon="Refresh" :loading="loadingCandidates" @click="refreshCandidatePanel">刷新</el-button>
+              <el-tag v-if="candidatePollingActive" type="warning" effect="plain">正在等待生成/校验完成，完成后自动刷新</el-tag>
             </div>
             <el-descriptions v-if="selectedTask" :column="3" border class="candidate-counts">
               <el-descriptions-item label="候选题总数">{{ selectedTask.total_candidate_count }}</el-descriptions-item>
@@ -339,7 +340,7 @@
               <el-table-column prop="status" label="状态" width="140" />
               <el-table-column prop="validation_status" label="校验" width="120" />
               <el-table-column prop="generation_attempts" label="尝试" width="90" />
-              <el-table-column label="操作" width="150" align="center">
+              <el-table-column label="操作" width="190" align="center">
                 <template #default="{ row }">
                   <el-button
                     :icon="Refresh"
@@ -357,6 +358,14 @@
                     :disabled="row.validation_status !== 'FAILED' || row.generation_attempts >= 3"
                     :loading="repairingCandidateId === row.id"
                     @click="repairCandidate(row)"
+                  />
+                  <el-button
+                    :icon="DataAnalysis"
+                    circle
+                    text
+                    title="历史对比"
+                    :disabled="!repairHistory(row).length"
+                    @click="openCandidateCompare(row)"
                   />
                 </template>
               </el-table-column>
@@ -396,12 +405,53 @@
         <el-button type="primary" @click="mergeKnowledge">合并</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="candidateCompareVisible" title="历史对比" width="820px">
+      <template v-if="candidateCompareRow">
+        <el-alert
+          class="task-alert"
+          type="info"
+          :closable="false"
+          show-icon
+          title="历史对比仅展示候选题修复前后的变化，题目尚未进入正式题库。"
+        />
+        <el-empty v-if="!repairHistory(candidateCompareRow).length" description="暂无历史对比记录" />
+        <template v-else>
+          <div v-for="record in repairHistory(candidateCompareRow)" :key="record.attempt" class="compare-record">
+            <div class="section-title">第{{ record.attempt }}次修复 · {{ formatDate(record.repairedAt) }}</div>
+            <el-table :data="record.changes || []" border size="small">
+              <el-table-column prop="field" label="字段" width="150" />
+              <el-table-column label="修复前" min-width="220">
+                <template #default="{ row: change }">{{ formatCompareValue(change.before) }}</template>
+              </el-table-column>
+              <el-table-column label="修复后" min-width="220">
+                <template #default="{ row: change }">{{ formatCompareValue(change.after) }}</template>
+              </el-table-column>
+            </el-table>
+            <div v-if="record.beforeCandidate || record.afterCandidate" class="compare-snapshots">
+              <div class="compare-snapshot">
+                <strong>修复前题干</strong>
+                <p>{{ record.beforeCandidate?.stem || '-' }}</p>
+                <strong>修复前选项</strong>
+                <p>{{ optionSummary(record.beforeCandidate) }}</p>
+              </div>
+              <div class="compare-snapshot">
+                <strong>修复后题干</strong>
+                <p>{{ record.afterCandidate?.stem || '-' }}</p>
+                <strong>修复后选项</strong>
+                <p>{{ optionSummary(record.afterCandidate) }}</p>
+              </div>
+            </div>
+          </div>
+        </template>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { Check, CircleClose, Delete, Edit, MagicStick, Plus, Refresh, Upload, View } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { Check, CircleClose, DataAnalysis, Delete, Edit, MagicStick, Plus, Refresh, Upload, View } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
@@ -444,6 +494,8 @@ const loadingKnowledge = ref(false)
 const generatingCandidates = ref(false)
 const validatingCandidateId = ref('')
 const repairingCandidateId = ref('')
+const candidatePollingActive = ref(false)
+const candidatePollingTimer = ref(null)
 const taskWorkshopId = ref('')
 const tasks = ref([])
 const candidates = ref([])
@@ -463,6 +515,8 @@ const parsingDocumentId = ref('')
 const knowledgeEditVisible = ref(false)
 const splitVisible = ref(false)
 const mergeVisible = ref(false)
+const candidateCompareVisible = ref(false)
+const candidateCompareRow = ref(null)
 const splitText = ref('')
 const mergeText = ref('')
 const candidateOptionCount = ref(2)
@@ -515,6 +569,44 @@ const canGenerate = computed(() =>
   && form.question_types.length
   && form.passing_score <= totalScore.value,
 )
+
+function isCandidateTaskRunning(status) {
+  return ['PROCESSING', 'VALIDATING'].includes(status)
+}
+
+function clearCandidatePolling() {
+  if (candidatePollingTimer.value) {
+    clearTimeout(candidatePollingTimer.value)
+    candidatePollingTimer.value = null
+  }
+  candidatePollingActive.value = false
+}
+
+function startCandidatePolling() {
+  clearCandidatePolling()
+  candidatePollingActive.value = true
+  let remaining = 45
+
+  const tick = async () => {
+    if (!selectedTask.value) {
+      clearCandidatePolling()
+      return
+    }
+    try {
+      await refreshCandidatePanel()
+      remaining -= 1
+      if (!isCandidateTaskRunning(selectedTask.value.status) || remaining <= 0) {
+        clearCandidatePolling()
+        return
+      }
+      candidatePollingTimer.value = setTimeout(tick, 2000)
+    } catch (error) {
+      clearCandidatePolling()
+    }
+  }
+
+  candidatePollingTimer.value = setTimeout(tick, 1200)
+}
 
 function formatDate(value) {
   if (!value) return '-'
@@ -607,6 +699,9 @@ async function openTask(task) {
   loadingCandidates.value = true
   try {
     await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgePoints()])
+    if (isCandidateTaskRunning(selectedTask.value?.status)) {
+      startCandidatePolling()
+    }
   } finally {
     loadingCandidates.value = false
   }
@@ -626,6 +721,10 @@ async function refreshSelectedTask() {
   if (index >= 0) tasks.value[index] = res.data
 }
 
+async function refreshCandidatePanel() {
+  await Promise.all([refreshSelectedTask(), loadCandidates()])
+}
+
 async function generateCandidates() {
   if (!selectedTask.value) return
   generatingCandidates.value = true
@@ -635,8 +734,8 @@ async function generateCandidates() {
       optionCount: candidateOptionCount.value,
     })
     ElMessage.success('候选题生成和校验已启动')
-    await refreshSelectedTask()
-    await Promise.all([loadCandidates(), loadKnowledgePoints()])
+    await Promise.all([refreshCandidatePanel(), loadKnowledgePoints()])
+    startCandidatePolling()
   } finally {
     generatingCandidates.value = false
   }
@@ -701,6 +800,23 @@ function validationGroups(row) {
 
 function repairHistory(row) {
   return row.validation_result?.repairHistory || []
+}
+
+function openCandidateCompare(row) {
+  candidateCompareRow.value = row
+  candidateCompareVisible.value = true
+}
+
+function formatCompareValue(value) {
+  if (value === undefined || value === null || value === '') return '-'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return value
+}
+
+function optionSummary(candidate) {
+  const options = candidate?.options || []
+  if (!options.length) return '-'
+  return options.map(option => `${option.key}. ${option.content || option.text || ''}${option.correct ? '（正确）' : ''}`).join('；')
 }
 
 function candidateStatusTag(status) {
@@ -892,6 +1008,10 @@ onMounted(async () => {
   taskWorkshopId.value = workshops.value[0]?.id || ''
   await loadTasks()
 })
+
+onBeforeUnmount(() => {
+  clearCandidatePolling()
+})
 </script>
 
 <style scoped>
@@ -916,6 +1036,10 @@ p{margin:6px 0 0;color:#606266}
 .issue-line{margin-top:6px;font-size:12px;color:#c45656}
 .repair-line{margin:6px 0;font-size:13px;color:#606266}
 .section-title{font-weight:600;margin:6px 0 12px;color:#303133}
+.compare-record{margin-bottom:18px}
+.compare-snapshots{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.compare-snapshot{border:1px solid #ebeef5;border-radius:4px;padding:10px;background:#fafafa}
+.compare-snapshot p{margin:6px 0 10px;color:#606266;word-break:break-word}
 .page-preview{display:grid;grid-template-columns:minmax(220px,320px) 1fr;gap:16px;margin-top:14px;align-items:start}
 .page-preview img{width:100%;border:1px solid #dcdfe6;border-radius:4px;background:#f5f7fa}
 .region-list{min-width:0}
@@ -933,6 +1057,8 @@ p{margin:6px 0 0;color:#606266}
   .inline-actions .el-select,.inline-actions .el-input{width:100%;margin-bottom:10px}
   .page-preview{display:block}
   .page-preview img{margin-bottom:12px}
+  .compare-snapshots{display:block}
+  .compare-snapshot{margin-bottom:10px}
   .generation-form{padding:0 12px}
   .generation-form :deep(.el-form-item){display:block}
   .generation-form :deep(.el-form-item__content){margin-left:0!important}

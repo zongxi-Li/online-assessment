@@ -309,3 +309,47 @@ async def test_phase3_repair_endpoint_limits_attempts_and_updates_counts(auth_cl
     async with async_session_factory() as session:
         formal_count = await session.scalar(select(__import__("sqlalchemy").func.count()).select_from(Question))
         assert formal_count == 0
+
+
+@pytest.mark.asyncio
+async def test_phase3_repair_history_contains_candidate_snapshots(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"], standard="5 times")
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+    candidate = generated.json()["data"]["created"][0]
+    async with async_session_factory() as session:
+        stored = await session.get(GeneratedQuestionCandidate, candidate["id"])
+        stored.status = "FAILED"
+        stored.validation_status = "FAILED"
+        stored.generation_attempts = 1
+        stored.validation_result = json.dumps(
+            {
+                "hardValidation": {"passed": True, "issues": []},
+                "semanticValidation": {
+                    "passed": False,
+                    "issues": [
+                        {
+                            "code": "DISTRACTOR_TOO_CHILDISH",
+                            "field": "options.B",
+                            "reason": "too childish",
+                            "repairable": True,
+                        }
+                    ],
+                },
+                "repairHistory": [],
+            }
+        )
+        await session.commit()
+
+    repair = await auth_client.post(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}/repair")
+    assert repair.status_code == 200, repair.text
+    repaired = repair.json()["data"]
+    history = repaired["validation_result"]["repairHistory"]
+    assert len(history) == 1
+    assert history[0]["changes"][0]["field"] == "options.B"
+    assert history[0]["beforeCandidate"]["stem"] == candidate["stem"]
+    assert history[0]["afterCandidate"]["stem"] == repaired["stem"]
+    assert history[0]["beforeCandidate"]["options"][1]["content"] != history[0]["afterCandidate"]["options"][1]["content"]

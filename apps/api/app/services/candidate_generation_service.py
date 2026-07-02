@@ -707,6 +707,7 @@ class QuestionCandidateValidationOrchestrator:
         issues = (existing.get("hardValidation") or {}).get("issues", []) + (existing.get("semanticValidation") or {}).get("issues", [])
         context = await self._context(db, task, candidate)
         before = candidate_to_payload(candidate)
+        before_snapshot = json.loads(_json_dumps(before))
         repaired = self.repair.repair(before, issues, context)
         changes = repaired.pop("_repairChanges", [])
         candidate.stem = repaired["stem"]
@@ -715,6 +716,7 @@ class QuestionCandidateValidationOrchestrator:
         candidate.correct_answers = _json_dumps(repaired["correctAnswers"] if "correctAnswers" in repaired else repaired["correct_answers"])
         candidate.knowledge_point_ids = _json_dumps(repaired["knowledgePointIds"] if "knowledgePointIds" in repaired else repaired["knowledge_point_ids"])
         candidate.source_evidence = _json_dumps(repaired["sourceEvidence"] if "sourceEvidence" in repaired else repaired["source_evidence"])
+        after_snapshot = candidate_to_payload(candidate)
         candidate.generation_attempts += 1
         history = existing.get("repairHistory", [])
         history.append(
@@ -723,6 +725,8 @@ class QuestionCandidateValidationOrchestrator:
                 "repairedAt": _utcnow().isoformat(),
                 "issues": issues,
                 "changes": changes,
+                "beforeCandidate": before_snapshot,
+                "afterCandidate": after_snapshot,
             }
         )
         result = await self.validate_candidate(db, task, candidate)
