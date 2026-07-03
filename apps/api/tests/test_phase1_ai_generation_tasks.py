@@ -2,12 +2,13 @@ import json
 
 import pytest
 
+from app.config import settings
 from app.core.permissions import role_permissions
 from app.core.security import create_access_token, hash_password
 from app.database import async_session_factory
 from app.models.access import WorkshopAdminScope
 from app.models.identity import User
-from app.models.question import Question
+from app.models.question import Question, QuestionGenerationTask
 
 
 @pytest.mark.asyncio
@@ -27,6 +28,11 @@ async def test_generation_task_create_list_detail_and_candidates(auth_client):
     assert task["passed_candidate_count"] == 0
     assert task["failed_candidate_count"] == 0
     assert task["metadata"] == {"purpose": "phase1"}
+    async with async_session_factory() as session:
+        persisted_task = await session.get(QuestionGenerationTask, task["id"])
+        assert persisted_task is not None
+        assert persisted_task.idempotency_key is not None
+        assert len(persisted_task.idempotency_key) <= 64
 
     detail = await auth_client.get(f"/api/question-generation-tasks/{task['id']}")
     assert detail.status_code == 200
@@ -167,6 +173,37 @@ async def test_candidate_validation_rejects_bad_status_and_missing_task(auth_cli
         json={"question_type": "single_choice", "stem": "非法状态", "status": "READY"},
     )
     assert bad_status.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_generation_task_async_candidate_enqueue_returns_fresh_task(auth_client, monkeypatch):
+    workshop = await auth_client.post("/api/workshops", json={"name": "Phase1 Async", "code": "P1-ASYNC"})
+    task = (await auth_client.post("/api/question-generation-tasks", json={"workshop_id": workshop.json()["data"]["id"]})).json()["data"]
+
+    queued_payloads = []
+
+    class StubTask:
+        @staticmethod
+        def delay(task_id, tenant_id, user_id, payload):
+            queued_payloads.append((task_id, tenant_id, user_id, payload))
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    import app.worker.celery_app as celery_app
+
+    monkeypatch.setattr(celery_app, "generate_question_candidates_task", StubTask)
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [], "optionCount": 2},
+    )
+    monkeypatch.setattr(settings, "APP_ENV", "test")
+
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["queued"] is True
+    assert data["task"]["status"] == "PROCESSING"
+    assert data["task"]["stage"] == "candidate_generation_queued"
+    assert data["task"]["updated_at"]
+    assert queued_payloads[0][0] == task["id"]
 
 
 @pytest.mark.asyncio

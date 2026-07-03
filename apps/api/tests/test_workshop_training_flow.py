@@ -559,6 +559,7 @@ async def test_generate_all_supported_question_types(auth_client):
     )
     word = WordDocument(BytesIO(exported.content))
     exported_text = "\n".join(paragraph.text for paragraph in word.paragraphs)
+    assert len(word.sections) == 1
     assert "多题型测试试卷" in exported_text
     assert "参考答案与解析" in exported_text
     assert "多题型测试资料" in exported_text

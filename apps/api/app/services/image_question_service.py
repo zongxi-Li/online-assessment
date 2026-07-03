@@ -524,13 +524,17 @@ async def generate_image_single_choice_question(
     db.add(question)
     await db.flush()
 
+    version_options = [
+        {**option, "is_correct": option["key"] == normalized["correct_answer"]}
+        for option in normalized["options"]
+    ]
     version = QuestionVersion(
         tenant_id=user.tenant_id,
         question_id=question.id,
         version_number=1,
         question_type=SINGLE_CHOICE,
         stem=question.stem,
-        options=_json_dumps(normalized["options"]),
+        options=_json_dumps(version_options),
         answer=question.answer,
         accepted_answers="[]",
         analysis=question.analysis,
@@ -551,7 +555,7 @@ async def generate_image_single_choice_question(
     db.add(version)
     await db.flush()
 
-    for index, option in enumerate(normalized["options"]):
+    for index, option in enumerate(version_options):
         db.add(
             QuestionOption(
                 tenant_id=user.tenant_id,
@@ -560,6 +564,7 @@ async def generate_image_single_choice_question(
                 option_key=option["key"],
                 content=option["content"],
                 sort_order=index,
+                is_correct=option["is_correct"],
                 created_by=user.id,
             )
         )

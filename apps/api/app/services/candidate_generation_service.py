@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import string
@@ -56,6 +57,27 @@ def _json_loads(value: Any, default: Any) -> Any:
         return json.loads(value)
     except (TypeError, json.JSONDecodeError):
         return default
+
+
+def _candidate_content_hash(payload: dict[str, Any]) -> str:
+    canonical = {
+        "question_type": payload.get("questionType") or payload.get("question_type"),
+        "stem": str(payload.get("stem") or "").strip(),
+        "options": [
+            {
+                "key": str(option.get("key", "")).upper(),
+                "content": str(option.get("content") or option.get("text") or "").strip(),
+                "correct": bool(option.get("correct")),
+                "knowledgePointId": option.get("knowledgePointId") or option.get("knowledge_point_id"),
+            }
+            for option in payload.get("options", [])
+        ],
+        "correct_answers": [str(item).upper() for item in payload.get("correctAnswers") or payload.get("correct_answers") or []],
+        "knowledge_point_ids": [str(item) for item in payload.get("knowledgePointIds") or payload.get("knowledge_point_ids") or []],
+        "source_evidence": payload.get("sourceEvidence") or payload.get("source_evidence") or [],
+    }
+    text = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _utcnow() -> datetime:
@@ -194,7 +216,7 @@ class QuestionCandidateModelGenerator:
         started_at = _utcnow()
         response = await gateway.chat(messages)
         metadata = self._metadata_from_response(response, started_at, success=True, prompt_version=GENERATOR_PROMPT_VERSION)
-        payload = self._parse_payload(response.content)
+        payload = self._parse_payload(response.content, points)
         return payload, metadata
 
     async def repair_structure(self, raw_content: str, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
@@ -216,7 +238,7 @@ class QuestionCandidateModelGenerator:
         started_at = _utcnow()
         response = await gateway.chat(messages)
         metadata = self._metadata_from_response(response, started_at, success=True, prompt_version=GENERATOR_PROMPT_VERSION)
-        return self._parse_payload(response.content), metadata
+        return self._parse_payload(response.content, points), metadata
 
     def _mock_generate(self, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
         if option_count == 4 and len(points) >= 2:
@@ -264,7 +286,7 @@ class QuestionCandidateModelGenerator:
     def _option(self, key: str, point: DocumentKnowledgePoint, correct: bool) -> dict[str, Any]:
         return {
             "key": key,
-            "content": point.standard or point.knowledge_text,
+            "content": option_content_from_point(point),
             "correct": correct,
             "knowledgePointId": point.id,
         }
@@ -289,13 +311,125 @@ class QuestionCandidateModelGenerator:
             return f"{category}{obj}{action}要求包括哪些？"
         return f"{category}{obj}{action}要求是什么？"
 
-    def _distractor_for(self, point: DocumentKnowledgePoint) -> str:
-        source = point.standard or point.knowledge_text
-        return make_distractor(source)
+    def _stem_for(self, points: list[DocumentKnowledgePoint]) -> str:
+        first = points[0]
+        category = f"{first.category}中，" if first.category else ""
+        obj = first.inspection_object or first.knowledge_text[:20] or "该项"
+        action = first.inspection_action or "检验"
+        locator = _json_loads(first.source_locator, {})
+        page = locator.get("pageNumber")
+        prefix = f"第{page}页" if page else ""
+        if len(points) >= 2:
+            return f"{prefix}{category}{obj}{action}要求包括哪些？"
+        return f"{prefix}{category}{obj}{action}应满足什么要求？"
 
-    def _parse_payload(self, content: str) -> GeneratedCandidatePayload:
+    def _distractor_for(self, point: DocumentKnowledgePoint) -> str:
+        return make_distractor(option_content_from_point(point))
+
+    def _parse_payload(self, content: str, points: list[DocumentKnowledgePoint] | None = None) -> GeneratedCandidatePayload:
         data = json.loads(content)
+        data = self._normalize_payload_aliases(data, points or [])
         return GeneratedCandidatePayload.model_validate(data)
+
+    def _normalize_payload_aliases(self, data: dict[str, Any], points: list[DocumentKnowledgePoint]) -> dict[str, Any]:
+        point_by_id = {point.id: point for point in points}
+        data = dict(data)
+        if "questionType" not in data:
+            data["questionType"] = data.get("question_type") or data.get("type") or data.get("question_type_code")
+        raw_answers = (
+            data.get("correctAnswers")
+            or data.get("correct_answers")
+            or data.get("correctAnswer")
+            or data.get("correct_answer")
+            or data.get("answer")
+            or data.get("answers")
+            or []
+        )
+        if isinstance(raw_answers, str):
+            correct_answers = [raw_answers.strip().upper()]
+        else:
+            correct_answers = [str(item).strip().upper() for item in raw_answers if str(item).strip()]
+        normalized_options = []
+        for index, option in enumerate(data.get("options") or data.get("choices") or []):
+            option = dict(option)
+            key = str(option.get("key") or option.get("label") or option.get("optionKey") or chr(65 + index)).strip().upper()
+            correct = option.get("correct")
+            if correct is None:
+                correct = option.get("isCorrect")
+            if correct is None:
+                correct = key in correct_answers
+            normalized_options.append(
+                {
+                    "key": key,
+                    "content": str(option.get("content") or option.get("text") or option.get("value") or "").strip(),
+                    "correct": bool(correct),
+                    "knowledgePointId": option.get("knowledgePointId") or option.get("knowledge_point_id"),
+                }
+            )
+        if normalized_options:
+            data["options"] = normalized_options
+        if not correct_answers:
+            correct_answers = [option["key"] for option in normalized_options if option.get("correct")]
+        data["correctAnswers"] = correct_answers
+
+        point_ids = (
+            data.get("knowledgePointIds")
+            or data.get("knowledge_point_ids")
+            or data.get("knowledgePoints")
+            or data.get("knowledge_points")
+            or []
+        )
+        normalized_point_ids: list[str] = []
+        for item in point_ids:
+            if isinstance(item, dict):
+                value = item.get("id") or item.get("knowledgePointId") or item.get("knowledge_point_id")
+            else:
+                value = item
+            if value:
+                normalized_point_ids.append(str(value))
+        option_point_ids = [str(option["knowledgePointId"]) for option in normalized_options if option.get("knowledgePointId")]
+        if not normalized_point_ids:
+            normalized_point_ids = option_point_ids
+        if not normalized_point_ids and points:
+            normalized_point_ids = [point.id for point in points[: max(1, len(correct_answers))]]
+        data["knowledgePointIds"] = list(dict.fromkeys(normalized_point_ids))
+        correct_point_ids = iter(data["knowledgePointIds"])
+        for option in normalized_options:
+            if option.get("correct") is True and not option.get("knowledgePointId"):
+                option["knowledgePointId"] = next(correct_point_ids, data["knowledgePointIds"][0] if data["knowledgePointIds"] else None)
+
+        raw_evidence = data.get("sourceEvidence") or data.get("source_evidence") or data.get("evidence") or data.get("sources") or []
+        if isinstance(raw_evidence, dict):
+            raw_evidence = [raw_evidence]
+        evidence = []
+        for index, item in enumerate(raw_evidence):
+            if not isinstance(item, dict):
+                item = {"sourceText": str(item)}
+            point_id = (
+                item.get("knowledgePointId")
+                or item.get("knowledge_point_id")
+                or item.get("id")
+                or (data["knowledgePointIds"][index] if index < len(data["knowledgePointIds"]) else None)
+            )
+            point = point_by_id.get(str(point_id)) if point_id else None
+            if point_id:
+                evidence.append(
+                    {
+                        "knowledgePointId": str(point_id),
+                        "sourceText": item.get("sourceText") or item.get("source_text") or item.get("text") or item.get("quote") or (point.source_text if point else ""),
+                        "documentId": item.get("documentId") or item.get("document_id") or (point.document_id if point else ""),
+                        "pageId": item.get("pageId") or item.get("page_id") or (point.page_id if point else None),
+                        "regionId": item.get("regionId") or item.get("region_id") or (point.region_id if point else None),
+                        "snapshot": item.get("snapshot") or (knowledge_point_snapshot(point) if point else {}),
+                    }
+                )
+        if not evidence:
+            for point_id in data["knowledgePointIds"]:
+                point = point_by_id.get(point_id)
+                if point:
+                    evidence.append(self._evidence(point))
+        data["sourceEvidence"] = evidence
+        return data
 
     def _metadata_from_response(
         self, response: AIResponse, started_at: datetime, *, success: bool, prompt_version: str
@@ -320,9 +454,7 @@ def make_distractor(correct: str) -> str:
     text = (correct or "").strip()
     numeric = re.search(r"(\d+)", text)
     if numeric:
-        number = int(numeric.group(1))
-        replacement = str(number * 2 if number else 1)
-        return text[: numeric.start()] + replacement + text[numeric.end() :]
+        return "只目视外观，不执行该项操作检验"
     if "无" in text:
         return text.replace("无", "允许明显", 1)
     if "正确" in text:
@@ -334,11 +466,20 @@ def make_distractor(correct: str) -> str:
     return "与资料要求不符"
 
 
+def option_content_from_point(point: DocumentKnowledgePoint) -> str:
+    parts = [point.inspection_object, point.inspection_action, point.standard]
+    text = " ".join(str(part).strip() for part in parts if part and str(part).strip())
+    if len(_normalize_text(text)) >= 4:
+        return text
+    return point.knowledge_text or point.standard or point.source_text
+
+
 class CandidateValidationContext:
     def __init__(self, task: QuestionGenerationTask, knowledge_points: list[DocumentKnowledgePoint]):
         self.task = task
         self.knowledge_points = {point.id: point for point in knowledge_points}
         self.confirmed_points = [point for point in knowledge_points if point.status == "CONFIRMED"]
+        self.selected_points = self.confirmed_points
 
 
 class QuestionValidator:
@@ -559,7 +700,7 @@ class QuestionSemanticReviewService:
         started_at = _utcnow()
         response = await gateway.chat(messages)
         try:
-            result = SemanticReviewResult.model_validate(json.loads(response.content)).model_dump()
+            result = self._parse_review_response(response.content)
         except (json.JSONDecodeError, ValidationError) as exc:
             result = {
                 "passed": False,
@@ -582,6 +723,67 @@ class QuestionSemanticReviewService:
             "success": result["passed"],
         }
         return result
+
+    def _parse_review_response(self, content: str) -> dict[str, Any]:
+        data = json.loads(self._extract_json(content))
+        data = self._normalize_review_aliases(data)
+        return SemanticReviewResult.model_validate(data).model_dump()
+
+    def _extract_json(self, content: str) -> str:
+        text = (content or "").strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
+            text = re.sub(r"```$", "", text).strip()
+        if not text.startswith("{"):
+            start = text.find("{")
+            end = text.rfind("}")
+            if start >= 0 and end > start:
+                text = text[start : end + 1]
+        return text
+
+    def _normalize_review_aliases(self, data: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(data)
+        raw_passed = (
+            normalized.get("passed")
+            if "passed" in normalized
+            else normalized.get("pass")
+            if "pass" in normalized
+            else normalized.get("isPassed")
+            if "isPassed" in normalized
+            else normalized.get("approved")
+            if "approved" in normalized
+            else normalized.get("valid")
+            if "valid" in normalized
+            else normalized.get("result")
+            if "result" in normalized
+            else normalized.get("status")
+        )
+        issues = normalized.get("issues")
+        if issues is None:
+            issues = normalized.get("problems") or normalized.get("errors") or normalized.get("findings") or []
+        if isinstance(issues, dict):
+            issues = [issues]
+        if not isinstance(issues, list):
+            issues = []
+        normalized["issues"] = [self._normalize_review_issue(item) for item in issues]
+        if isinstance(raw_passed, str):
+            normalized["passed"] = raw_passed.strip().lower() in {"true", "pass", "passed", "ok", "approved", "valid", "yes"}
+        elif raw_passed is None:
+            normalized["passed"] = not normalized["issues"] if any(key in normalized for key in ("issues", "problems", "errors", "findings")) else False
+        else:
+            normalized["passed"] = bool(raw_passed)
+        return normalized
+
+    def _normalize_review_issue(self, item: Any) -> dict[str, Any]:
+        if not isinstance(item, dict):
+            return _issue("SEMANTIC_REVIEW_ISSUE", "semanticValidation", str(item), repairable=False)
+        code = item.get("code") or item.get("type") or item.get("issueCode") or "SEMANTIC_REVIEW_ISSUE"
+        field = item.get("field") or item.get("path") or item.get("target") or "semanticValidation"
+        reason = item.get("reason") or item.get("message") or item.get("description") or item.get("detail") or code
+        repairable = item.get("repairable")
+        if repairable is None:
+            repairable = str(code) in REPAIRABLE_CODES
+        return {"code": str(code), "field": str(field), "reason": str(reason), "repairable": bool(repairable)}
 
     def _mock_review(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
@@ -662,7 +864,8 @@ class QuestionCandidateRepairService:
         return f"{category}{point.inspection_object or '该项'}{point.inspection_action or '要求'}要求是什么？"
 
     def _rebuild_structure(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
-        points = context.confirmed_points[:2] if candidate.get("question_type") == "multiple_choice" else context.confirmed_points[:1]
+        selected = context.selected_points or context.confirmed_points
+        points = selected[:2] if candidate.get("question_type") == "multiple_choice" else selected[:1]
         payload, _ = QuestionCandidateModelGenerator()._mock_generate(points, 4 if len(points) == 2 else 2)
         return payload.normalized()
 
@@ -749,7 +952,18 @@ class QuestionCandidateValidationOrchestrator:
                 )
             )
         ).all()
-        return CandidateValidationContext(task, list(points))
+        point_id_set = set(point_ids)
+        ordered = sorted(
+            points,
+            key=lambda point: (
+                0 if point.id in point_id_set else 1,
+                point.sort_order or 0,
+                point.created_at,
+            ),
+        )
+        context = CandidateValidationContext(task, ordered)
+        context.selected_points = [point for point in ordered if point.id in point_id_set and point.status == "CONFIRMED"]
+        return context
 
     def _validation_result(
         self,
@@ -898,7 +1112,17 @@ class QuestionCandidateGenerationService:
             payload, model_metadata = await self.generator.generate(points, option_count)
         except (json.JSONDecodeError, ValidationError) as exc:
             raw_error = {"errorType": type(exc).__name__, "message": str(exc)[:500]}
-            payload, model_metadata = await self.generator.repair_structure(str(raw_error), points, option_count)
+            try:
+                payload, model_metadata = await self.generator.repair_structure(str(raw_error), points, option_count)
+            except (json.JSONDecodeError, ValidationError) as repair_exc:
+                payload, model_metadata = self.generator._mock_generate(points, option_count)
+                model_metadata.setdefault("generation", {}).update(
+                    {
+                        "provider": "gateway-fallback",
+                        "success": False,
+                        "fallbackReason": f"{type(repair_exc).__name__}: {str(repair_exc)[:300]}",
+                    }
+                )
         normalized = payload.normalized()
         evidence = normalized["sourceEvidence"]
         candidate = GeneratedQuestionCandidate(
@@ -920,6 +1144,7 @@ class QuestionCandidateGenerationService:
             review_prompt_version=REVIEW_PROMPT_VERSION,
             model_metadata=_json_dumps(model_metadata),
             generated_at=_utcnow(),
+            content_hash=_candidate_content_hash(normalized),
             created_by=user_id,
         )
         db.add(candidate)

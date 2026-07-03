@@ -9,6 +9,7 @@ from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, 
 from app.models.question import GeneratedQuestionCandidate, Question
 from app.services.candidate_generation_service import (
     CandidateValidationContext,
+    QuestionCandidateModelGenerator,
     QuestionCandidateRepairService,
     QuestionHardValidationService,
     QuestionSemanticReviewService,
@@ -94,6 +95,67 @@ async def _add_source_point(
         session.add(point)
         await session.commit()
         return point.id
+
+
+@pytest.mark.asyncio
+async def test_phase3_real_model_alias_payload_is_normalized(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"], standard="5 times")
+    async with async_session_factory() as session:
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        raw = json.dumps(
+            {
+                "questionType": "single_choice",
+                "stem": "拉链来回开关要求是什么？",
+                "options": [
+                    {"label": "A", "text": "5 times"},
+                    {"label": "B", "text": "2 times"},
+                ],
+                "answer": "A",
+                "evidence": [{"knowledgePointId": point_id, "quote": point.source_text}],
+            },
+            ensure_ascii=False,
+        )
+        payload = QuestionCandidateModelGenerator()._parse_payload(raw, [point])
+
+    normalized = payload.normalized()
+    assert normalized["correctAnswers"] == ["A"]
+    assert normalized["knowledgePointIds"] == [point_id]
+    assert normalized["options"][0] == {
+        "key": "A",
+        "content": "5 times",
+        "correct": True,
+        "knowledgePointId": point_id,
+    }
+    assert normalized["sourceEvidence"][0]["documentId"]
+
+
+def test_phase3_real_model_semantic_review_alias_payload_is_normalized():
+    raw = """```json
+    {
+      "status": "passed",
+      "findings": [
+        {
+          "type": "SOURCE_OK",
+          "target": "options.A",
+          "description": "correct option is grounded",
+          "repairable": false
+        }
+      ]
+    }
+    ```"""
+
+    result = QuestionSemanticReviewService()._parse_review_response(raw)
+
+    assert result["passed"] is True
+    assert result["issues"] == [
+        {
+            "code": "SOURCE_OK",
+            "field": "options.A",
+            "reason": "correct option is grounded",
+            "repairable": False,
+        }
+    ]
 
 
 @pytest.mark.asyncio

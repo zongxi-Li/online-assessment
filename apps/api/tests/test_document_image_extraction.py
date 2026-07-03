@@ -543,6 +543,7 @@ async def test_generate_image_question_requires_approved_asset_and_keeps_snapsho
     assert question["generation_provider"] == "mock"
     assert question["generation_prompt_version"] == "image-question-v2"
     assert len(question["options"]) >= 2
+    assert [option["key"] for option in question["options"] if option.get("is_correct")] == ["A"]
     assert json.loads(question["answer"])["selected_keys"] == ["A"]
 
     published = await auth_client.post(f"/api/admin/image-questions/{question['id']}/publish", json={})

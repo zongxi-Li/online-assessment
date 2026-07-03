@@ -1,6 +1,7 @@
 """Question 路由 - 题库、出题、审核"""
 
 import json
+import uuid
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -566,7 +567,7 @@ async def create_generation_task(
         generated_count=0,
         accepted_count=0,
         metadata_json=json.dumps(data.metadata, ensure_ascii=False),
-        idempotency_key=f"document-ai-{user.tenant_id}-{user.id}-{datetime.now(timezone.utc).timestamp()}",
+        idempotency_key=f"document-ai-{uuid.uuid4().hex}",
         created_by=user.id,
     )
     db.add(task)
@@ -649,6 +650,7 @@ async def generate_generation_task_candidates(
     task.status = "PROCESSING"
     task.stage = "candidate_generation_queued"
     await db.flush()
+    await db.refresh(task)
     from app.worker.celery_app import generate_question_candidates_task
 
     generate_question_candidates_task.delay(
@@ -718,6 +720,7 @@ async def create_generation_task_candidate(
         source_evidence=json.dumps(data.source_evidence, ensure_ascii=False),
         created_by=user.id,
     )
+    candidate.content_hash = compute_candidate_content_hash(candidate)
     db.add(candidate)
     await db.flush()
     await recalculate_generation_task_counts(db, task.id)
@@ -729,7 +732,6 @@ async def create_generation_task_candidate(
         candidate.id,
         after={"generation_task_id": task.id, "status": candidate.status, "validation_status": candidate.validation_status},
     )
-    candidate.content_hash = compute_candidate_content_hash(candidate)
     return success(candidate_out(candidate))
 
 

@@ -4,7 +4,6 @@ from io import BytesIO
 from typing import Any
 
 from docx import Document
-from docx.enum.section import WD_SECTION
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -334,7 +333,9 @@ def build_paper_docx(
                     for run in blank.runs:
                         _set_font(run, 10, color=MUTED)
 
-    document.add_section(WD_SECTION.NEW_PAGE)
+    separator = document.add_paragraph()
+    separator.paragraph_format.space_before = Pt(14)
+    separator.paragraph_format.space_after = Pt(8)
     answer_title = document.add_paragraph(style="Title")
     answer_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _set_font(answer_title.add_run("参考答案与解析"), 22, bold=True, color=NAVY)
