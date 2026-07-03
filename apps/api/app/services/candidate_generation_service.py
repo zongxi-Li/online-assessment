@@ -450,7 +450,11 @@ def make_distractor(correct: str) -> str:
 
 
 def option_content_from_point(point: DocumentKnowledgePoint) -> str:
-    parts = [point.inspection_object, point.inspection_action, point.standard]
+    standard = str(point.standard or "").strip()
+    include_standard = standard and standard not in {"无", "需"} and standard not in str(point.inspection_object or "")
+    parts = [point.inspection_object, point.inspection_action]
+    if include_standard:
+        parts.append(standard)
     text = " ".join(_strip_leading_list_marker(str(part).strip()) for part in parts if part and str(part).strip())
     if len(_normalize_text(text)) >= 4:
         return text
@@ -459,7 +463,8 @@ def option_content_from_point(point: DocumentKnowledgePoint) -> str:
 
 def _strip_leading_list_marker(value: str) -> str:
     text = str(value or "").strip()
-    text = re.sub(r"^[（(]?\s*\d{1,2}\s*[）).、．]\s*", "", text)
+    text = re.sub(r"^[（(]?\s*\d{1,2}\s*(?:[）).、．.]+\s*|\s+)", "", text)
+    text = text.lstrip("）).、．. ")
     text = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", text)
     return text.strip()
 
@@ -501,9 +506,84 @@ def _part_name_for(point: DocumentKnowledgePoint) -> str:
     raw = raw or "相关"
     if raw == product:
         raw = "相关"
+    if _looks_like_dimension_label(raw):
+        return _dimension_part_name(raw)
+    inferred = _infer_part_name(point)
+    if inferred and (_looks_like_requirement_fragment(raw) or raw == "相关"):
+        return inferred
     if raw.endswith(("部位", "位置", "流程", "作业", "工序")) or any(token in raw for token in ("尺寸", "管控")):
         return raw
     return f"{raw}部位"
+
+
+def _looks_like_requirement_fragment(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return True
+    if len(_normalize_text(text)) <= 3:
+        return True
+    if text in {"无", "需", "线", "匀", "窄", "称"}:
+        return True
+    return bool(
+        re.match(r"^(无|不|不断|右无|左无|线，|匀无|视|称不|窄，|中不|型号无|脏污|无线头|无褶皱)", text)
+    )
+
+
+def _infer_part_name(point: DocumentKnowledgePoint) -> str | None:
+    text = " ".join(
+        str(value or "")
+        for value in (
+            point.inspection_object,
+            point.inspection_action,
+            point.standard,
+            point.knowledge_text,
+            point.source_text,
+        )
+    )
+    text = _strip_leading_list_marker(text)
+    part_patterns = [
+        ("手拉拉链", "拉链部位"),
+        ("拉链", "拉链部位"),
+        ("后幅袋口", "后幅袋口部位"),
+        ("袋口", "袋口部位"),
+        ("车缝线路", "车缝线路部位"),
+        ("缝线路", "车缝线路部位"),
+        ("转缝位", "转缝位部位"),
+        ("暗线接驳", "暗线接驳部位"),
+        ("刺绣线路", "刺绣线路部位"),
+        ("织唛", "织唛部位"),
+        ("内唛", "内唛部位"),
+        ("里布", "里布部位"),
+        ("内观", "内观部位"),
+        ("外观", "外观部位"),
+        ("型号", "型号标识部位"),
+        ("双拉头", "双拉头部位"),
+        ("拉尾", "拉尾部位"),
+        ("磁铁扣", "磁铁扣部位"),
+        ("不良品", "不良品管控流程"),
+    ]
+    for token, part in part_patterns:
+        if token in text:
+            return part
+    return None
+
+
+def _looks_like_dimension_label(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    dimension_hits = len(re.findall(r"\d+(?:\.\d+)?\s*(?:mm|cm|m)?\s*(?:±\s*\d+(?:\.\d+)?\s*(?:mm|cm|m)?)?", text, flags=re.IGNORECASE))
+    return dimension_hits >= 1 and not any(token in text for token in ("拉链", "里布", "袋口", "外观", "暗线", "线头", "脏污", "褶皱", "刺绣"))
+
+
+def _dimension_part_name(value: str) -> str:
+    text = str(value or "").strip()
+    if "*" in text or "×" in text:
+        return "外形尺寸测量位置"
+    first = re.search(r"\d+(?:\.\d+)?", text)
+    if first:
+        return f"{first.group(0)}mm尺寸测量位置"
+    return "尺寸检验位置"
 
 
 def _action_name_for(point: DocumentKnowledgePoint) -> str:
@@ -885,7 +965,7 @@ class QuestionSemanticReviewService:
                 grounded_text = " ".join(
                     filter(None, [point.standard if point else "", point.knowledge_text if point else "", point.source_text if point else ""])
                 )
-                if content and content not in grounded_text:
+                if content and not _is_grounded_option(content, grounded_text):
                     issues.append(_issue("CORRECT_OPTION_UNGROUNDED", f"options.{key}", "正确项不能从绑定考点和来源直接得出", repairable=False))
             else:
                 normalized = _normalize_text(content)
@@ -910,6 +990,20 @@ class QuestionSemanticReviewService:
                 "success": not issues,
             },
         }
+
+
+def _is_grounded_option(content: str, grounded_text: str) -> bool:
+    content_norm = _normalize_text(content)
+    grounded_norm = _normalize_text(grounded_text)
+    if not content_norm:
+        return False
+    if content_norm in grounded_norm:
+        return True
+    tokens = [token for token in re.split(r"\s+", content.strip()) if token]
+    meaningful = [_normalize_text(token) for token in tokens if len(_normalize_text(token)) >= 2]
+    if meaningful and all(token in grounded_norm for token in meaningful):
+        return True
+    return SequenceMatcher(None, content_norm, grounded_norm).ratio() >= 0.45
 
 
 class QuestionCandidateRepairService:

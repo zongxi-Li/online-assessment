@@ -232,6 +232,72 @@ async def test_phase3_mock_stem_strips_meaningless_list_marker(auth_client):
 
 
 @pytest.mark.asyncio
+async def test_phase3_mock_stem_strips_double_dot_list_marker(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="外观检验",
+        obj="1..手拉拉链来回",
+        action="开关",
+        standard="顺畅",
+    )
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]["created"][0]
+    assert candidate["stem"] == "该产品的手拉拉链来回部位，开关应满足什么要求？"
+    assert candidate["options"][0]["content"] == "手拉拉链来回 开关 顺畅"
+
+
+@pytest.mark.asyncio
+async def test_phase3_mock_stem_uses_dimension_location_for_numeric_labels(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="尺寸检验",
+        obj="135mm±2mm 15mm±1mm",
+        action="检验",
+        standard="135mm",
+    )
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]["created"][0]
+    assert candidate["stem"] == "该产品的135mm尺寸测量位置，检验应满足什么要求？"
+    assert candidate["options"][0]["content"] == "135mm±2mm 15mm±1mm 检验"
+
+
+@pytest.mark.asyncio
+async def test_phase3_mock_stem_infers_part_from_source_for_requirement_fragments(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        obj="线，无松线，无断线",
+        action=None,
+        standard="无",
+        category="目视刺绣线路均匀，无弯曲，无接线，无松线，无断线",
+    )
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]["created"][0]
+    assert candidate["stem"] == "该产品的刺绣线路部位，检验应满足什么要求？"
+    assert candidate["options"][0]["content"] == "线，无松线，无断线"
+
+
+@pytest.mark.asyncio
 async def test_phase3_rejects_unconfirmed_or_cross_task_points(auth_client):
     task = await _create_task(auth_client)
     other_task = await _create_task(auth_client)
@@ -447,6 +513,45 @@ async def test_phase3_hard_validation_accepts_product_part_stem(auth_client):
         result = QuestionHardValidationService().validate(candidate, context)
 
     assert result["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_phase3_semantic_review_accepts_grounded_option_with_spacing_difference(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        obj="拉链来回",
+        action="开关",
+        standard="顺畅",
+    )
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        point.source_text = "拉链来回开关5次很顺畅，拉头方向不错误。"
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "该产品的拉链来回部位，开关应满足什么要求？",
+            "options": [
+                {"key": "A", "content": "拉链来回 开关 顺畅", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "不符合拉链来回 开关 顺畅", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        review = await QuestionSemanticReviewService().review(candidate, context)
+
+    assert "CORRECT_OPTION_UNGROUNDED" not in {issue["code"] for issue in review["issues"]}
 
 
 @pytest.mark.asyncio
