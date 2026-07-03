@@ -40,6 +40,7 @@ REPAIRABLE_CODES = {
     "STEM_FORMAT_INVALID",
     "OPTION_RATIO_INVALID",
     "OPTION_COUNT_INVALID",
+    "OPTION_CONTENT_INVALID",
     "ANSWER_CONSISTENCY_INVALID",
 }
 
@@ -593,6 +594,28 @@ class OptionUniqueValidator(QuestionValidator):
         return []
 
 
+class OptionMeaningValidator(QuestionValidator):
+    code = "OPTION_CONTENT_INVALID"
+
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        question_type = _normalize_question_type(candidate.get("question_type", ""))
+        if question_type not in {"single_choice", "multiple_choice"}:
+            return []
+        boolean_options = {"正确", "错误", "对", "错", "是", "否", "true", "false", "yes", "no"}
+        for index, option in enumerate(candidate.get("options", [])):
+            content = str(option.get("content") or option.get("text") or "").strip()
+            normalized = _normalize_text(content)
+            if normalized in {_normalize_text(item) for item in boolean_options}:
+                return [
+                    _issue(
+                        self.code,
+                        f"options.{option.get('key') or index}",
+                        "文档AI选择题选项必须是具体检验要求，不得使用正确/错误等判断题选项",
+                    )
+                ]
+        return []
+
+
 class KnowledgePointBindingValidator(QuestionValidator):
     code = "KNOWLEDGE_POINT_BINDING_INVALID"
 
@@ -705,6 +728,7 @@ class QuestionHardValidationService:
             OptionRatioValidator(),
             AnswerConsistencyValidator(),
             OptionUniqueValidator(),
+            OptionMeaningValidator(),
             KnowledgePointBindingValidator(),
             SourceEvidenceValidator(),
             StemFormatValidator(),

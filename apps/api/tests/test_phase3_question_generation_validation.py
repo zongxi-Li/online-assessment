@@ -394,6 +394,45 @@ async def test_phase3_hard_validation_accepts_product_part_stem(auth_client):
 
 
 @pytest.mark.asyncio
+async def test_phase3_hard_validation_rejects_boolean_options_for_choice_candidate(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="检视作业",
+        obj="A28检视人员视力",
+        action="检视作业前",
+        standard="检视人员视力应达到资料规定要求",
+    )
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "A28产品检视作业前，检视人员视力应达到什么要求？",
+            "options": [
+                {"key": "A", "content": "正确", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "错误", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        result = QuestionHardValidationService().validate(candidate, context)
+
+    assert "OPTION_CONTENT_INVALID" in {issue["code"] for issue in result["issues"]}
+
+
+@pytest.mark.asyncio
 async def test_phase3_semantic_review_and_repair_are_structured(auth_client):
     task = await _create_task(auth_client)
     point_id = await _add_source_point(task["id"], standard="cold white fluorescent lamp")
