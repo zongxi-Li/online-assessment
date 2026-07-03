@@ -303,25 +303,7 @@ class QuestionCandidateModelGenerator:
         }
 
     def _stem_for(self, points: list[DocumentKnowledgePoint]) -> str:
-        first = points[0]
-        category = f"{first.category}中，" if first.category else ""
-        obj = first.inspection_object or "该项"
-        action = first.inspection_action or "要求"
-        if len(points) >= 2:
-            return f"{category}{obj}{action}要求包括哪些？"
-        return f"{category}{obj}{action}要求是什么？"
-
-    def _stem_for(self, points: list[DocumentKnowledgePoint]) -> str:
-        first = points[0]
-        category = f"{first.category}中，" if first.category else ""
-        obj = first.inspection_object or first.knowledge_text[:20] or "该项"
-        action = first.inspection_action or "检验"
-        locator = _json_loads(first.source_locator, {})
-        page = locator.get("pageNumber")
-        prefix = f"第{page}页" if page else ""
-        if len(points) >= 2:
-            return f"{prefix}{category}{obj}{action}要求包括哪些？"
-        return f"{prefix}{category}{obj}{action}应满足什么要求？"
+        return build_product_part_stem(points)
 
     def _distractor_for(self, point: DocumentKnowledgePoint) -> str:
         return make_distractor(option_content_from_point(point))
@@ -474,6 +456,54 @@ def option_content_from_point(point: DocumentKnowledgePoint) -> str:
     return point.knowledge_text or point.standard or point.source_text
 
 
+def build_product_part_stem(points: list[DocumentKnowledgePoint]) -> str:
+    first = points[0]
+    product = _product_name_for(first)
+    part = _part_name_for(first)
+    action = _action_name_for(first)
+    if len(points) >= 2:
+        return f"{product}的{part}，相关检验要求包括哪些？"
+    return f"{product}的{part}，{action}应满足什么要求？"
+
+
+def _product_name_for(point: DocumentKnowledgePoint) -> str:
+    text = " ".join(
+        str(value or "")
+        for value in (
+            point.category,
+            point.inspection_object,
+            point.inspection_action,
+            point.standard,
+            point.knowledge_text,
+            point.source_text,
+        )
+    )
+    match = re.search(r"(?<![A-Za-z0-9])(A\d+[A-Z0-9-]*)(?![A-Za-z0-9])", text, flags=re.IGNORECASE)
+    if match:
+        return f"{match.group(1).upper()}产品"
+    return "该产品"
+
+
+def _part_name_for(point: DocumentKnowledgePoint) -> str:
+    product = _product_name_for(point).removesuffix("产品")
+    raw = str(point.inspection_object or point.category or point.knowledge_text[:20] or "相关").strip()
+    raw = re.sub(r"(?<![A-Za-z0-9])A\d+[A-Z0-9-]*(?![A-Za-z0-9])", "", raw, flags=re.IGNORECASE)
+    raw = raw.replace("产品", "").strip(" ，,;；。")
+    raw = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", raw)
+    raw = raw or "相关"
+    if raw == product:
+        raw = "相关"
+    if any(token in raw for token in ("部位", "位置", "流程", "作业", "工序", "尺寸", "外观", "管控")):
+        return raw
+    return f"{raw}部位"
+
+
+def _action_name_for(point: DocumentKnowledgePoint) -> str:
+    raw = str(point.inspection_action or "检验").strip()
+    raw = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", raw)
+    return raw or "检验"
+
+
 class CandidateValidationContext:
     def __init__(self, task: QuestionGenerationTask, knowledge_points: list[DocumentKnowledgePoint]):
         self.task = task
@@ -618,6 +648,12 @@ class StemFormatValidator(QuestionValidator):
         stem = str(candidate.get("stem") or "").strip()
         if not stem:
             return [_issue(self.code, "stem", "题干不能为空")]
+        if re.search(r"第\s*\d+\s*(页|項|项|条|目)", stem):
+            return [_issue(self.code, "stem", "题干不能用页码、条目或文档位置作为问题前提")]
+        if re.search(r"^(目视应|无断线|无破损|无脏污|第\s*\d+)", stem):
+            return [_issue(self.code, "stem", "题干必须包含产品、部位或明确检验对象")]
+        if len(_normalize_text(stem)) < 8:
+            return [_issue(self.code, "stem", "题干过短，无法表达完整检验场景")]
         if re.search(r"答案(是|为)|正确答案|解析|总结|以下是", stem):
             return [_issue(self.code, "stem", "题干包含答案泄露或模型式前言")]
         correct_texts = [str(option.get("content", "")) for option in candidate.get("options", []) if option.get("correct")]
@@ -652,6 +688,13 @@ def _is_trivial_numeric_change(correct: str, wrong: str) -> bool:
         return False
     diffs = [abs(c - w) for c, w in zip(c_nums, w_nums, strict=False)]
     return all(diff <= 1 for diff in diffs)
+
+
+def make_alternate_distractor(correct: str) -> str:
+    text = (correct or "").strip()
+    if text:
+        return f"仅记录该项目，不按{text}执行"
+    return "仅记录该项目，不按资料要求执行"
 
 
 class QuestionHardValidationService:
@@ -842,7 +885,10 @@ class QuestionCandidateRepairService:
                     if str(option.get("key")) == key and option.get("correct") is False:
                         old = option.get("content")
                         correct = self._nearest_correct(repaired)
-                        option["content"] = make_distractor(f"{correct}2") if old == make_distractor(correct) else make_distractor(correct)
+                        new_content = make_distractor(correct)
+                        if old == new_content:
+                            new_content = make_alternate_distractor(correct)
+                        option["content"] = new_content
                         changes.append({"field": f"options.{key}", "before": old, "after": option["content"]})
         elif issue_codes <= {"STEM_NOT_CONCISE", "STEM_FORMAT_INVALID"}:
             old = repaired.get("stem")
@@ -859,9 +905,8 @@ class QuestionCandidateRepairService:
         return str(correct.get("content") or "资料要求")
 
     def _concise_stem(self, context: CandidateValidationContext) -> str:
-        point = context.confirmed_points[0]
-        category = f"{point.category}中，" if point.category else ""
-        return f"{category}{point.inspection_object or '该项'}{point.inspection_action or '要求'}要求是什么？"
+        points = context.selected_points or context.confirmed_points
+        return build_product_part_stem(points[:2])
 
     def _rebuild_structure(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
         selected = context.selected_points or context.confirmed_points

@@ -1,5 +1,6 @@
 """Printable Word export for versioned papers."""
 
+import re
 from io import BytesIO
 from typing import Any
 
@@ -35,6 +36,10 @@ NAVY = RGBColor(31, 78, 121)
 BLUE = RGBColor(47, 117, 181)
 MUTED = RGBColor(89, 89, 89)
 LIGHT_FILL = "E8EEF5"
+ANSWER_HEADING = "参考答案与解析"
+ANSWER_PREFIX = "答案："
+QUESTION_SCORE_PATTERN = re.compile(r"（\s*\d+(?:\.\d+)?\s*分\s*）")
+QUESTION_PAGE_PREFIX_PATTERN = re.compile(r"第\s*\d+\s*(页|項|项|条|目)")
 
 
 def _set_font(run, size: float = 11, *, bold: bool = False, color: RGBColor | None = None) -> None:
@@ -380,3 +385,21 @@ def build_paper_docx(
     output = BytesIO()
     document.save(output)
     return output.getvalue()
+
+
+def inspect_exported_paper_docx(content: bytes) -> dict[str, Any]:
+    document = Document(BytesIO(content))
+    paragraphs = [paragraph.text.strip() for paragraph in document.paragraphs if paragraph.text.strip()]
+    answer_index = next((index for index, text in enumerate(paragraphs) if ANSWER_HEADING in text), None)
+    question_texts = paragraphs[:answer_index] if answer_index is not None else paragraphs
+    answer_texts = paragraphs[answer_index + 1 :] if answer_index is not None else []
+    questions = [text for text in question_texts if QUESTION_SCORE_PATTERN.search(text)]
+    joined = "\n".join(paragraphs)
+    return {
+        "question_count": len(questions),
+        "answer_count": sum(1 for text in answer_texts if text.startswith(ANSWER_PREFIX)),
+        "section_count": len(document.sections),
+        "has_answer_heading": answer_index is not None,
+        "has_question_mark_garbage": "????" in joined or "\ufffd" in joined,
+        "bad_question_stems": [text for text in questions if QUESTION_PAGE_PREFIX_PATTERN.search(text)],
+    }

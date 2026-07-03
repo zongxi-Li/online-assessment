@@ -187,6 +187,28 @@ async def test_phase3_generates_two_option_candidate_from_confirmed_points_only(
 
 
 @pytest.mark.asyncio
+async def test_phase3_mock_stem_uses_product_and_part_not_page_prefix(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="外观检验",
+        obj="A28D3外观",
+        action="目视外观",
+        standard="无脏污、无暗纹、无抽纱",
+    )
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    stem = response.json()["data"]["created"][0]["stem"]
+    assert stem == "A28D3产品的外观，目视外观应满足什么要求？"
+    assert "第1页" not in stem
+
+
+@pytest.mark.asyncio
 async def test_phase3_rejects_unconfirmed_or_cross_task_points(auth_client):
     task = await _create_task(auth_client)
     other_task = await _create_task(auth_client)
@@ -297,6 +319,39 @@ async def test_phase3_hard_validation_error_codes(auth_client):
             "SOURCE_EVIDENCE_MISSING",
             "STEM_FORMAT_INVALID",
         }.issubset(codes)
+
+
+@pytest.mark.asyncio
+async def test_phase3_hard_validation_rejects_document_locator_stems(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"])
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "第1页无断线应满足什么要求？",
+            "options": [
+                {"key": "A", "content": "5 times", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "只目视外观，不执行该项操作检查", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        result = QuestionHardValidationService().validate(candidate, context)
+
+    assert "STEM_FORMAT_INVALID" in {issue["code"] for issue in result["issues"]}
 
 
 @pytest.mark.asyncio

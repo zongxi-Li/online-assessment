@@ -17,6 +17,7 @@ from app.models.training import DocumentChunk
 from app.schemas.workshop_training import ExamTaskCreate
 from app.services.document_question_service import validate_generated_question
 from app.services.grading_service import grade_objective
+from app.services.paper_export_service import inspect_exported_paper_docx
 from app.services.statistics_service import build_statistics_workbook
 
 
@@ -559,7 +560,14 @@ async def test_generate_all_supported_question_types(auth_client):
     )
     word = WordDocument(BytesIO(exported.content))
     exported_text = "\n".join(paragraph.text for paragraph in word.paragraphs)
+    inspection = inspect_exported_paper_docx(exported.content)
     assert len(word.sections) == 1
+    assert inspection["section_count"] == 1
+    assert inspection["question_count"] == len(question_types)
+    assert inspection["answer_count"] == len(question_types)
+    assert inspection["has_answer_heading"] is True
+    assert inspection["has_question_mark_garbage"] is False
+    assert inspection["bad_question_stems"] == []
     assert "多题型测试试卷" in exported_text
     assert "参考答案与解析" in exported_text
     assert "多题型测试资料" in exported_text
