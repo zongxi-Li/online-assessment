@@ -493,7 +493,7 @@ def _part_name_for(point: DocumentKnowledgePoint) -> str:
     raw = raw or "相关"
     if raw == product:
         raw = "相关"
-    if any(token in raw for token in ("部位", "位置", "流程", "作业", "工序", "尺寸", "外观", "管控")):
+    if raw.endswith(("部位", "位置", "流程", "作业", "工序")) or any(token in raw for token in ("尺寸", "管控")):
         return raw
     return f"{raw}部位"
 
