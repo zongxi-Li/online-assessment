@@ -451,10 +451,17 @@ def make_distractor(correct: str) -> str:
 
 def option_content_from_point(point: DocumentKnowledgePoint) -> str:
     parts = [point.inspection_object, point.inspection_action, point.standard]
-    text = " ".join(str(part).strip() for part in parts if part and str(part).strip())
+    text = " ".join(_strip_leading_list_marker(str(part).strip()) for part in parts if part and str(part).strip())
     if len(_normalize_text(text)) >= 4:
         return text
-    return point.knowledge_text or point.standard or point.source_text
+    return _strip_leading_list_marker(point.knowledge_text or point.standard or point.source_text)
+
+
+def _strip_leading_list_marker(value: str) -> str:
+    text = str(value or "").strip()
+    text = re.sub(r"^[（(]?\s*\d{1,2}\s*[）).、．]\s*", "", text)
+    text = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", text)
+    return text.strip()
 
 
 def build_product_part_stem(points: list[DocumentKnowledgePoint]) -> str:
@@ -490,7 +497,7 @@ def _part_name_for(point: DocumentKnowledgePoint) -> str:
     raw = str(point.inspection_object or point.category or point.knowledge_text[:20] or "相关").strip()
     raw = re.sub(r"(?<![A-Za-z0-9])A\d+[A-Z0-9-]*(?![A-Za-z0-9])", "", raw, flags=re.IGNORECASE)
     raw = raw.replace("产品", "").strip(" ，,;；。")
-    raw = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", raw)
+    raw = _strip_leading_list_marker(raw)
     raw = raw or "相关"
     if raw == product:
         raw = "相关"
@@ -501,7 +508,7 @@ def _part_name_for(point: DocumentKnowledgePoint) -> str:
 
 def _action_name_for(point: DocumentKnowledgePoint) -> str:
     raw = str(point.inspection_action or "检验").strip()
-    raw = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", raw)
+    raw = _strip_leading_list_marker(raw)
     return raw or "检验"
 
 
@@ -605,6 +612,14 @@ class OptionMeaningValidator(QuestionValidator):
         for index, option in enumerate(candidate.get("options", [])):
             content = str(option.get("content") or option.get("text") or "").strip()
             normalized = _normalize_text(content)
+            if re.search(r"^[（(]?\s*\d{1,2}\s*[）).、．]\s*\S+", content):
+                return [
+                    _issue(
+                        self.code,
+                        f"options.{option.get('key') or index}",
+                        "选项不能以文档列表编号开头，必须是完整的具体检验要求",
+                    )
+                ]
             if normalized in {_normalize_text(item) for item in boolean_options}:
                 return [
                     _issue(
@@ -673,6 +688,8 @@ class StemFormatValidator(QuestionValidator):
             return [_issue(self.code, "stem", "题干不能为空")]
         if re.search(r"第\s*\d+\s*(页|項|项|条|目)", stem):
             return [_issue(self.code, "stem", "题干不能用页码、条目或文档位置作为问题前提")]
+        if re.search(r"^[（(]?\s*\d{1,2}\s*[）).、．]\s*\S+", stem):
+            return [_issue(self.code, "stem", "题干不能以文档列表编号开头，必须使用产品和部位描述问题前提")]
         if re.search(r"^(目视应|无断线|无破损|无脏污|第\s*\d+)", stem):
             return [_issue(self.code, "stem", "题干必须包含产品、部位或明确检验对象")]
         if len(_normalize_text(stem)) < 8:

@@ -209,6 +209,29 @@ async def test_phase3_mock_stem_uses_product_and_part_not_page_prefix(auth_clien
 
 
 @pytest.mark.asyncio
+async def test_phase3_mock_stem_strips_meaningless_list_marker(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="外观检验",
+        obj="3.拉链",
+        action="2、手拉拉链来回开关",
+        standard="拉链顺畅无卡顿",
+    )
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]["created"][0]
+    assert candidate["stem"] == "该产品的拉链部位，手拉拉链来回开关应满足什么要求？"
+    assert not candidate["stem"].startswith("3.")
+    assert candidate["options"][0]["content"].startswith("拉链 手拉拉链来回开关")
+
+
+@pytest.mark.asyncio
 async def test_phase3_rejects_unconfirmed_or_cross_task_points(auth_client):
     task = await _create_task(auth_client)
     other_task = await _create_task(auth_client)
@@ -335,6 +358,39 @@ async def test_phase3_hard_validation_rejects_document_locator_stems(auth_client
             "options": [
                 {"key": "A", "content": "5 times", "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": "只目视外观，不执行该项操作检查", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        result = QuestionHardValidationService().validate(candidate, context)
+
+    assert "STEM_FORMAT_INVALID" in {issue["code"] for issue in result["issues"]}
+
+
+@pytest.mark.asyncio
+async def test_phase3_hard_validation_rejects_list_marker_stems(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"], obj="拉链", action="手拉拉链来回开关", standard="顺畅无卡顿")
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "3.拉链手拉拉链来回开关应满足什么要求？",
+            "options": [
+                {"key": "A", "content": "拉链 手拉拉链来回开关 顺畅无卡顿", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "仅记录该项目，不按资料要求执行", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
