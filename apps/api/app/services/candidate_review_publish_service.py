@@ -522,7 +522,8 @@ class CandidateReviewService:
         if "correct_answers" in data:
             candidate.correct_answers = json_dumps(data["correct_answers"])
         if "knowledge_point_ids" in data:
-            await self._ensure_points(db, task, data["knowledge_point_ids"])
+            if candidate.question_type != "IMAGE_SINGLE_CHOICE":
+                await self._ensure_points(db, task, data["knowledge_point_ids"])
             candidate.knowledge_point_ids = json_dumps(data["knowledge_point_ids"])
         if "source_evidence" in data:
             candidate.source_evidence = json_dumps(data["source_evidence"])

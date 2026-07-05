@@ -91,6 +91,7 @@ export const listAiTasks = (params) => request.get('/ai/tasks', { params })
 export const getAiConfig = () => request.get('/system/ai-config')
 export const updateAiConfig = (data) => request.put('/system/ai-config', data)
 export const testAiConfig = (data) => request.post('/system/ai-config/test', data, { timeout: 320000 })
+export const probeAiVisionConfig = () => request.post('/system/ai-config/probe-vision', {}, { timeout: 320000 })
 
 // 生产组织与人员
 export const listWorkshops = () => request.get('/workshops')
@@ -148,6 +149,12 @@ export const deleteDocumentImageAsset = (id) => request.delete(`/admin/documents
 export const generateImageQuestion = (data) => request.post('/admin/image-questions/generate', data, { timeout: 180000 })
 export const publishImageQuestion = (id, data = {}) => request.post(`/admin/image-questions/${id}/publish`, data)
 export const rejectImageQuestion = (id, data = {}) => request.post(`/admin/image-questions/${id}/reject`, data)
+export const uploadMediaAsset = (data) => request.post('/media-assets/upload', data, {
+  headers: { 'Content-Type': 'multipart/form-data' },
+  timeout: 120000,
+})
+export const updateMediaAssetVisualSummary = (id, data) => request.put(`/media-assets/${id}/visual-summary`, data)
+export const generateImageQuestionCandidates = (data) => request.post('/question-candidates/generate/image', data, { timeout: 180000 })
 
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')

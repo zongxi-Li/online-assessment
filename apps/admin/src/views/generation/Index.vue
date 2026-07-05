@@ -350,6 +350,52 @@
               show-icon
               title="当前题目仅为候选题，尚未进入正式题库。"
             />
+            <div class="image-candidate-panel">
+              <div class="image-candidate-uploader">
+                <el-upload :auto-upload="false" :show-file-list="false" accept="image/*" :on-change="uploadImageAsset">
+                  <el-button type="primary" :icon="Upload" :loading="uploadingImageAsset">上传图片资产</el-button>
+                </el-upload>
+                <el-button :icon="DataAnalysis" :loading="probingVision" @click="probeVision">检测识图能力</el-button>
+                <el-tag v-if="visionProbeResult" :type="visionProbeResult.supported ? 'success' : 'warning'" effect="plain">
+                  {{ visionProbeResult.supported ? '当前 API 可识图' : '当前 API 未确认可识图' }}
+                </el-tag>
+              </div>
+              <div class="image-candidate-grid">
+                <div class="image-asset-preview">
+                  <img v-if="imageCandidateAsset?.url" :src="imageCandidateAsset.url" alt="图片资产预览" />
+                  <el-empty v-else description="未上传图片" :image-size="86" />
+                </div>
+                <el-form :model="imageCandidateForm" label-width="86px" class="image-candidate-form">
+                  <el-form-item label="视觉描述">
+                    <el-input v-model="imageCandidateForm.visualSummary" type="textarea" :rows="3" />
+                  </el-form-item>
+                  <el-form-item label="标准依据">
+                    <el-input v-model="imageCandidateForm.standardText" type="textarea" :rows="3" />
+                  </el-form-item>
+                  <div class="image-candidate-controls">
+                    <el-form-item label="数量">
+                      <el-input-number v-model="imageCandidateForm.count" :min="1" :max="5" />
+                    </el-form-item>
+                    <el-form-item label="难度">
+                      <el-select v-model="imageCandidateForm.difficulty">
+                        <el-option label="简单" value="EASY" />
+                        <el-option label="中等" value="MEDIUM" />
+                        <el-option label="困难" value="HARD" />
+                      </el-select>
+                    </el-form-item>
+                    <el-button
+                      type="success"
+                      :icon="MagicStick"
+                      :loading="generatingImageCandidates"
+                      :disabled="!canGenerateImageCandidate"
+                      @click="generateImageCandidates"
+                    >
+                      生成图片候选题
+                    </el-button>
+                  </div>
+                </el-form>
+              </div>
+            </div>
             <div class="inline-actions">
               <el-select v-model="candidateKnowledgePointIds" multiple collapse-tags clearable placeholder="选择已确认考点">
                 <el-option
@@ -395,6 +441,21 @@
                     >
                       {{ option.key }}. {{ option.content || option.text }}{{ option.correct ? '（正确）' : '' }}
                     </el-tag>
+                    <template v-if="row.mediaLinks?.length">
+                      <div class="section-title">图片与图文依据</div>
+                      <div class="candidate-media-list">
+                        <div v-for="media in row.mediaLinks" :key="media.id || media.mediaAssetId" class="candidate-media-item">
+                          <img :src="media.imageUrl || media.thumbnailUrl" alt="候选题图片" />
+                          <div>
+                            <el-descriptions :column="1" border>
+                              <el-descriptions-item label="视觉证据">{{ media.visualEvidence }}</el-descriptions-item>
+                              <el-descriptions-item label="标准依据">{{ media.standardEvidence }}</el-descriptions-item>
+                              <el-descriptions-item label="图片页码">{{ media.sourcePageIndex || '-' }}</el-descriptions-item>
+                            </el-descriptions>
+                          </div>
+                        </div>
+                      </div>
+                    </template>
                     <div class="section-title">来源依据</div>
                     <el-descriptions :column="1" border>
                       <el-descriptions-item v-for="item in row.source_evidence" :key="item.knowledgePointId" :label="item.knowledgePointId">
@@ -753,6 +814,7 @@ import {
   editQuestionGenerationTaskCandidate,
   extractQuestionGenerationTaskKnowledgePoints,
   generateMissingQuestionGenerationTaskCandidates,
+  generateImageQuestionCandidates,
   generateQuestionGenerationTaskCandidates,
   generateFromDocuments,
   getQuestionGenerationTaskCoverage,
@@ -768,12 +830,15 @@ import {
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
   parseQuestionGenerationTaskDocument,
+  probeAiVisionConfig,
   publishQuestionGenerationTaskCandidate,
   regenerateQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
   rejectQuestionGenerationTaskCandidateReview,
   splitQuestionGenerationTaskKnowledgePoint,
+  uploadMediaAsset,
   updateQuestionGenerationTaskKnowledgePoint,
+  updateMediaAssetVisualSummary,
   uploadQuestionGenerationTaskDocument,
   validateQuestionGenerationTaskCandidate,
 } from '@/api'
@@ -791,7 +856,10 @@ const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
 const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
+const generatingImageCandidates = ref(false)
 const generatingMissing = ref(false)
+const uploadingImageAsset = ref(false)
+const probingVision = ref(false)
 const validatingCandidateId = ref('')
 const repairingCandidateId = ref('')
 const candidatePollingActive = ref(false)
@@ -834,6 +902,8 @@ const splitText = ref('')
 const mergeText = ref('')
 const candidateOptionCount = ref(2)
 const candidateKnowledgePointIds = ref([])
+const imageCandidateAsset = ref(null)
+const visionProbeResult = ref(null)
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
 const knowledgeFilters = reactive({ document_id: '', status: '', keyword: '' })
@@ -857,6 +927,12 @@ const candidateForm = reactive({
 const rejectForm = reactive({
   rejectionCode: 'OTHER',
   rejectionReason: '',
+})
+const imageCandidateForm = reactive({
+  standardText: '',
+  visualSummary: '',
+  count: 1,
+  difficulty: 'MEDIUM',
 })
 
 const typeOptions = [
@@ -913,6 +989,9 @@ const candidateGenerationHint = computed(() =>
   candidateKnowledgePointIds.value.length
     ? `已选择 ${candidateKnowledgePointIds.value.length} 个考点`
     : `未选择时会为 ${confirmedKnowledgePoints.value.length} 个已确认考点生成`,
+)
+const canGenerateImageCandidate = computed(() =>
+  Boolean(imageCandidateAsset.value?.mediaAssetId && imageCandidateForm.visualSummary.trim() && imageCandidateForm.standardText.trim()),
 )
 const coverageMissingButtonEnabled = computed(() =>
   Boolean(selectedUncoveredCoverageRows.value.length || uncoveredCoverageRows.value.length),
@@ -1160,6 +1239,59 @@ async function generateCandidates() {
     startCandidatePolling()
   } finally {
     generatingCandidates.value = false
+  }
+}
+
+async function uploadImageAsset(file) {
+  if (!selectedTask.value) return
+  uploadingImageAsset.value = true
+  try {
+    const data = new FormData()
+    data.append('file', file.raw)
+    if (selectedTask.value.workshop_id) data.append('workshop_id', selectedTask.value.workshop_id)
+    if (imageCandidateForm.visualSummary.trim()) data.append('visual_summary', imageCandidateForm.visualSummary.trim())
+    const res = await uploadMediaAsset(data)
+    imageCandidateAsset.value = res.data
+    if (res.data.visualSummary) imageCandidateForm.visualSummary = res.data.visualSummary
+    ElMessage.success('图片资产已上传')
+  } finally {
+    uploadingImageAsset.value = false
+  }
+}
+
+async function probeVision() {
+  probingVision.value = true
+  try {
+    const res = await probeAiVisionConfig()
+    visionProbeResult.value = res.data
+    ElMessage[res.data.supported ? 'success' : 'warning'](res.data.supported ? '当前 API 已确认可识图' : '当前 API 未确认可识图，请使用人工视觉描述')
+  } finally {
+    probingVision.value = false
+  }
+}
+
+async function generateImageCandidates() {
+  if (!selectedTask.value || !imageCandidateAsset.value) return
+  generatingImageCandidates.value = true
+  try {
+    if (imageCandidateForm.visualSummary.trim()) {
+      await updateMediaAssetVisualSummary(imageCandidateAsset.value.mediaAssetId, {
+        visualSummary: imageCandidateForm.visualSummary.trim(),
+      })
+    }
+    const res = await generateImageQuestionCandidates({
+      mediaAssetId: imageCandidateAsset.value.mediaAssetId,
+      standardText: imageCandidateForm.standardText.trim(),
+      visualSummary: imageCandidateForm.visualSummary.trim(),
+      count: imageCandidateForm.count,
+      difficulty: imageCandidateForm.difficulty,
+      workshopId: selectedTask.value.workshop_id || undefined,
+    })
+    const created = res.data?.candidates || []
+    ElMessage.success(`已生成 ${created.length} 道图片候选题`)
+    await refreshCandidatePanel()
+  } finally {
+    generatingImageCandidates.value = false
   }
 }
 
@@ -1879,6 +2011,70 @@ p{margin:6px 0 0;color:#606266}
 .candidate-counts{margin:10px 0 12px}
 .candidate-detail{padding:8px 4px 12px}
 .option-tag{margin:0 8px 8px 0}
+.image-candidate-panel{
+  margin-bottom:14px;
+  padding:14px;
+  border:1px solid #e4e7ed;
+  border-radius:6px;
+  background:#fff;
+}
+.image-candidate-uploader{
+  display:flex;
+  gap:10px;
+  align-items:center;
+  flex-wrap:wrap;
+  margin-bottom:12px;
+}
+.image-candidate-grid{
+  display:grid;
+  grid-template-columns:220px 1fr;
+  gap:14px;
+  align-items:start;
+}
+.image-asset-preview{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-height:160px;
+  overflow:hidden;
+  border:1px solid #dcdfe6;
+  border-radius:6px;
+  background:#f5f7fa;
+}
+.image-asset-preview img{
+  width:100%;
+  height:100%;
+  max-height:220px;
+  object-fit:contain;
+}
+.image-candidate-form :deep(.el-form-item){
+  margin-bottom:10px;
+}
+.image-candidate-controls{
+  display:flex;
+  gap:10px;
+  align-items:flex-start;
+  flex-wrap:wrap;
+}
+.candidate-media-list{
+  display:grid;
+  gap:12px;
+  margin-bottom:12px;
+}
+.candidate-media-item{
+  display:grid;
+  grid-template-columns:220px 1fr;
+  gap:12px;
+  align-items:start;
+}
+.candidate-media-item img{
+  width:100%;
+  max-height:220px;
+  object-fit:contain;
+  border:1px solid #dcdfe6;
+  border-radius:6px;
+  background:#f5f7fa;
+}
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
 .issue-line{margin-top:6px;font-size:12px;color:#c45656}
@@ -1951,6 +2147,11 @@ p{margin:6px 0 0;color:#606266}
   .workflow-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
   .inline-actions{display:block}
   .inline-actions .el-select,.inline-actions .el-input{width:100%;margin-bottom:10px}
+  .image-candidate-grid,
+  .candidate-media-item{display:block}
+  .image-asset-preview,
+  .candidate-media-item img{margin-bottom:10px}
+  .image-candidate-controls{display:block}
   .page-preview{display:block}
   .page-preview img{margin-bottom:12px}
   .compare-snapshots{display:block}
