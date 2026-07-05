@@ -159,3 +159,20 @@
 | F3-11 | 数据库迁移可升级、降级、空库执行 | PASS | 当前库和 `smartexam_phase3_empty` 均完成 `0018 -> 0019 -> 0018 -> 0019` |
 | F3-12 | 原功能回归通过 | PASS | 本地和容器 `pytest -q` 均为 `97 passed` |
 | F3-13 | Docker 服务健康 | PASS | `docker compose ps` 显示 api、worker、admin-web、postgres、redis、minio 运行；健康检查 `status=healthy` |
+
+## 2026-07-05 图片选择题候选生成 MVP 增量
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| IMG-MVP-01 | 已复用现有图片资产和候选题机制 | PASS | 复用 `document_image_assets` 与 `generated_question_candidates`；新增 `question_candidate_media_links` |
+| IMG-MVP-02 | 可判断当前 API 是否可识图 | PASS | `POST /api/system/ai-config/probe-vision`；`ModelGateway.probe_vision()` 发送最小多模态请求 |
+| IMG-MVP-03 | 可上传图片资产 | PASS | `POST /api/media-assets/upload`；`test_image_candidate_generation_uploads_asset_and_stays_isolated` |
+| IMG-MVP-04 | 可填写或更新视觉描述 | PASS | `PUT /api/media-assets/{id}/visual-summary`；同测试断言更新成功 |
+| IMG-MVP-05 | 可基于图片、视觉描述和标准文本生成图片候选题 | PASS | `POST /api/question-candidates/generate/image`；图片候选题 `question_type=IMAGE_SINGLE_CHOICE` |
+| IMG-MVP-06 | 图片候选题进入候选题表，不直接进入正式题库 | PASS | `test_image_candidate_generation_uploads_asset_and_stays_isolated` 断言 `GeneratedQuestionCandidate=1` 且 `Question` 数不变 |
+| IMG-MVP-07 | 候选题保存图片关联、视觉证据和标准依据 | PASS | `question_candidate_media_links`；候选题响应 `mediaLinks`；测试断言 `visualEvidence`、`standardEvidence` |
+| IMG-MVP-08 | 图片题硬校验拒绝缺图、非图片依赖、缺视觉证据、缺标准依据 | PASS | `tests/test_image_question_candidates.py` 覆盖 `REJECTED_NO_IMAGE_BOUND`、`REJECTED_NOT_IMAGE_DEPENDENT`、`REJECTED_NO_VISUAL_GROUNDING`、`REJECTED_NO_STANDARD_EVIDENCE` |
+| IMG-MVP-09 | 图片题硬校验拒绝非 ABCD 四选项、弱干扰项、答案泄露和伪图片题 | PASS | 同测试覆盖 `REJECTED_OPTION_COUNT_INVALID`、`REJECTED_WEAK_DISTRACTORS`、`REJECTED_ANSWER_LEAKED`、`REJECTED_FAKE_IMAGE_QUESTION` |
+| IMG-MVP-10 | 查询候选题返回图片信息 | PASS | `candidate_out_with_media()`；测试断言候选题列表和详情均返回 `mediaLinks` |
+| IMG-MVP-11 | 管理端审核页展示图片、视觉证据和标准依据 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` PASS |
+| IMG-MVP-12 | 后端回归和静态检查已执行 | PASS | `pytest` 组合 `69 passed, 1 skipped`；`ruff check app tests alembic` PASS |

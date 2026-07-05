@@ -35,6 +35,33 @@
   - Alembic 当前库、回滚再升级、空库迁移、旧数据兼容升级：PASS，当前 `0017 (head)`
 - 本阶段未新增开放已知问题。
 
+## 2026-07-05 图片选择题候选生成 MVP 增量
+
+- 状态：COMPLETED
+- 迁移：`apps/api/alembic/versions/0022_image_candidate_media_links.py`
+- 提交：
+  - `59904ce feat: 增加图片候选题关联基础`
+  - `522a1de feat: 增加图片候选题生成校验`
+  - `fcee2be feat: 展示图片候选题审核信息`
+- 完成内容：
+  - 复用既有 `document_image_assets` 作为图片资产主表，新增 `visual_summary`、`quality_score`、`ocr_text` 字段。
+  - 新增 `document_image_regions` 预留图片区域能力；新增 `question_candidate_media_links` 保存候选题与图片、视觉证据、标准依据的关联。
+  - 新增 `POST /api/system/ai-config/probe-vision`，通过真实多模态请求判断当前 OpenAI-Compatible API 是否具备识图能力；Mock 或探测失败时明确返回不支持。
+  - 新增 `POST /api/media-assets/upload`、`PUT /api/media-assets/{id}/visual-summary`、`POST /api/question-candidates/generate/image`。
+  - 新增 `ImageFactCard`、图片题 Prompt、`ImageQuestionHardValidator` 与图片候选题生成服务；题型使用 `IMAGE_SINGLE_CHOICE`，生成结果只进入 `generated_question_candidates`。
+  - 图片题硬校验覆盖图片绑定、题干图片依赖词、视觉证据、标准依据、ABCD 四选项、选项同质、弱干扰项、答案泄露和伪图片题。
+  - 候选题列表和详情新增 `mediaLinks`，管理端候选题审核页可上传图片、填写视觉描述/标准依据、探测识图能力、生成图片候选题，并展示图片预览、视觉证据和标准依据。
+  - 图片候选题发布时兼容现有客观题判分结构，同时保存正式题图片来源字段；未通过审核前不进入正式题库。
+- 真实测试结果：
+  - `cd apps/api; pytest -q tests/test_image_question_candidates.py`：11 passed
+  - `cd apps/api; pytest -q tests/test_phase3_question_generation_validation.py tests/test_phase4_review_publish_coverage.py tests/test_image_question_candidates.py`：51 passed, 1 skipped
+  - `cd apps/api; pytest -q tests/test_phase1_ai_generation_tasks.py tests/test_phase2_document_knowledge.py tests/test_phase3_question_generation_validation.py tests/test_phase4_review_publish_coverage.py tests/test_image_question_candidates.py tests/test_ai_config.py tests/test_ai_gateway.py`：69 passed, 1 skipped
+  - `cd apps/api; ruff check app tests alembic`：All checks passed
+  - `cd apps/admin; npm run build`：PASS，存在既有 Rollup 注释和 chunk size 警告
+- 说明：
+  - 当前 API 若未通过识图探测，图片题生成要求管理员填写 `visualSummary`，不伪造图片识别结果。
+  - 本次未新增开放已知问题。
+
 ## 阶段状态
 
 | 阶段 | 名称 | 状态 | 提交 | 测试结果 |
