@@ -3,7 +3,7 @@
     <div class="page-toolbar">
       <div>
         <h2>AI 出题</h2>
-        <p>阶段一仅创建待处理任务；旧版资料出题能力保留在“旧版生成”中。</p>
+        <p>按资料解析、考点确认、候选题生成、人工审核和正式入库完成文档出题闭环。</p>
       </div>
     </div>
 
@@ -37,9 +37,9 @@
           <el-table-column prop="total_candidate_count" label="候选题" width="100" />
           <el-table-column prop="passed_candidate_count" label="通过" width="90" />
           <el-table-column prop="failed_candidate_count" label="失败" width="90" />
-          <el-table-column label="操作" width="120" align="center">
+          <el-table-column label="操作" width="140" align="center">
             <template #default="{ row }">
-              <el-button :icon="View" circle text title="查看详情" @click="openTask(row)" />
+              <el-button :icon="View" text @click="openTask(row)">查看详情</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -144,26 +144,71 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-drawer v-model="detailVisible" title="任务详情" size="720px">
+    <el-dialog
+      v-model="detailVisible"
+      class="task-detail-dialog"
+      width="min(1180px, calc(100vw - 48px))"
+      top="4vh"
+      :close-on-click-modal="false"
+    >
+      <template #header>
+        <div class="detail-dialog-title">
+          <div>
+            <h3>AI 出题任务</h3>
+            <span>{{ selectedTask?.id || '-' }}</span>
+          </div>
+          <el-tag v-if="selectedTask" :type="statusTag(selectedTask.status)" size="large">{{ selectedTask.status }}</el-tag>
+        </div>
+      </template>
       <template v-if="selectedTask">
-        <el-descriptions :column="2" border>
-          <el-descriptions-item label="任务ID">{{ selectedTask.id }}</el-descriptions-item>
-          <el-descriptions-item label="状态">{{ selectedTask.status }}</el-descriptions-item>
-          <el-descriptions-item label="创建人">{{ selectedTask.created_by || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{ formatDate(selectedTask.created_at) }}</el-descriptions-item>
-          <el-descriptions-item label="候选题总数">{{ selectedTask.total_candidate_count }}</el-descriptions-item>
-          <el-descriptions-item label="通过数量">{{ selectedTask.passed_candidate_count }}</el-descriptions-item>
-          <el-descriptions-item label="失败数量">{{ selectedTask.failed_candidate_count }}</el-descriptions-item>
-          <el-descriptions-item label="错误信息">{{ selectedTask.error_message || '-' }}</el-descriptions-item>
-        </el-descriptions>
+        <div class="task-detail-shell">
+          <div class="task-summary">
+            <div class="task-summary-main">
+              <span class="summary-label">创建信息</span>
+              <strong>{{ formatDate(selectedTask.created_at) }}</strong>
+              <p>{{ selectedTask.created_by || '-' }}</p>
+            </div>
+            <div class="summary-metrics">
+              <div class="metric-item">
+                <span>资料</span>
+                <strong>{{ taskDocuments.length }}</strong>
+              </div>
+              <div class="metric-item">
+                <span>考点</span>
+                <strong>{{ confirmedKnowledgePoints.length }} / {{ knowledgePoints.length }}</strong>
+              </div>
+              <div class="metric-item">
+                <span>候选题</span>
+                <strong>{{ selectedTask.total_candidate_count }}</strong>
+              </div>
+              <div class="metric-item">
+                <span>通过 / 失败</span>
+                <strong>{{ selectedTask.passed_candidate_count }} / {{ selectedTask.failed_candidate_count }}</strong>
+              </div>
+            </div>
+          </div>
 
-        <el-alert
-          class="task-alert"
-          type="info"
-          :closable="false"
-          show-icon
-          title="任务已创建，尚未开始资料解析和题目生成。"
-        />
+          <div class="workflow-steps" aria-label="AI 出题流程">
+            <button
+              v-for="step in detailSteps"
+              :key="step.name"
+              type="button"
+              :class="['workflow-step', { active: detailTab === step.name, ready: step.ready }]"
+              @click="detailTab = step.name"
+            >
+              <span>{{ step.index }}</span>
+              <strong>{{ step.label }}</strong>
+              <em>{{ step.value }}</em>
+            </button>
+          </div>
+
+          <el-alert
+            class="task-alert"
+            :type="taskHint.type"
+            :closable="false"
+            show-icon
+            :title="taskHint.title"
+          />
 
         <el-tabs v-model="detailTab" class="detail-tabs">
           <el-tab-pane label="资料" name="documents">
@@ -186,17 +231,31 @@
               </el-table-column>
               <el-table-column prop="page_count" label="页数" width="80" />
               <el-table-column prop="error_message" label="失败原因" min-width="160" show-overflow-tooltip />
-              <el-table-column label="操作" width="150" align="center">
+              <el-table-column label="操作" width="190" align="center">
                 <template #default="{ row }">
-                  <el-button :icon="Refresh" circle text title="启动解析" :loading="parsingDocumentId === row.id" @click="parseTaskDocument(row)" />
-                  <el-button :icon="View" circle text title="查看解析结果" @click="openDocumentPages(row)" />
+                  <el-button size="small" :icon="Refresh" :loading="parsingDocumentId === row.id" @click="parseTaskDocument(row)">解析</el-button>
+                  <el-button size="small" :icon="View" @click="openDocumentPages(row)">结果</el-button>
                 </template>
               </el-table-column>
             </el-table>
           </el-tab-pane>
 
           <el-tab-pane label="解析结果" name="pages">
-            <el-empty v-if="!selectedDocument" description="请选择资料查看解析结果" />
+            <div v-if="!selectedDocument" class="document-picker-empty">
+              <el-empty description="选择一份资料查看解析结果" />
+              <div v-if="taskDocuments.length" class="document-picker-list">
+                <button
+                  v-for="item in taskDocuments"
+                  :key="item.id"
+                  type="button"
+                  class="document-picker-item"
+                  @click="openDocumentPages(item)"
+                >
+                  <strong>{{ item.original_filename }}</strong>
+                  <span>{{ item.status }} · {{ item.page_count || 0 }} 页</span>
+                </button>
+              </div>
+            </div>
             <template v-else>
               <div class="section-title">{{ selectedDocument.original_filename }}</div>
               <el-table v-loading="loadingPages" :data="documentPages" border>
@@ -204,9 +263,9 @@
                 <el-table-column prop="parse_channel" label="通道" width="120" />
                 <el-table-column prop="parse_status" label="状态" width="120" />
                 <el-table-column prop="normalized_text" label="文字" min-width="220" show-overflow-tooltip />
-                <el-table-column label="操作" width="90" align="center">
+                <el-table-column label="操作" width="110" align="center">
                   <template #default="{ row }">
-                    <el-button :icon="View" circle text title="查看页面" @click="openPageDetail(row)" />
+                    <el-button size="small" :icon="View" @click="openPageDetail(row)">查看</el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -236,17 +295,42 @@
               <el-input v-model="knowledgeFilters.keyword" clearable placeholder="搜索考点" @change="loadKnowledgePoints" />
               <el-button type="primary" :icon="MagicStick" :loading="extractingKnowledge" @click="extractKnowledge">提取考点</el-button>
             </div>
+            <div class="inline-actions">
+              <el-button
+                type="success"
+                :icon="Check"
+                :disabled="!selectedKnowledgeRows.some(row => row.status === 'AUTO_EXTRACTED')"
+                :loading="confirmingKnowledge"
+                @click="confirmSelectedKnowledge"
+              >
+                确认选中考点
+              </el-button>
+              <el-button
+                :disabled="!autoExtractedKnowledgePoints.length"
+                :loading="confirmingKnowledge"
+                @click="confirmAllAutoKnowledge"
+              >
+                一键确认全部自动提取
+              </el-button>
+              <span class="knowledge-summary-text">
+                已确认 {{ confirmedKnowledgePoints.length }} / {{ allKnowledgePoints.length }}，当前列表 {{ knowledgePoints.length }} 条
+              </span>
+            </div>
             <el-table v-loading="loadingKnowledge" :data="knowledgePoints" border @selection-change="onKnowledgeSelectionChange">
               <el-table-column type="selection" width="45" />
               <el-table-column prop="knowledge_text" label="考点" min-width="220" show-overflow-tooltip />
               <el-table-column prop="category" label="分类" width="140" show-overflow-tooltip />
               <el-table-column prop="inspection_object" label="对象" width="110" show-overflow-tooltip />
               <el-table-column prop="standard" label="标准" width="120" show-overflow-tooltip />
-              <el-table-column prop="status" label="状态" width="120" />
+              <el-table-column prop="status" label="状态" width="130">
+                <template #default="{ row }">
+                  <el-tag :type="knowledgeStatusTag(row.status)" effect="plain">{{ knowledgeStatusText(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
               <el-table-column label="操作" width="210" align="center">
                 <template #default="{ row }">
                   <el-button :icon="Edit" circle text title="编辑" @click="openKnowledgeEdit(row)" />
-                  <el-button :icon="Check" circle text title="确认" @click="confirmKnowledge(row)" />
+                  <el-button :icon="Check" circle text title="确认" :disabled="row.status === 'CONFIRMED'" @click="confirmKnowledge(row)" />
                   <el-button :icon="CircleClose" circle text title="禁用" @click="disableKnowledge(row)" />
                   <el-button :icon="Delete" circle text type="danger" title="删除" @click="deleteKnowledge(row)" />
                 </template>
@@ -286,9 +370,10 @@
                 :disabled="!confirmedKnowledgePoints.length"
                 @click="generateCandidates"
               >
-                生成候选题
+                {{ candidateGenerationButtonText }}
               </el-button>
               <el-button :icon="Refresh" :loading="loadingCandidates" @click="refreshCandidatePanel">刷新</el-button>
+              <span class="knowledge-summary-text">{{ candidateGenerationHint }}</span>
               <el-tag v-if="candidatePollingActive" type="warning" effect="plain">正在等待生成/校验完成，完成后自动刷新</el-tag>
             </div>
             <el-descriptions v-if="selectedTask" :column="3" border class="candidate-counts">
@@ -345,8 +430,16 @@
               </el-table-column>
               <el-table-column prop="question_type" label="题型" width="140" />
               <el-table-column prop="stem" label="题干" min-width="220" show-overflow-tooltip />
-              <el-table-column prop="status" label="状态" width="140" />
-              <el-table-column prop="validation_status" label="校验" width="120" />
+              <el-table-column prop="status" label="状态" width="140">
+                <template #default="{ row }">
+                  <el-tag :type="candidateStatusTag(row.status)" effect="plain">{{ candidateStatusText(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="validation_status" label="校验" width="120">
+                <template #default="{ row }">
+                  <el-tag :type="validationStatusTag(row.validation_status)" effect="plain">{{ validationStatusText(row.validation_status) }}</el-tag>
+                </template>
+              </el-table-column>
               <el-table-column prop="generation_attempts" label="尝试" width="90" />
               <el-table-column label="操作" width="190" align="center">
                 <template #default="{ row }">
@@ -418,11 +511,23 @@
               </el-select>
               <el-input v-model="coverageFilters.keyword" clearable placeholder="搜索来源或考点" @change="loadCoveragePoints" />
               <el-button :icon="Refresh" :loading="loadingCoverage" @click="loadCoverage">刷新覆盖</el-button>
-              <el-button type="primary" :icon="MagicStick" :loading="generatingMissing" @click="generateMissingCandidates">为未覆盖考点补题</el-button>
+              <el-button
+                type="primary"
+                :icon="MagicStick"
+                :loading="generatingMissing"
+                :disabled="!coverageMissingButtonEnabled"
+                @click="generateMissingCandidates"
+              >
+                {{ coverageMissingButtonText }}
+              </el-button>
             </div>
             <el-table v-loading="loadingCoverage" :data="coveragePoints" border @selection-change="onCoverageSelectionChange">
               <el-table-column type="selection" width="45" />
-              <el-table-column prop="coverageStatus" label="覆盖状态" width="140" />
+              <el-table-column prop="coverageStatus" label="覆盖状态" width="140">
+                <template #default="{ row }">
+                  <el-tag :type="coverageStatusTag(row.coverageStatus)" effect="plain">{{ coverageStatusText(row.coverageStatus) }}</el-tag>
+                </template>
+              </el-table-column>
               <el-table-column label="考点" min-width="220" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.knowledgePoint.knowledge_text }}</template>
               </el-table-column>
@@ -447,9 +552,16 @@
               title="发布后题目将进入原有题库，并可被组卷和考试功能使用。"
             />
             <div class="inline-actions">
-              <el-button type="success" :disabled="!selectedCandidateRows.length" @click="batchApproveCandidates">批量批准</el-button>
-              <el-button type="warning" :disabled="!selectedCandidateRows.length" @click="openBatchRejectDialog">批量驳回</el-button>
-              <el-button type="primary" :disabled="!selectedCandidateRows.length" @click="confirmBatchPublish">批量正式入库</el-button>
+              <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="batchApproveCandidates">
+                批量批准 {{ selectedApprovableCandidates.length || '' }}
+              </el-button>
+              <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openBatchRejectDialog">
+                批量驳回 {{ selectedRejectableCandidates.length || '' }}
+              </el-button>
+              <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="confirmBatchPublish">
+                批量正式入库 {{ selectedPublishableCandidates.length || '' }}
+              </el-button>
+              <span class="knowledge-summary-text">仅会处理所选题目中状态合规的候选题。</span>
             </div>
             <el-descriptions :column="4" border class="candidate-counts">
               <el-descriptions-item label="候选题">{{ selectedTask?.total_candidate_count || 0 }}</el-descriptions-item>
@@ -460,8 +572,16 @@
             <el-table :data="candidates" border @selection-change="onCandidateSelectionChange">
               <el-table-column type="selection" width="45" />
               <el-table-column prop="stem" label="题干" min-width="260" show-overflow-tooltip />
-              <el-table-column prop="status" label="状态" width="130" />
-              <el-table-column prop="validation_status" label="校验" width="110" />
+              <el-table-column prop="status" label="状态" width="130">
+                <template #default="{ row }">
+                  <el-tag :type="candidateStatusTag(row.status)" effect="plain">{{ candidateStatusText(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="validation_status" label="校验" width="110">
+                <template #default="{ row }">
+                  <el-tag :type="validationStatusTag(row.validation_status)" effect="plain">{{ validationStatusText(row.validation_status) }}</el-tag>
+                </template>
+              </el-table-column>
               <el-table-column prop="content_version" label="版本" width="80" />
               <el-table-column prop="published_question_id" label="正式题ID" min-width="180" show-overflow-tooltip />
               <el-table-column label="操作" width="230" align="center">
@@ -474,8 +594,9 @@
             </el-table>
           </el-tab-pane>
         </el-tabs>
+        </div>
       </template>
-    </el-drawer>
+    </el-dialog>
 
     <el-dialog v-model="knowledgeEditVisible" title="编辑考点" width="620px">
       <el-form :model="knowledgeForm" label-width="100px">
@@ -683,6 +804,7 @@ const coveragePoints = ref([])
 const taskDocuments = ref([])
 const documentPages = ref([])
 const knowledgePoints = ref([])
+const allKnowledgePoints = ref([])
 const selectedTask = ref(null)
 const selectedDocument = ref(null)
 const selectedPage = ref(null)
@@ -694,6 +816,7 @@ const detailVisible = ref(false)
 const detailTab = ref('documents')
 const uploadingDocument = ref(false)
 const extractingKnowledge = ref(false)
+const confirmingKnowledge = ref(false)
 const parsingDocumentId = ref('')
 const knowledgeEditVisible = ref(false)
 const splitVisible = ref(false)
@@ -764,7 +887,103 @@ const availableDocuments = computed(() =>
   documents.value.filter(item => item.workshop_id === form.workshop_id && item.status === 'PARSED'),
 )
 const totalScore = computed(() => form.question_types.reduce((sum, item) => sum + item.count * item.score, 0))
-const confirmedKnowledgePoints = computed(() => knowledgePoints.value.filter(item => item.status === 'CONFIRMED'))
+const confirmedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => item.status === 'CONFIRMED'))
+const autoExtractedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => item.status === 'AUTO_EXTRACTED'))
+const parsedDocumentCount = computed(() => taskDocuments.value.filter(item => item.status === 'PARSED').length)
+const publishedCoveragePercent = computed(() => coverageSummary.value ? ratePercent(coverageSummary.value.publishedCoverageRate) : 0)
+const selectedApprovableCandidates = computed(() =>
+  selectedCandidateRows.value.filter(row => row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED'),
+)
+const selectedRejectableCandidates = computed(() =>
+  selectedCandidateRows.value.filter(row => row.status !== 'PUBLISHED'),
+)
+const selectedPublishableCandidates = computed(() =>
+  selectedCandidateRows.value.filter(row => row.status === 'APPROVED'),
+)
+const selectedUncoveredCoverageRows = computed(() =>
+  selectedCoverageRows.value.filter(row => row.coverageStatus === 'UNCOVERED'),
+)
+const uncoveredCoverageRows = computed(() =>
+  coveragePoints.value.filter(row => row.coverageStatus === 'UNCOVERED'),
+)
+const candidateGenerationButtonText = computed(() =>
+  candidateKnowledgePointIds.value.length ? '生成选中考点候选题' : '生成全部确认考点候选题',
+)
+const candidateGenerationHint = computed(() =>
+  candidateKnowledgePointIds.value.length
+    ? `已选择 ${candidateKnowledgePointIds.value.length} 个考点`
+    : `未选择时会为 ${confirmedKnowledgePoints.value.length} 个已确认考点生成`,
+)
+const coverageMissingButtonEnabled = computed(() =>
+  Boolean(selectedUncoveredCoverageRows.value.length || uncoveredCoverageRows.value.length),
+)
+const coverageMissingButtonText = computed(() =>
+  selectedUncoveredCoverageRows.value.length
+    ? `为选中未覆盖考点补题 ${selectedUncoveredCoverageRows.value.length}`
+    : `为全部未覆盖考点补题 ${uncoveredCoverageRows.value.length}`,
+)
+const detailSteps = computed(() => [
+  {
+    index: '01',
+    label: '资料',
+    name: 'documents',
+    value: `${taskDocuments.value.length} 份`,
+    ready: taskDocuments.value.length > 0,
+  },
+  {
+    index: '02',
+    label: '解析结果',
+    name: 'pages',
+    value: parsedDocumentCount.value ? `${parsedDocumentCount.value} 份已解析` : '待解析',
+    ready: parsedDocumentCount.value > 0,
+  },
+  {
+    index: '03',
+    label: '考点库',
+    name: 'knowledge',
+    value: `${confirmedKnowledgePoints.value.length} 个已确认`,
+    ready: confirmedKnowledgePoints.value.length > 0,
+  },
+  {
+    index: '04',
+    label: '候选题',
+    name: 'candidates',
+    value: `${selectedTask.value?.total_candidate_count || 0} 道`,
+    ready: Boolean(selectedTask.value?.total_candidate_count),
+  },
+  {
+    index: '05',
+    label: '覆盖情况',
+    name: 'coverage',
+    value: `${publishedCoveragePercent.value}% 入库`,
+    ready: Boolean(coverageSummary.value?.confirmedKnowledgePointCount),
+  },
+  {
+    index: '06',
+    label: '审核与入库',
+    name: 'review',
+    value: `${coverageSummary.value?.publishedCoveredCount || 0} 个考点`,
+    ready: Boolean(coverageSummary.value?.approvedCoveredCount || coverageSummary.value?.publishedCoveredCount),
+  },
+])
+const taskHint = computed(() => {
+  if (!taskDocuments.value.length) {
+    return { type: 'info', title: '先上传资料。上传后点击资料行右侧的启动解析，解析完成后会自动进入解析结果。' }
+  }
+  if (!parsedDocumentCount.value) {
+    return { type: 'warning', title: '资料已上传，尚未完成解析。请在资料页点击启动解析。' }
+  }
+  if (!confirmedKnowledgePoints.value.length) {
+    return { type: 'warning', title: '资料已解析。下一步进入考点库提取并确认可用于出题的原子考点。' }
+  }
+  if (!selectedTask.value?.total_candidate_count) {
+    return { type: 'info', title: '考点已确认。下一步选择考点和题型，生成候选题。' }
+  }
+  if ((coverageSummary.value?.publishedCoveredCount || 0) === 0) {
+    return { type: 'warning', title: '候选题仍未进入正式题库。请完成校验、批准和正式入库。' }
+  }
+  return { type: 'success', title: '已有候选题正式入库，可继续补齐覆盖或进入题库、组卷和考试验收。' }
+})
 const canGenerate = computed(() =>
   form.workshop_id
   && form.document_ids.length
@@ -882,7 +1101,7 @@ async function createEmptyTask() {
   try {
     const res = await createQuestionGenerationTask({
       workshop_id: taskWorkshopId.value || undefined,
-      metadata: { entry: 'admin-web-phase1' },
+      metadata: { entry: 'admin-web-document-ai' },
     })
     ElMessage.success('任务已创建，尚未开始资料解析和题目生成。')
     taskPager.page = 1
@@ -901,7 +1120,7 @@ async function openTask(task) {
   selectedPage.value = null
   loadingCandidates.value = true
   try {
-    await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgePoints(), loadCoverage()])
+    await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgeOverview(), loadKnowledgePoints(), loadCoverage()])
     if (isCandidateTaskRunning(selectedTask.value?.status)) {
       startCandidatePolling()
     }
@@ -937,7 +1156,7 @@ async function generateCandidates() {
       optionCount: candidateOptionCount.value,
     })
     ElMessage.success('候选题生成和校验已启动')
-    await Promise.all([refreshCandidatePanel(), loadKnowledgePoints()])
+    await Promise.all([refreshCandidatePanel(), loadKnowledgeOverview(), loadKnowledgePoints()])
     startCandidatePolling()
   } finally {
     generatingCandidates.value = false
@@ -1011,10 +1230,12 @@ async function loadCoveragePoints() {
 
 async function generateMissingCandidates() {
   if (!selectedTask.value) return
+  const rows = selectedUncoveredCoverageRows.value.length ? selectedUncoveredCoverageRows.value : uncoveredCoverageRows.value
+  if (!rows.length) return
   generatingMissing.value = true
   try {
     await generateMissingQuestionGenerationTaskCandidates(selectedTask.value.id, {
-      knowledgePointIds: selectedCoverageRows.value.map(row => row.knowledgePoint.id),
+      knowledgePointIds: rows.map(row => row.knowledgePoint.id),
       optionCount: candidateOptionCount.value,
       force: false,
     })
@@ -1086,8 +1307,10 @@ function openBatchRejectDialog() {
 async function submitReject() {
   if (!selectedTask.value) return
   if (batchRejectMode.value) {
+    const rows = selectedRejectableCandidates.value
+    if (!rows.length) return
     const res = await batchRejectQuestionGenerationTaskCandidates(selectedTask.value.id, {
-      candidateIds: selectedCandidateRows.value.map(row => row.id),
+      candidateIds: rows.map(row => row.id),
       rejectionCode: rejectForm.rejectionCode,
       rejectionReason: rejectForm.rejectionReason,
     })
@@ -1116,8 +1339,10 @@ async function regenerateCandidate(row) {
 }
 
 async function batchApproveCandidates() {
+  const rows = selectedApprovableCandidates.value
+  if (!rows.length) return
   const res = await batchApproveQuestionGenerationTaskCandidates(selectedTask.value.id, {
-    candidateIds: selectedCandidateRows.value.map(row => row.id),
+    candidateIds: rows.map(row => row.id),
     comment: '批量人工审核通过',
   })
   showBatchResult(res.data)
@@ -1125,7 +1350,8 @@ async function batchApproveCandidates() {
 }
 
 async function confirmBatchPublish() {
-  const rows = selectedCandidateRows.value
+  const rows = selectedPublishableCandidates.value
+  if (!rows.length) return
   const single = rows.filter(row => row.question_type === 'single_choice').length
   const multiple = rows.filter(row => row.question_type === 'multiple_choice').length
   const covered = new Set(rows.flatMap(row => row.knowledge_point_ids || [])).size
@@ -1216,7 +1442,63 @@ function candidateStatusTag(status) {
 function validationStatusTag(status) {
   if (status === 'FAILED') return 'danger'
   if (status === 'PASSED') return 'success'
+  if (status === 'PENDING') return 'warning'
   return 'info'
+}
+
+function candidateStatusText(status) {
+  const map = {
+    DRAFT: '草稿',
+    VALIDATING: '校验中',
+    PENDING_REVIEW: '待审核',
+    APPROVED: '已批准',
+    REJECTED: '已驳回',
+    FAILED: '失败',
+    PUBLISHED: '已入库',
+  }
+  return map[status] || status || '-'
+}
+
+function validationStatusText(status) {
+  const map = {
+    PENDING: '待校验',
+    PASSED: '通过',
+    FAILED: '失败',
+  }
+  return map[status] || status || '-'
+}
+
+function coverageStatusText(status) {
+  const map = {
+    UNCOVERED: '未覆盖',
+    CANDIDATE_GENERATED: '已生成',
+    VALIDATION_FAILED: '校验失败',
+    PENDING_REVIEW: '待审核',
+    APPROVED: '已批准',
+    PUBLISHED: '已入库',
+  }
+  return map[status] || status || '-'
+}
+
+function coverageStatusTag(status) {
+  if (status === 'PUBLISHED') return 'success'
+  if (status === 'APPROVED' || status === 'PENDING_REVIEW') return 'warning'
+  if (status === 'VALIDATION_FAILED') return 'danger'
+  if (status === 'UNCOVERED') return 'info'
+  return 'primary'
+}
+
+function knowledgeStatusText(status) {
+  if (status === 'CONFIRMED') return '已确认'
+  if (status === 'DISABLED') return '已禁用'
+  if (status === 'AUTO_EXTRACTED') return '待确认'
+  return status || '-'
+}
+
+function knowledgeStatusTag(status) {
+  if (status === 'CONFIRMED') return 'success'
+  if (status === 'DISABLED') return 'info'
+  return 'warning'
 }
 
 async function loadTaskDocuments() {
@@ -1281,10 +1563,19 @@ async function extractKnowledge() {
   try {
     const res = await extractQuestionGenerationTaskKnowledgePoints(selectedTask.value.id)
     ElMessage.success(`已提取 ${res.data.created || 0} 个考点`)
-    await loadKnowledgePoints()
+    await Promise.all([loadKnowledgeOverview(), loadKnowledgePoints()])
   } finally {
     extractingKnowledge.value = false
   }
+}
+
+async function loadKnowledgeOverview() {
+  if (!selectedTask.value) return
+  const res = await listQuestionGenerationTaskKnowledgePoints(selectedTask.value.id, {
+    page: 1,
+    page_size: 100,
+  })
+  allKnowledgePoints.value = res.data.items || []
 }
 
 async function loadKnowledgePoints() {
@@ -1302,6 +1593,10 @@ async function loadKnowledgePoints() {
   } finally {
     loadingKnowledge.value = false
   }
+}
+
+async function refreshKnowledgeState() {
+  await Promise.all([loadKnowledgeOverview(), loadKnowledgePoints(), loadCoverage()])
 }
 
 function openKnowledgeEdit(row) {
@@ -1331,22 +1626,45 @@ async function saveKnowledge() {
   })
   knowledgeEditVisible.value = false
   ElMessage.success('考点已更新')
-  await loadKnowledgePoints()
+  await refreshKnowledgeState()
 }
 
 async function confirmKnowledge(row) {
+  if (row.status === 'CONFIRMED') return
   await confirmQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
-  await loadKnowledgePoints()
+  ElMessage.success('考点已确认')
+  await refreshKnowledgeState()
+}
+
+async function confirmKnowledgeRows(rows) {
+  const pendingRows = rows.filter(row => row.status === 'AUTO_EXTRACTED')
+  if (!pendingRows.length) return
+  confirmingKnowledge.value = true
+  try {
+    await Promise.all(pendingRows.map(row => confirmQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)))
+    ElMessage.success(`已确认 ${pendingRows.length} 个考点`)
+    await refreshKnowledgeState()
+  } finally {
+    confirmingKnowledge.value = false
+  }
+}
+
+async function confirmSelectedKnowledge() {
+  await confirmKnowledgeRows(selectedKnowledgeRows.value)
+}
+
+async function confirmAllAutoKnowledge() {
+  await confirmKnowledgeRows(autoExtractedKnowledgePoints.value)
 }
 
 async function disableKnowledge(row) {
   await disableQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
-  await loadKnowledgePoints()
+  await refreshKnowledgeState()
 }
 
 async function deleteKnowledge(row) {
   await deleteQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
-  await loadKnowledgePoints()
+  await refreshKnowledgeState()
 }
 
 function openSplitDialog() {
@@ -1359,7 +1677,7 @@ async function splitKnowledge() {
   const points = splitText.value.split('\n').map(item => item.trim()).filter(Boolean).map(text => ({ knowledge_text: text }))
   await splitQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, source.id, { points })
   splitVisible.value = false
-  await loadKnowledgePoints()
+  await refreshKnowledgeState()
 }
 
 function openMergeDialog() {
@@ -1373,7 +1691,7 @@ async function mergeKnowledge() {
     knowledge_text: mergeText.value,
   })
   mergeVisible.value = false
-  await loadKnowledgePoints()
+  await refreshKnowledgeState()
 }
 
 async function generate() {
@@ -1410,10 +1728,153 @@ p{margin:6px 0 0;color:#606266}
 .task-actions .el-select{width:260px}
 .task-alert{margin:12px 0 16px}
 .pagination-row{display:flex;justify-content:flex-end;margin-top:16px}
-.detail-tabs{margin-top:18px}
+.task-detail-dialog :deep(.el-dialog){
+  max-width:1180px;
+  border-radius:6px;
+}
+.task-detail-dialog :deep(.el-dialog__header){
+  margin-right:0;
+  padding:20px 24px 14px;
+  border-bottom:1px solid #ebeef5;
+}
+.task-detail-dialog :deep(.el-dialog__body){
+  padding:0;
+}
+.task-detail-dialog :deep(.el-dialog__headerbtn){
+  top:18px;
+}
+.detail-dialog-title{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:16px;
+  padding-right:36px;
+}
+.detail-dialog-title h3{
+  margin:0 0 6px;
+  font-size:18px;
+  line-height:1.25;
+}
+.detail-dialog-title span{
+  font-size:13px;
+  color:#909399;
+}
+.task-detail-shell{
+  max-height:calc(92vh - 74px);
+  overflow:auto;
+  padding:18px 24px 24px;
+}
+.task-summary{
+  display:grid;
+  grid-template-columns:minmax(220px,300px) 1fr;
+  gap:16px;
+  align-items:stretch;
+  margin-bottom:14px;
+}
+.task-summary-main,
+.metric-item{
+  border:1px solid #e4e7ed;
+  border-radius:6px;
+  background:#fff;
+}
+.task-summary-main{
+  padding:14px 16px;
+}
+.summary-label,
+.metric-item span{
+  display:block;
+  color:#909399;
+  font-size:12px;
+  line-height:1.2;
+}
+.task-summary-main strong{
+  display:block;
+  margin-top:8px;
+  color:#303133;
+  font-size:16px;
+}
+.task-summary-main p{
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.summary-metrics{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:10px;
+}
+.metric-item{
+  min-width:0;
+  padding:12px 14px;
+}
+.metric-item strong{
+  display:block;
+  margin-top:8px;
+  color:#303133;
+  font-size:18px;
+  line-height:1.2;
+}
+.workflow-steps{
+  display:grid;
+  grid-template-columns:repeat(6,minmax(0,1fr));
+  gap:8px;
+  margin-bottom:14px;
+}
+.workflow-step{
+  min-width:0;
+  min-height:74px;
+  padding:10px 12px;
+  border:1px solid #e4e7ed;
+  border-radius:6px;
+  background:#fff;
+  text-align:left;
+  cursor:pointer;
+  transition:background-color .16s ease,border-color .16s ease,box-shadow .16s ease;
+}
+.workflow-step:hover{
+  border-color:#a0cfff;
+  box-shadow:0 2px 8px rgba(64,158,255,.12);
+}
+.workflow-step.active{
+  border-color:#409eff;
+  background:#ecf5ff;
+}
+.workflow-step.ready span{
+  color:#409eff;
+}
+.workflow-step span{
+  display:block;
+  color:#c0c4cc;
+  font-size:12px;
+}
+.workflow-step strong{
+  display:block;
+  margin-top:6px;
+  color:#303133;
+  font-size:14px;
+  line-height:1.2;
+}
+.workflow-step em{
+  display:block;
+  margin-top:7px;
+  overflow:hidden;
+  color:#909399;
+  font-size:12px;
+  font-style:normal;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.detail-tabs{margin-top:6px}
+.detail-tabs :deep(.el-tabs__header){margin-bottom:16px}
 .inline-actions{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .inline-actions .el-select{width:180px}
 .inline-actions .el-input{width:220px}
+.knowledge-summary-text{
+  color:#606266;
+  font-size:13px;
+  line-height:32px;
+}
 .bottom-actions{margin-top:12px}
 .candidate-counts{margin:10px 0 12px}
 .candidate-detail{padding:8px 4px 12px}
@@ -1423,6 +1884,46 @@ p{margin:6px 0 0;color:#606266}
 .issue-line{margin-top:6px;font-size:12px;color:#c45656}
 .repair-line{margin:6px 0;font-size:13px;color:#606266}
 .section-title{font-weight:600;margin:6px 0 12px;color:#303133}
+.document-picker-empty{
+  padding:24px 0 8px;
+}
+.document-picker-list{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+  gap:10px;
+  max-width:760px;
+  margin:0 auto;
+}
+.document-picker-item{
+  min-width:0;
+  padding:12px 14px;
+  border:1px solid #e4e7ed;
+  border-radius:6px;
+  background:#fff;
+  text-align:left;
+  cursor:pointer;
+  transition:border-color .16s ease,background-color .16s ease;
+}
+.document-picker-item:hover{
+  border-color:#409eff;
+  background:#f5f9ff;
+}
+.document-picker-item strong,
+.document-picker-item span{
+  display:block;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.document-picker-item strong{
+  color:#303133;
+  font-size:14px;
+}
+.document-picker-item span{
+  margin-top:6px;
+  color:#909399;
+  font-size:12px;
+}
 .compare-record{margin-bottom:18px}
 .compare-snapshots{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
 .compare-snapshot{border:1px solid #ebeef5;border-radius:4px;padding:10px;background:#fafafa}
@@ -1437,9 +1938,17 @@ p{margin:6px 0 0;color:#606266}
 .add-type{margin-top:10px}
 .hint{margin:8px 0 0;font-size:13px;color:#909399}
 .total-score{margin-left:16px;color:#606266}
+@media(max-width:1100px){
+  .task-summary{grid-template-columns:1fr}
+  .workflow-steps{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 @media(max-width:768px){
   .task-actions{display:block}
   .task-actions .el-select{width:100%;margin-bottom:10px}
+  .task-detail-dialog{width:calc(100vw - 20px)!important}
+  .task-detail-shell{max-height:calc(96vh - 72px);padding:14px}
+  .summary-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .workflow-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
   .inline-actions{display:block}
   .inline-actions .el-select,.inline-actions .el-input{width:100%;margin-bottom:10px}
   .page-preview{display:block}
