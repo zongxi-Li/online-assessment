@@ -13,7 +13,7 @@ from app.models.platform import AuditLog, Notification, SystemConfig
 from app.models.question import QuestionGenerationTask
 from app.schemas.ai_config import AIConfigTest, AIConfigUpdate
 from app.schemas.common import paginate, success
-from app.services.ai_config_service import public_ai_config, save_ai_config, test_ai_config
+from app.services.ai_config_service import probe_ai_vision_config, public_ai_config, save_ai_config, test_ai_config
 from app.services.audit_service import add_audit_log
 
 router = APIRouter(tags=["系统管理"])
@@ -281,6 +281,15 @@ async def test_shared_ai_config(
         return success(await test_ai_config(db, data))
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"模型连接失败：{str(exc)[:300]}") from exc
+
+
+@router.post("/system/ai-config/probe-vision")
+async def probe_shared_ai_vision_config(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    return success(await probe_ai_vision_config(db))
 
 
 # ===== 工作台 =====

@@ -11,7 +11,12 @@ from app.models.content import (
     KnowledgePoint,
     ParseJob,
 )
-from app.models.document_image import DocumentImageAsset, DocumentPageExtraction
+from app.models.document_image import (
+    DocumentImageAsset,
+    DocumentImageRegion,
+    DocumentPageExtraction,
+    QuestionCandidateMediaLink,
+)
 from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, DocumentRegion, SourceDocument
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
 from app.models.grading import Appeal, GradingTask, Submission
@@ -75,6 +80,8 @@ __all__ = [
     "DocumentChunk",
     "DocumentPageExtraction",
     "DocumentImageAsset",
+    "DocumentImageRegion",
+    "QuestionCandidateMediaLink",
     "SourceDocument",
     "DocumentPage",
     "DocumentRegion",

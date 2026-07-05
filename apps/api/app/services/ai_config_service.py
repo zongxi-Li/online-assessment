@@ -75,6 +75,8 @@ async def public_ai_config(db: AsyncSession) -> dict:
         "thinking_type": config["thinking_type"],
         "timeout_seconds": config["timeout_seconds"],
         "configured": bool(config["base_url"] and config["api_key"]),
+        "vision_configured": bool(config["base_url"] and config["api_key"]),
+        "vision_capability": "UNKNOWN" if config["base_url"] and config["api_key"] else "UNAVAILABLE",
         "api_key_masked": mask_secret(config["api_key"]),
         "source": config["source"],
     }
@@ -134,3 +136,10 @@ async def test_ai_config(db: AsyncSession, data: AIConfigUpdate) -> dict:
         {"role": "user", "content": "只回复 OK"},
     ])
     return {"success": True, "model": response.model, "latency_ms": response.latency_ms}
+
+
+async def probe_ai_vision_config(db: AsyncSession) -> dict:
+    await configure_gateway_from_db(db)
+    result = await gateway.probe_vision()
+    result["capability"] = "SUPPORTED" if result.get("supported") else "UNSUPPORTED"
+    return result
