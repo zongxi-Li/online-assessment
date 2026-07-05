@@ -89,6 +89,8 @@ def _utcnow() -> datetime:
 
 
 def _normalize_question_type(value: str) -> str:
+    if value == "IMAGE_SINGLE_CHOICE":
+        return value
     return TYPE_ALIASES.get(value, value.lower())
 
 
@@ -1483,6 +1485,11 @@ class QuestionCandidateValidationOrchestrator:
         task: QuestionGenerationTask,
         candidate: GeneratedQuestionCandidate,
     ) -> dict[str, Any]:
+        if candidate.question_type == "IMAGE_SINGLE_CHOICE":
+            result = await self._validate_image_candidate(db, candidate)
+            self._apply_validation_result(candidate, result)
+            await recalculate_generation_task_counts(db, task.id)
+            return result
         context = await self._context(db, task, candidate)
         payload = candidate_to_payload(candidate)
         candidate.status = "VALIDATING"
@@ -1496,6 +1503,35 @@ class QuestionCandidateValidationOrchestrator:
         self._apply_validation_result(candidate, result)
         await recalculate_generation_task_counts(db, task.id)
         return result
+
+    async def _validate_image_candidate(self, db: AsyncSession, candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
+        from app.models.document_image import QuestionCandidateMediaLink
+        from app.services.image_candidate_service import ImageQuestionHardValidator, json_loads
+
+        link = await db.scalar(
+            select(QuestionCandidateMediaLink).where(QuestionCandidateMediaLink.question_candidate_id == candidate.id)
+        )
+        evidence = json_loads(candidate.source_evidence, [])
+        first_evidence = evidence[0] if evidence else {}
+        payload = {
+            "question_type": candidate.question_type,
+            "stem": candidate.stem,
+            "options": json_loads(candidate.options, []),
+            "answer": (json_loads(candidate.correct_answers, []) or [""])[0],
+            "visual_evidence": first_evidence.get("visualEvidence") or (link.visual_evidence if link else ""),
+            "standard_evidence": first_evidence.get("sourceText") or first_evidence.get("standardEvidence") or (link.standard_evidence if link else ""),
+        }
+        hard_result = ImageQuestionHardValidator().validate(payload, media_asset_id=link.image_asset_id if link else None)
+        return {
+            "passed": hard_result["passed"],
+            "validatedAt": _utcnow().isoformat(),
+            "validatorVersion": "image-hard-v1",
+            "generatorPromptVersion": candidate.generation_prompt_version,
+            "reviewPromptVersion": candidate.review_prompt_version,
+            "hardValidation": hard_result,
+            "semanticValidation": {"passed": hard_result["passed"], "issues": []},
+            "repairHistory": json_loads(candidate.validation_result, {}).get("repairHistory", []),
+        }
 
     async def repair_candidate(
         self,

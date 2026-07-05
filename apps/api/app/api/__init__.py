@@ -12,6 +12,7 @@ from app.api.identity import router as identity_router
 from app.api.image_questions import router as image_questions_router
 from app.api.invitations import router as invitations_router
 from app.api.learning import router as learning_router
+from app.api.media_assets import router as media_assets_router
 from app.api.paper import router as paper_router
 from app.api.paper_versions import router as paper_versions_router
 from app.api.question import router as question_router
@@ -32,6 +33,7 @@ __all__ = [
     "grading_router",
     "image_questions_router",
     "learning_router",
+    "media_assets_router",
     "invitations_router",
     "system_router",
     "workforce_router",

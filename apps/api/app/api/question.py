@@ -53,6 +53,7 @@ from app.services.candidate_review_publish_service import (
     QuestionDuplicateDetectionService,
     batch_result,
     candidate_out,
+    candidate_out_with_media,
     compute_candidate_content_hash,
     ensure_candidate_hash,
     json_loads,
@@ -645,7 +646,7 @@ async def generate_generation_task_candidates(
             if row.validation_status == "PASSED":
                 row.validated_content_hash = row.content_hash
             await QuestionDuplicateDetectionService().check(db, row)
-        return success({"task": generation_task_to_out(task), "created": [candidate_out(row) for row in created]})
+        return success({"task": generation_task_to_out(task), "created": [await candidate_out_with_media(db, row) for row in created]})
 
     task.status = "PROCESSING"
     task.stage = "candidate_generation_queued"
@@ -684,7 +685,7 @@ async def list_generation_task_candidates(
     ).scalars().all()
     for row in rows:
         ensure_candidate_hash(row)
-    return success(paginate([candidate_out(row) for row in rows], total, page, page_size))
+    return success(paginate([await candidate_out_with_media(db, row) for row in rows], total, page, page_size))
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates")
@@ -732,7 +733,7 @@ async def create_generation_task_candidate(
         candidate.id,
         after={"generation_task_id": task.id, "status": candidate.status, "validation_status": candidate.validation_status},
     )
-    return success(candidate_out(candidate))
+    return success(await candidate_out_with_media(db, candidate))
 
 
 @router.get("/question-generation-tasks/{task_id}/candidates/{candidate_id}")
@@ -746,7 +747,7 @@ async def get_generation_task_candidate(
     candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
     ensure_candidate_hash(candidate)
     await QuestionDuplicateDetectionService().check(db, candidate)
-    return success(candidate_out(candidate))
+    return success(await candidate_out_with_media(db, candidate))
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/validate")
@@ -763,7 +764,7 @@ async def validate_generation_task_candidate(
     await db.flush()
     await db.refresh(candidate)
     await db.refresh(task)
-    return success(candidate_out(candidate))
+    return success(await candidate_out_with_media(db, candidate))
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/repair")

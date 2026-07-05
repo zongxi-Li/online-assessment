@@ -680,7 +680,6 @@ async def test_phase3_repair_endpoint_limits_attempts_and_updates_counts(auth_cl
         json={"knowledgePointIds": [point_id], "optionCount": 2},
     )
     candidate = generated.json()["data"]["created"][0]
-    wrong_key = next(option["key"] for option in candidate["options"] if not option["correct"])
     async with async_session_factory() as session:
         stored = await session.get(GeneratedQuestionCandidate, candidate["id"])
         stored.status = "FAILED"
