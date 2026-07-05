@@ -201,6 +201,36 @@ async def recalculate_generation_task_counts(db: AsyncSession, task_id: str) -> 
     return task
 
 
+def shuffle_candidate_options(payload: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically spread correct answers across option keys."""
+    options = [dict(option) for option in payload.get("options", [])]
+    if len(options) < 2:
+        return payload
+    seed = _candidate_content_hash({**payload, "correctAnswers": [option.get("key") for option in options if option.get("correct")]})
+
+    def sort_key(item: dict[str, Any]) -> str:
+        raw = "|".join(
+            [
+                seed,
+                str(item.get("key") or ""),
+                str(item.get("content") or ""),
+                "1" if item.get("correct") else "0",
+                str(item.get("knowledgePointId") or item.get("knowledge_point_id") or ""),
+            ]
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    shuffled = sorted(options, key=sort_key)
+    relabeled: list[dict[str, Any]] = []
+    for index, option in enumerate(shuffled):
+        option["key"] = chr(65 + index)
+        relabeled.append(option)
+    payload = dict(payload)
+    payload["options"] = relabeled
+    payload["correctAnswers"] = [option["key"] for option in relabeled if option.get("correct")]
+    return payload
+
+
 class QuestionCandidateModelGenerator:
     """Generate strict candidate JSON through the shared model gateway."""
 
@@ -1694,7 +1724,7 @@ class QuestionCandidateGenerationService:
                         "fallbackReason": f"{type(repair_exc).__name__}: {str(repair_exc)[:300]}",
                     }
                 )
-        normalized = payload.normalized()
+        normalized = shuffle_candidate_options(payload.normalized())
         evidence = normalized["sourceEvidence"]
         candidate = GeneratedQuestionCandidate(
             tenant_id=task.tenant_id,

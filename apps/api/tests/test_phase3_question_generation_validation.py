@@ -99,6 +99,18 @@ async def _add_source_point(
         return point.id
 
 
+def _correct_options(candidate: dict) -> list[dict]:
+    return [option for option in candidate["options"] if option["correct"]]
+
+
+def _correct_contents(candidate: dict) -> set[str]:
+    return {option["content"] for option in _correct_options(candidate)}
+
+
+def _correct_keys(candidate: dict) -> set[str]:
+    return {option["key"] for option in _correct_options(candidate)}
+
+
 @pytest.mark.asyncio
 async def test_phase3_real_model_alias_payload_is_normalized(auth_client):
     task = await _create_task(auth_client)
@@ -189,6 +201,28 @@ async def test_phase3_generates_two_option_candidate_from_confirmed_points_only(
 
 
 @pytest.mark.asyncio
+async def test_phase3_generated_single_choice_answers_are_not_all_a(auth_client):
+    task = await _create_task(auth_client)
+    for index in range(8):
+        await _add_source_point(task["id"], obj=f"Part {index}", standard=f"{index + 3} times")
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    generated = response.json()["data"]["created"]
+    single_choice = [candidate for candidate in generated if candidate["question_type"] == "single_choice"]
+    assert len(single_choice) >= 4
+    answer_keys = [candidate["correct_answers"][0] for candidate in single_choice]
+    assert set(answer_keys) <= {"A", "B"}
+    assert "B" in answer_keys
+    for candidate in single_choice:
+        assert set(candidate["correct_answers"]) == _correct_keys(candidate)
+
+
+@pytest.mark.asyncio
 async def test_phase3_mock_stem_uses_product_and_part_not_page_prefix(auth_client):
     task = await _create_task(auth_client)
     point_id = await _add_source_point(
@@ -230,7 +264,7 @@ async def test_phase3_mock_stem_strips_meaningless_list_marker(auth_client):
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的拉链部位，手拉拉链来回开关应满足什么要求？"
     assert not candidate["stem"].startswith("3.")
-    assert candidate["options"][0]["content"] == "顺畅无卡顿"
+    assert _correct_contents(candidate) == {"顺畅无卡顿"}
 
 
 @pytest.mark.asyncio
@@ -252,7 +286,7 @@ async def test_phase3_mock_stem_strips_double_dot_list_marker(auth_client):
     assert response.status_code == 200, response.text
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的手拉拉链来回部位，开关应满足什么要求？"
-    assert candidate["options"][0]["content"] == "顺畅"
+    assert _correct_contents(candidate) == {"顺畅"}
 
 
 @pytest.mark.asyncio
@@ -274,7 +308,7 @@ async def test_phase3_mock_stem_uses_dimension_location_for_numeric_labels(auth_
     assert response.status_code == 200, response.text
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的135mm尺寸测量位置，检验应满足什么要求？"
-    assert candidate["options"][0]["content"] == "135mm"
+    assert _correct_contents(candidate) == {"135mm"}
 
 
 @pytest.mark.asyncio
@@ -297,8 +331,7 @@ async def test_phase3_mock_stem_infers_part_from_source_for_requirement_fragment
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的刺绣线路部位，检验应满足什么要求？"
     assert candidate["question_type"] == "multiple_choice"
-    assert candidate["options"][0]["content"] == "无松线"
-    assert candidate["options"][1]["content"] == "无断线"
+    assert _correct_contents(candidate) == {"无松线", "无断线"}
 
 
 @pytest.mark.asyncio
@@ -337,7 +370,7 @@ async def test_phase3_generates_four_option_candidate_only_for_related_points(au
     assert len(candidate["options"]) == 4
     assert sum(1 for item in candidate["options"] if item["correct"]) == 2
     assert sum(1 for item in candidate["options"] if not item["correct"]) == 2
-    assert set(candidate["correct_answers"]) == {"A", "B"}
+    assert set(candidate["correct_answers"]) == _correct_keys(candidate)
 
 
 @pytest.mark.asyncio
@@ -647,6 +680,7 @@ async def test_phase3_repair_endpoint_limits_attempts_and_updates_counts(auth_cl
         json={"knowledgePointIds": [point_id], "optionCount": 2},
     )
     candidate = generated.json()["data"]["created"][0]
+    wrong_key = next(option["key"] for option in candidate["options"] if not option["correct"])
     async with async_session_factory() as session:
         stored = await session.get(GeneratedQuestionCandidate, candidate["id"])
         stored.status = "FAILED"
@@ -680,6 +714,7 @@ async def test_phase3_repair_history_contains_candidate_snapshots(auth_client):
         json={"knowledgePointIds": [point_id], "optionCount": 2},
     )
     candidate = generated.json()["data"]["created"][0]
+    wrong_key = next(option["key"] for option in candidate["options"] if not option["correct"])
     async with async_session_factory() as session:
         stored = await session.get(GeneratedQuestionCandidate, candidate["id"])
         stored.status = "FAILED"
@@ -693,7 +728,7 @@ async def test_phase3_repair_history_contains_candidate_snapshots(auth_client):
                     "issues": [
                         {
                             "code": "DISTRACTOR_TOO_CHILDISH",
-                            "field": "options.B",
+                            "field": f"options.{wrong_key}",
                             "reason": "too childish",
                             "repairable": True,
                         }
@@ -709,10 +744,12 @@ async def test_phase3_repair_history_contains_candidate_snapshots(auth_client):
     repaired = repair.json()["data"]
     history = repaired["validation_result"]["repairHistory"]
     assert len(history) == 1
-    assert history[0]["changes"][0]["field"] == "options.B"
+    assert history[0]["changes"][0]["field"] == f"options.{wrong_key}"
     assert history[0]["beforeCandidate"]["stem"] == candidate["stem"]
     assert history[0]["afterCandidate"]["stem"] == repaired["stem"]
-    assert history[0]["beforeCandidate"]["options"][1]["content"] != history[0]["afterCandidate"]["options"][1]["content"]
+    before_wrong = next(option for option in history[0]["beforeCandidate"]["options"] if option["key"] == wrong_key)
+    after_wrong = next(option for option in history[0]["afterCandidate"]["options"] if option["key"] == wrong_key)
+    assert before_wrong["content"] != after_wrong["content"]
 
 
 @pytest.mark.asyncio
@@ -974,7 +1011,7 @@ async def test_phase3_parallel_requirements_prefer_four_option_two_answer(auth_c
     candidate = response.json()["data"]["created"][0]
     assert candidate["question_type"] == "multiple_choice"
     assert len(candidate["options"]) == 4
-    assert candidate["correct_answers"] == ["A", "B"]
-    assert [item["content"] for item in candidate["options"][:2]] == ["无松线", "无断线"]
+    assert set(candidate["correct_answers"]) == _correct_keys(candidate)
+    assert _correct_contents(candidate) == {"无松线", "无断线"}
     wrong_texts = [item["content"] for item in candidate["options"] if not item["correct"]]
     assert all("允许" not in item for item in wrong_texts)
