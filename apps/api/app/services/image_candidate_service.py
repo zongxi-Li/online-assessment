@@ -26,11 +26,18 @@ from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTa
 from app.services.ai_config_service import configure_gateway_from_db, probe_ai_vision_config
 from app.services.candidate_review_publish_service import compute_candidate_content_hash
 from app.services.document_image_service import perceptual_hash
+from app.services.standard_option_service import (
+    OptionCompressor,
+    OptionHardValidator,
+    StandardClauseAtomizer,
+    StandardTextCleaner,
+)
 from app.services.storage_service import presigned_get_object, put_object
 
 IMAGE_SINGLE_CHOICE = "IMAGE_SINGLE_CHOICE"
 IMAGE_CANDIDATE_PROMPT_VERSION = "image-candidate-v1"
 IMAGE_VALIDATOR_VERSION = "image-hard-v1"
+IMAGE_OPTION_MAX_LENGTH = 20
 
 IMAGE_DEPENDENT_WORDS = (
     "根据图片",
@@ -66,11 +73,14 @@ IMAGE_QUESTION_PROMPT = """你是工业质检培训题生成器。
 2. 题干必须包含“根据图片”“观察图中”“结合图中标注区域”“根据局部截图”等表达。
 3. 正确答案必须能被图片视觉信息和标准文本共同支持。
 4. 四个选项必须属于同一类别，例如都是部位名称、都是缺陷类型、都是检视要求、都是操作动作。
-5. 禁止生成明显弱智干扰项，例如“允许断线”“允许松线”“允许散口”“无需检查”“可以忽略”。
-6. 禁止答案在题干中直接泄露。
-7. 干扰项必须来自同类检视场景，具有迷惑性但不正确。
-8. 输出必须包含 visual_evidence 和 standard_evidence。
-9. 只能输出 JSON，不要输出解释性文字。
+5. 每个选项必须短小，图片题选项不得超过 20 个中文字符。
+6. 禁止复制标准原文长句作为选项；标准原文只能进入 analysis 或 standard_evidence。
+7. 如果标准要求较长，必须压缩为短标签。
+8. 禁止生成明显弱智干扰项，例如“允许断线”“允许松线”“允许散口”“无需检查”“可以忽略”。
+9. 禁止答案在题干中直接泄露。
+10. 干扰项必须来自同类检视场景，具有迷惑性但不正确。
+11. 输出必须包含 visual_evidence 和 standard_evidence。
+12. 只能输出 JSON，不要输出解释性文字。
 
 输出格式：
 {
@@ -102,6 +112,7 @@ class ImageFactCard:
     visible_objects: list[str]
     visible_defects: list[str]
     questionable_points: list[str]
+    atomic_clauses: list[dict[str, str]]
     reject_reason: str | None = None
 
     def to_prompt_dict(self) -> dict[str, Any]:
@@ -114,6 +125,7 @@ class ImageFactCard:
             "visibleObjects": self.visible_objects,
             "visibleDefects": self.visible_defects,
             "standardText": self.standard_text,
+            "atomicClauses": self.atomic_clauses,
             "questionablePoints": self.questionable_points,
             "rejectReason": self.reject_reason,
         }
@@ -176,13 +188,14 @@ class ImageQuestionHardValidator:
 
         options = payload.get("options") or []
         answer = str(payload.get("answer") or payload.get("correct_answer") or "").strip().upper()
-        normalized_options = self._normalize_options(options)
+        normalized_options = self._normalize_options(options, compress=False)
         if len(normalized_options) != 4 or {item["key"] for item in normalized_options} != {"A", "B", "C", "D"}:
             issues.append(issue("REJECTED_OPTION_COUNT_INVALID", "options", "图片单选题必须有 A-D 四个选项"))
         if answer not in {"A", "B", "C", "D"}:
             issues.append(issue("REJECTED_ANSWER_INVALID", "answer", "答案必须是 A/B/C/D"))
 
         option_texts = [item["content"] for item in normalized_options]
+        issues.extend(OptionHardValidator.validate_options(normalized_options, max_length=IMAGE_OPTION_MAX_LENGTH, field="options"))
         if any(not item for item in option_texts) or len({normalize_text(item) for item in option_texts}) != len(option_texts):
             issues.append(issue("REJECTED_OPTION_NOT_HOMOGENEOUS", "options", "选项不能为空或重复"))
         lengths = [len(normalize_text(item)) for item in option_texts if normalize_text(item)]
@@ -211,7 +224,7 @@ class ImageQuestionHardValidator:
         }
 
     def normalize_payload(self, payload: dict[str, Any], *, fallback_difficulty: str = "MEDIUM") -> dict[str, Any]:
-        options = self._normalize_options(payload.get("options") or [])
+        options = self._normalize_options(payload.get("options") or [], compress=True)
         answer = str(payload.get("answer") or payload.get("correct_answer") or payload.get("correctAnswer") or "").strip().upper()
         return {
             "question_type": IMAGE_SINGLE_CHOICE,
@@ -225,7 +238,7 @@ class ImageQuestionHardValidator:
             "difficulty": str(payload.get("difficulty") or fallback_difficulty).upper(),
         }
 
-    def _normalize_options(self, options: Any) -> list[dict[str, str]]:
+    def _normalize_options(self, options: Any, *, compress: bool = False) -> list[dict[str, str]]:
         if not isinstance(options, list):
             return []
         normalized: list[dict[str, str]] = []
@@ -234,6 +247,8 @@ class ImageQuestionHardValidator:
                 continue
             key = str(option.get("key") or chr(65 + index)).strip().upper()
             content = str(option.get("content") or option.get("text") or "").strip()
+            if compress:
+                content = OptionCompressor().compress_or_original(content, max_length=IMAGE_OPTION_MAX_LENGTH)
             normalized.append({"key": key, "content": content, "text": content})
         return normalized
 
@@ -279,18 +294,22 @@ class ImageFactCardBuilder:
         if not summary:
             raise HTTPException(status_code=422, detail="当前图片缺少视觉描述；如 API 未通过识图探测，请人工填写 visualSummary")
         objects = [item.strip() for item in re.split(r"[，,、；;\n]", summary) if 2 <= len(item.strip()) <= 30][:8]
-        standard_units = [item.strip() for item in re.split(r"[。；;\n]", standard_text) if item.strip()]
-        questionable = standard_units[:5] or [standard_text.strip()]
+        cleaner = StandardTextCleaner()
+        cleaned_standard = cleaner.clean(standard_text)
+        atomic_clauses = StandardClauseAtomizer(cleaner).atomize(cleaned_standard)
+        standard_units = [item["source_text"] for item in atomic_clauses[:8]] or [item.strip() for item in re.split(r"[。；;\n]", cleaned_standard) if item.strip()]
+        questionable = standard_units[:5] or [cleaned_standard.strip()]
         return ImageFactCard(
             media_asset_id=asset.id,
             media_region_id=region.id if region else None,
             source_document_id=asset.document_id,
             source_page_index=asset.page_number,
             visual_summary=summary,
-            standard_text=standard_text.strip(),
+            standard_text=cleaned_standard.strip(),
             visible_objects=objects,
             visible_defects=[item for item in objects if any(token in item for token in ("散口", "断线", "松线", "破损", "错位", "污"))],
             questionable_points=questionable,
+            atomic_clauses=atomic_clauses[:20],
         )
 
 
@@ -306,6 +325,13 @@ class ImageQuestionPromptBuilder:
                         "count": count,
                         "difficulty": difficulty.upper(),
                         "factCard": fact_card.to_prompt_dict(),
+                        "optionRules": {
+                            "maxChineseChars": IMAGE_OPTION_MAX_LENGTH,
+                            "mustBeShortLabels": True,
+                            "forbidOriginalLongStandardClauseInOptions": True,
+                            "longStandardTextOnlyInAnalysisOrEvidence": True,
+                            "mustBeHomogeneous": True,
+                        },
                     }
                 ),
             },
@@ -360,8 +386,9 @@ class ImageQuestionGenerator:
         for text in (standard, visual):
             parts = [part.strip(" ，,。；;") for part in re.split(r"[。；;\n]", text) if part.strip()]
             for part in parts:
-                if 2 <= len(part) <= 24 and not any(token in part for token in ("根据图片", "观察")):
-                    return part
+                compressed = OptionCompressor().compress(part, max_length=IMAGE_OPTION_MAX_LENGTH)
+                if compressed and not any(token in compressed for token in ("根据图片", "观察")):
+                    return compressed
         return "图中部位符合标准要求"
 
     def _distractors(self, answer: str) -> list[str]:

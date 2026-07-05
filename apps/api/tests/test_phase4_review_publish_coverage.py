@@ -261,7 +261,7 @@ async def test_phase4_duplicate_detection_blocks_approval(auth_client):
 @pytest.mark.asyncio
 async def test_phase4_publish_creates_formal_question_source_and_supports_paper_grading(auth_client):
     task = await _create_task(auth_client)
-    first = await _add_point(task["id"], standard="5 times")
+    first = await _add_point(task["id"], standard="smooth")
     second = await _add_point(task["id"], standard="no wave")
     candidate = await _generate(auth_client, task["id"], [first, second], option_count=4)
     assert candidate["question_type"] == "multiple_choice"

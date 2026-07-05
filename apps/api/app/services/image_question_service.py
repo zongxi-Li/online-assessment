@@ -18,10 +18,12 @@ from app.models.identity import User
 from app.models.question import Question, QuestionGenerationTask, QuestionVersion
 from app.models.question_detail import QuestionOption
 from app.services.ai_config_service import configure_gateway_from_db
+from app.services.standard_option_service import OptionCompressor, OptionHardValidator
 from app.services.storage_service import presigned_get_object
 
 IMAGE_QUESTION_PROMPT_VERSION = "image-question-v2"
 SINGLE_CHOICE = "single_choice"
+IMAGE_OPTION_MAX_LENGTH = 20
 GENERIC_BAD_OPTION_PHRASES = (
     "资料无关",
     "可以忽略",
@@ -39,8 +41,11 @@ DEFAULT_IMAGE_QUESTION_PROMPT = """你是生产车间培训考试命题员。请
 2. 不要生成“资料无关”“可以忽略”“仅用于装饰”“未提供要求”等泛化选项。
 3. 每个错误选项都必须像真实但错误的现场做法，例如错误部位、错误顺序、错误处理方式、漏检项目或错误判定标准。
 4. 选项不得以资料编号开头，例如“2.”、“3.1”、“A.”这类编号必须去除。
-5. 同一图片后续可能生成多题，本题应尽量选择一个明确角度，避免笼统提问“图片中的信息是什么”。
-6. 只返回 JSON，不要输出 Markdown。
+5. 每个选项必须短小，图片题选项不得超过 20 个中文字符。
+6. 禁止复制标准原文长句作为选项；标准原文只能进入解析或依据字段。
+7. 四个选项必须同质；如果标准要求较长，必须压缩为短标签。
+8. 同一图片后续可能生成多题，本题应尽量选择一个明确角度，避免笼统提问“图片中的信息是什么”。
+9. 只返回 JSON，不要输出 Markdown。
 
 JSON Schema：
 {
@@ -78,7 +83,7 @@ def _strip_source_marker(value: str) -> str:
 def _clean_option_content(value: str) -> str:
     text = _strip_source_marker(str(value or ""))
     text = re.sub(r"\s+", " ", text).strip(" ，,。；;")
-    return text
+    return OptionCompressor().compress_or_original(text, max_length=IMAGE_OPTION_MAX_LENGTH)
 
 
 def _is_generic_bad_option(value: str) -> bool:
@@ -133,9 +138,9 @@ def _plausible_distractors(correct_text: str) -> list[str]:
         candidates.append("外观异常可先流转，复检时再统一记录")
     candidates.extend(
         [
-            "未确认标准要求前即可开始下一工序",
-            "发现异常后先流转到下一工序再补充记录",
-            "只按经验判断，不需要逐项对照检验要求",
+            "未确认即流转",
+            "异常后补记录",
+            "只按经验判断",
         ]
     )
     output: list[str] = []
@@ -176,14 +181,14 @@ def _repair_image_options(
             or normalized in seen
             or normalized == _normalize_text(correct_option["content"])
         ):
-            content = next(distractors, "只按经验判断，不需要逐项对照检验要求")
+            content = next(distractors, "只按经验判断")
             normalized = _normalize_text(content)
         seen.add(normalized)
         repaired.append({"key": option["key"], "text": content, "content": content})
 
     while len(repaired) < 4:
         key = chr(ord("A") + len(repaired))
-        content = next(distractors, f"漏检第 {len(repaired)} 项关键要求后继续流转")
+        content = next(distractors, f"漏检第{len(repaired)}项")
         repaired.append({"key": key, "text": content, "content": content})
     return repaired
 
@@ -317,6 +322,9 @@ def validate_image_question_payload(
     if correct not in option_keys:
         raise ValueError("correct answer must exist in options")
     options = _repair_image_options(options, correct, asset=asset, instruction=instruction)
+    option_issues = OptionHardValidator.validate_options(options, max_length=IMAGE_OPTION_MAX_LENGTH, field="options")
+    if option_issues:
+        raise ValueError(option_issues[0]["code"])
 
     source_text = "\n".join(filter(None, [asset.nearby_text, asset.section_title, instruction]))
     if source_text:

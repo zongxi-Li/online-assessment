@@ -19,11 +19,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.gateway import AIResponse, gateway
 from app.models.document_knowledge import DocumentKnowledgePoint
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
+from app.services.standard_option_service import (
+    OptionCompressor,
+    OptionHardValidator,
+)
 
 GENERATOR_PROMPT_VERSION = "question-generator-v2"
 REVIEW_PROMPT_VERSION = "question-reviewer-v2"
 VALIDATOR_VERSION = "phase3-v1"
 MAX_GENERATION_ATTEMPTS = 3
+NORMAL_OPTION_MAX_LENGTH = 30
 
 ALLOWED_QUESTION_TYPES = {"single_choice", "multiple_choice"}
 TYPE_ALIASES = {
@@ -258,9 +263,13 @@ class QuestionCandidateModelGenerator:
             "parallelRequirements": "If one knowledge point contains multiple parallel correct requirements, prefer a four-option two-answer question.",
             "options": [
                 "Options must not repeat product, part/location, inspection action, or scene context already carried by the stem.",
-                "Correct options must contain only the standard answer phrase from the knowledge point, not the full knowledge_text.",
-                "Wrong options must also be short same-type phrases, not full knowledge-point sentences.",
+                "Every option must be short and exam-like, no more than 30 Chinese characters.",
+                "Correct options must contain only one atomic standard answer phrase from one atomic clause, not the full knowledge_text.",
+                "Wrong options must also be short same-type labels, not full knowledge-point sentences.",
                 "Never put complete object + action + standard text into any option.",
+                "Never copy long original standard clauses into options. Long standard text belongs only in sourceEvidence or analysis.",
+                "If a standard requirement is long, compress it to a short label before putting it into options.",
+                "All options must be homogeneous: all parts, all defect types, all requirements, or all actions.",
             ],
         }
         messages = [
@@ -270,7 +279,9 @@ class QuestionCandidateModelGenerator:
                     "You generate only strict JSON for inspection multiple choice candidates. "
                     "Use only supplied confirmed knowledge points and evidence. Never output Markdown. "
                     "The stem carries product, part, action, and scene. Options carry only atomic answer phrases. "
-                    "Never use full knowledge_text as an option. "
+                    "Each option must be short, homogeneous, and no more than 30 Chinese characters. "
+                    "Never use full knowledge_text or original long standard clauses as an option. "
+                    "Standard source text can appear in evidence/analysis only, never in options. "
                     "Wrong options must be professional distractors, not direct opposites or obviously absurd choices."
                 ),
             },
@@ -293,7 +304,8 @@ class QuestionCandidateModelGenerator:
                 "role": "system",
                 "content": (
                     "Repair the invalid response into the required JSON schema only. "
-                    "Options must be atomic answer phrases and must not repeat stem context or full knowledge_text. "
+                    "Options must be short atomic answer labels, no more than 30 Chinese characters, "
+                    "and must not repeat stem context, full knowledge_text, or original long standard clauses. "
                     "Do not use direct-opposite or childish wrong options; use professional adjacent-category distractors."
                 ),
             },
@@ -315,7 +327,7 @@ class QuestionCandidateModelGenerator:
         return self._parse_payload(response.content, points), metadata
 
     def _mock_generate(self, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
-        parallel = _parallel_requirements(option_content_from_point(points[0])) if points else []
+        parallel = _atomic_option_phrases(points[0]) if points else []
         if option_count == 4 and len(points) == 1 and len(parallel) >= 2:
             selected = points[:1]
             point = selected[0]
@@ -435,7 +447,10 @@ class QuestionCandidateModelGenerator:
             normalized_options.append(
                 {
                     "key": key,
-                    "content": str(option.get("content") or option.get("text") or option.get("value") or "").strip(),
+                    "content": _compress_option_text(
+                        str(option.get("content") or option.get("text") or option.get("value") or "").strip(),
+                        max_length=NORMAL_OPTION_MAX_LENGTH,
+                    ),
                     "correct": bool(correct),
                     "knowledgePointId": option.get("knowledgePointId") or option.get("knowledge_point_id"),
                 }
@@ -621,6 +636,10 @@ def make_contextual_distractors(
     return output
 
 
+def _compress_option_text(value: str, *, max_length: int = NORMAL_OPTION_MAX_LENGTH) -> str:
+    return OptionCompressor().compress_or_original(value, max_length=max_length)
+
+
 def _typed_distractor_candidates(correct: str, point: DocumentKnowledgePoint | None = None) -> list[str]:
     text = " ".join(
         filter(
@@ -667,12 +686,16 @@ def _parallel_requirements(text: str) -> list[str]:
         marker_index = next((index for index, token in enumerate(first_tokens) if any(marker in token for marker in ("无", "不", "正确", "顺畅", "平整"))), None)
         if marker_index is not None:
             parts[0] = " ".join(first_tokens[marker_index:])
-    requirements = [part for part in parts if len(_normalize_text(part)) >= 2 and any(token in part for token in ("无", "不", "正确", "顺畅", "平整"))]
+    requirements = [
+        part
+        for part in parts
+        if len(_normalize_text(part)) >= 2 and any(token in part for token in ("无", "不", "正确", "顺畅", "平整", "均匀", "牢固", "清晰", "一致"))
+    ]
     return list(dict.fromkeys(requirements))
 
 
 def _has_parallel_requirements(point: DocumentKnowledgePoint) -> bool:
-    return len(_parallel_requirements(option_content_from_point(point))) >= 2
+    return len(_atomic_option_phrases(point)) >= 2
 
 
 def is_too_childish_distractor(text: str) -> bool:
@@ -704,17 +727,53 @@ def option_content_from_point(point: DocumentKnowledgePoint) -> str:
     """Return an atomic answer phrase for a confirmed knowledge point."""
     standard = str(point.standard or "").strip()
     if standard and standard not in {"无", "需"}:
-        text = _clean_option_answer_phrase(standard, point)
+        text = _compress_option_text(_clean_option_answer_phrase(standard, point))
         if len(_normalize_text(text)) >= 2:
             return text
+    for phrase in _atomic_option_phrases(point):
+        if len(_normalize_text(phrase)) >= 2:
+            return phrase
     for raw in (point.inspection_object, point.source_text, point.knowledge_text, point.category):
-        text = _clean_option_answer_phrase(str(raw or ""), point)
+        text = _compress_option_text(_clean_option_answer_phrase(str(raw or ""), point))
         if len(_normalize_text(text)) >= 2 and any(token in text for token in ("无", "不", "正确", "顺畅", "平整", "±", "mm", "次")):
             return text
-    text = _clean_option_answer_phrase(point.knowledge_text or point.standard or point.source_text or "", point)
+    text = _compress_option_text(_clean_option_answer_phrase(point.knowledge_text or point.standard or point.source_text or "", point))
     if len(_normalize_text(text)) >= 4:
         return text
-    return _strip_leading_list_marker(point.standard or point.source_text or point.knowledge_text)
+    return _compress_option_text(_strip_leading_list_marker(point.standard or point.source_text or point.knowledge_text))
+
+
+def _atomic_option_phrases(point: DocumentKnowledgePoint) -> list[str]:
+    primary = str(point.standard or "").strip()
+    if primary and primary not in {"无", "需"}:
+        source = primary
+    else:
+        source = str(point.category or point.knowledge_text or point.source_text or "")
+    phrases: list[str] = []
+    if not re.search(r"[，,、；;\n]", source):
+        return []
+    raw_parts = [part.strip(" ：:，,、；;。") for part in re.split(r"[，,、；;\n]", source) if part.strip(" ：:，,、；;。")]
+    pending_prefix = ""
+    for raw in raw_parts:
+        if raw in {"无", "不", "不得", "不能"}:
+            pending_prefix = raw
+            continue
+        text = f"{pending_prefix}{raw}" if pending_prefix else raw
+        pending_prefix = ""
+        text = _clean_option_answer_phrase(text, point) if primary and primary not in {"无", "需"} else _strip_leading_list_marker(text)
+        compressed = OptionCompressor().compress(text, max_length=NORMAL_OPTION_MAX_LENGTH)
+        if not (primary and primary not in {"无", "需"}) and compressed and point.category:
+            category_prefix = re.split(r"[，,、；;\s]", str(point.category).strip(), maxsplit=1)[0]
+            if category_prefix and compressed.startswith(category_prefix) and len(_normalize_text(compressed)) > len(_normalize_text(category_prefix)):
+                compressed = compressed[len(category_prefix) :].strip(" ：:，,、；;。")
+            inferred_part = (_infer_part_name(point) or "").removesuffix("部位")
+            if inferred_part and compressed.startswith(inferred_part) and len(_normalize_text(compressed)) > len(_normalize_text(inferred_part)):
+                compressed = compressed[len(inferred_part) :].strip(" ：:，,、；;。")
+        if compressed and any(marker in compressed for marker in ("无", "不", "正确", "顺畅", "平整", "均匀", "牢固")):
+            phrases.append(compressed)
+    if not phrases:
+        phrases.extend(_parallel_requirements(source))
+    return list(dict.fromkeys(phrases))
 
 
 def _clean_option_answer_phrase(value: str, point: DocumentKnowledgePoint) -> str:
@@ -997,6 +1056,18 @@ class OptionMeaningValidator(QuestionValidator):
         return []
 
 
+class OptionExamStyleValidator(QuestionValidator):
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        question_type = _normalize_question_type(candidate.get("question_type", ""))
+        if question_type not in {"single_choice", "multiple_choice"}:
+            return []
+        return OptionHardValidator.validate_options(
+            candidate.get("options", []),
+            max_length=NORMAL_OPTION_MAX_LENGTH,
+            field="options",
+        )
+
+
 class OptionAtomicityValidator(QuestionValidator):
     def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
         question_type = _normalize_question_type(candidate.get("question_type", ""))
@@ -1203,6 +1274,7 @@ class QuestionHardValidationService:
             OptionRatioValidator(),
             AnswerConsistencyValidator(),
             OptionUniqueValidator(),
+            OptionExamStyleValidator(),
             OptionMeaningValidator(),
             OptionAtomicityValidator(),
             KnowledgePointBindingValidator(),

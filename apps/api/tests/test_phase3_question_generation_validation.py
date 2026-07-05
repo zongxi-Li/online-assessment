@@ -111,6 +111,10 @@ def _correct_keys(candidate: dict) -> set[str]:
     return {option["key"] for option in _correct_options(candidate)}
 
 
+def _issue_codes(result: dict) -> set[str]:
+    return {issue["code"] for issue in result["issues"]}
+
+
 @pytest.mark.asyncio
 async def test_phase3_real_model_alias_payload_is_normalized(auth_client):
     task = await _create_task(auth_client)
@@ -142,6 +146,80 @@ async def test_phase3_real_model_alias_payload_is_normalized(auth_client):
         "knowledgePointId": point_id,
     }
     assert normalized["sourceEvidence"][0]["documentId"]
+
+
+@pytest.mark.asyncio
+async def test_phase3_hard_validation_rejects_raw_standard_clause_options(auth_client):
+    task_data = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task_data["id"],
+        category="外观检验",
+        obj="A28D3外观",
+        action="目视外观",
+        standard="无脏污",
+    )
+    async with async_session_factory() as session:
+        task_model = __import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask
+        task = await session.get(task_model, task_data["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task, [point])
+        base = {
+            "question_type": "single_choice",
+            "stem": "A28D3产品的外观部位，目视外观应满足什么要求？",
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point_id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point_id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        long_candidate = {
+            **base,
+            "options": [
+                {"key": "A", "content": "目视外观无脏污里布无暗纹手顶内袋边位不爆边目视内观无脏污无线头", "correct": True, "knowledgePointId": point_id},
+                {"key": "B", "content": "相邻缝位外观平整", "correct": False},
+            ],
+        }
+        numbered_candidate = {
+            **base,
+            "options": [
+                {"key": "A", "content": "1.外观无脏污", "correct": True, "knowledgePointId": point_id},
+                {"key": "B", "content": "相邻缝位外观平整", "correct": False},
+            ],
+        }
+        comma_candidate = {
+            **base,
+            "options": [
+                {"key": "A", "content": "外观无脏污，里布无暗纹，无线头，不跳针", "correct": True, "knowledgePointId": point_id},
+                {"key": "B", "content": "相邻缝位外观平整", "correct": False},
+            ],
+        }
+        ocr_candidate = {
+            **base,
+            "options": [
+                {"key": "A", "content": "目视外观无 脏污", "correct": True, "knowledgePointId": point_id},
+                {"key": "B", "content": "相邻缝位外观平整", "correct": False},
+            ],
+        }
+        valid_candidate = {
+            **base,
+            "options": [
+                {"key": "A", "content": "外观无脏污", "correct": True, "knowledgePointId": point_id},
+                {"key": "B", "content": "相邻缝位平整", "correct": False},
+            ],
+        }
+
+        assert "REJECTED_OPTION_TOO_LONG" in _issue_codes(QuestionHardValidationService().validate(long_candidate, context))
+        assert "REJECTED_OPTION_CONTAINS_NUMBERED_CLAUSE" in _issue_codes(QuestionHardValidationService().validate(numbered_candidate, context))
+        assert "REJECTED_OPTION_TOO_MANY_CLAUSES" in _issue_codes(QuestionHardValidationService().validate(comma_candidate, context))
+        assert "REJECTED_OPTION_OCR_NOISE" in _issue_codes(QuestionHardValidationService().validate(ocr_candidate, context))
+        assert QuestionHardValidationService().validate(valid_candidate, context)["passed"] is True
 
 
 def test_phase3_real_model_semantic_review_alias_payload_is_normalized():
@@ -331,7 +409,8 @@ async def test_phase3_mock_stem_infers_part_from_source_for_requirement_fragment
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的刺绣线路部位，检验应满足什么要求？"
     assert candidate["question_type"] == "multiple_choice"
-    assert _correct_contents(candidate) == {"无松线", "无断线"}
+    assert _correct_contents(candidate) <= {"均匀", "无弯曲", "无接线", "无松线", "无断线"}
+    assert all("，" not in content and len(content) <= 30 for content in _correct_contents(candidate))
 
 
 @pytest.mark.asyncio
@@ -514,7 +593,7 @@ async def test_phase3_hard_validation_rejects_list_marker_stems(auth_client):
 
 
 @pytest.mark.asyncio
-async def test_phase3_hard_validation_accepts_product_part_stem_with_atomic_options(auth_client):
+async def test_phase3_hard_validation_rejects_multi_clause_correct_option_and_accepts_atomic_label(auth_client):
     task = await _create_task(auth_client)
     point_id = await _add_source_point(
         task["id"],
@@ -527,7 +606,7 @@ async def test_phase3_hard_validation_accepts_product_part_stem_with_atomic_opti
         task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
         point = await session.get(DocumentKnowledgePoint, point_id)
         context = CandidateValidationContext(task_model, [point])
-        candidate = {
+        multi_clause_candidate = {
             "question_type": "single_choice",
             "stem": "A28D3产品的外观部位，目视外观应满足什么要求？",
             "options": [
@@ -546,10 +625,19 @@ async def test_phase3_hard_validation_accepts_product_part_stem_with_atomic_opti
                 }
             ],
         }
+        atomic_candidate = {
+            **multi_clause_candidate,
+            "options": [
+                {"key": "A", "content": "无脏污", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "线迹均匀", "correct": False, "knowledgePointId": None},
+            ],
+        }
 
-        result = QuestionHardValidationService().validate(candidate, context)
+        rejected = QuestionHardValidationService().validate(multi_clause_candidate, context)
+        accepted = QuestionHardValidationService().validate(atomic_candidate, context)
 
-    assert result["passed"] is True
+    assert "REJECTED_OPTION_NOT_ATOMIC" in _issue_codes(rejected)
+    assert accepted["passed"] is True
 
 
 @pytest.mark.asyncio
