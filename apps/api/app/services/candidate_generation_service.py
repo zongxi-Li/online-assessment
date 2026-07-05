@@ -37,6 +37,8 @@ REPAIRABLE_CODES = {
     "DISTRACTOR_TOO_SIMILAR",
     "DISTRACTOR_AMBIGUOUS",
     "DISTRACTOR_TOO_CHILDISH",
+    "OPTION_CONTEXT_LEAKED",
+    "OPTION_NOT_ATOMIC",
     "STEM_NOT_CONCISE",
     "STEM_FORMAT_INVALID",
     "OPTION_RATIO_INVALID",
@@ -222,6 +224,12 @@ class QuestionCandidateModelGenerator:
                 "For component integrity points, use appearance or position requirements.",
             ],
             "parallelRequirements": "If one knowledge point contains multiple parallel correct requirements, prefer a four-option two-answer question.",
+            "options": [
+                "Options must not repeat product, part/location, inspection action, or scene context already carried by the stem.",
+                "Correct options must contain only the standard answer phrase from the knowledge point, not the full knowledge_text.",
+                "Wrong options must also be short same-type phrases, not full knowledge-point sentences.",
+                "Never put complete object + action + standard text into any option.",
+            ],
         }
         messages = [
             {
@@ -229,6 +237,8 @@ class QuestionCandidateModelGenerator:
                 "content": (
                     "You generate only strict JSON for inspection multiple choice candidates. "
                     "Use only supplied confirmed knowledge points and evidence. Never output Markdown. "
+                    "The stem carries product, part, action, and scene. Options carry only atomic answer phrases. "
+                    "Never use full knowledge_text as an option. "
                     "Wrong options must be professional distractors, not direct opposites or obviously absurd choices."
                 ),
             },
@@ -251,6 +261,7 @@ class QuestionCandidateModelGenerator:
                 "role": "system",
                 "content": (
                     "Repair the invalid response into the required JSON schema only. "
+                    "Options must be atomic answer phrases and must not repeat stem context or full knowledge_text. "
                     "Do not use direct-opposite or childish wrong options; use professional adjacent-category distractors."
                 ),
             },
@@ -658,15 +669,47 @@ def is_direct_opposite_distractor(correct: str, wrong: str) -> bool:
 
 
 def option_content_from_point(point: DocumentKnowledgePoint) -> str:
+    """Return an atomic answer phrase for a confirmed knowledge point."""
     standard = str(point.standard or "").strip()
-    include_standard = standard and standard not in {"无", "需"} and standard not in str(point.inspection_object or "")
-    parts = [point.inspection_object, point.inspection_action]
-    if include_standard:
-        parts.append(standard)
-    text = " ".join(_strip_leading_list_marker(str(part).strip()) for part in parts if part and str(part).strip())
+    if standard and standard not in {"无", "需"}:
+        text = _clean_option_answer_phrase(standard, point)
+        if len(_normalize_text(text)) >= 2:
+            return text
+    for raw in (point.inspection_object, point.source_text, point.knowledge_text, point.category):
+        text = _clean_option_answer_phrase(str(raw or ""), point)
+        if len(_normalize_text(text)) >= 2 and any(token in text for token in ("无", "不", "正确", "顺畅", "平整", "±", "mm", "次")):
+            return text
+    text = _clean_option_answer_phrase(point.knowledge_text or point.standard or point.source_text or "", point)
     if len(_normalize_text(text)) >= 4:
         return text
-    return _strip_leading_list_marker(point.knowledge_text or point.standard or point.source_text)
+    return _strip_leading_list_marker(point.standard or point.source_text or point.knowledge_text)
+
+
+def _clean_option_answer_phrase(value: str, point: DocumentKnowledgePoint) -> str:
+    text = _strip_leading_list_marker(str(value or "").strip())
+    text = re.sub(r"(?<![A-Za-z0-9])A\d+[A-Z0-9-]*(?![A-Za-z0-9])", "", text, flags=re.IGNORECASE)
+    text = text.replace("产品", "")
+    context_values = [
+        point.inspection_object,
+        point.inspection_action,
+        _action_name_for(point),
+    ]
+    variants: set[str] = set()
+    for raw in context_values:
+        cleaned = _strip_leading_list_marker(str(raw or "").strip())
+        if not cleaned:
+            continue
+        cleaned = re.sub(r"(?<![A-Za-z0-9])A\d+[A-Z0-9-]*(?![A-Za-z0-9])", "", cleaned, flags=re.IGNORECASE)
+        cleaned = cleaned.replace("产品", "").strip(" ，,;；。")
+        variants.add(cleaned)
+    for variant in sorted((item for item in variants if len(_normalize_text(item)) >= 2), key=len, reverse=True):
+        candidate = text.replace(variant, "")
+        if len(_normalize_text(candidate)) >= 2:
+            text = candidate
+    text = re.sub(r"^(的)?(检验|检查|复核)?(要求|标准|结果)?(应为|为|是|需|需要|满足|要求)?", "", text)
+    text = re.sub(r"(检验|检查|复核)?(要求|标准)(为|是|：|:)?", "", text)
+    text = re.sub(r"\s+", " ", text).strip(" ：:，,、；;。.")
+    return text
 
 
 def _strip_leading_list_marker(value: str) -> str:
@@ -922,6 +965,91 @@ class OptionMeaningValidator(QuestionValidator):
         return []
 
 
+class OptionAtomicityValidator(QuestionValidator):
+    def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        question_type = _normalize_question_type(candidate.get("question_type", ""))
+        if question_type not in {"single_choice", "multiple_choice"}:
+            return []
+        issues: list[dict[str, Any]] = []
+        stem = str(candidate.get("stem") or "")
+        stem_norm = _normalize_text(stem)
+        scene_tokens = ["成品检视", "检视", "检查", "复核", "应满足什么要求"]
+        for option in candidate.get("options", []):
+            key = option.get("key")
+            content = str(option.get("content") or option.get("text") or "").strip()
+            if not content:
+                continue
+            content_norm = _normalize_text(content)
+            point = context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id"))
+            related_points = [point] if point else context.selected_points
+            full_knowledge = any(self._looks_like_full_knowledge(content, related) for related in related_points)
+            if full_knowledge and re.search(r"(要求|标准|应为|满足)", content):
+                issues.append(_issue("OPTION_NOT_ATOMIC", f"options.{key}", "选项像完整考点文本，必须改为标准答案短语"))
+                continue
+            leaked_terms = self._leaked_terms(content, stem, related_points)
+            if leaked_terms:
+                issues.append(
+                    _issue(
+                        "OPTION_CONTEXT_LEAKED",
+                        f"options.{key}",
+                        f"选项重复包含题干上下文: {'、'.join(leaked_terms[:3])}",
+                    )
+                )
+                continue
+            for item in scene_tokens:
+                if _normalize_text(item) and _normalize_text(item) in content_norm and _normalize_text(item) in stem_norm:
+                    issues.append(_issue("OPTION_CONTEXT_LEAKED", f"options.{key}", "选项重复包含题干场景或提问语义"))
+                    break
+            if full_knowledge:
+                issues.append(_issue("OPTION_NOT_ATOMIC", f"options.{key}", "选项像完整考点文本，必须改为标准答案短语"))
+        return issues
+
+    def _leaked_terms(self, content: str, stem: str, points: list[DocumentKnowledgePoint]) -> list[str]:
+        content_norm = _normalize_text(content)
+        stem_norm = _normalize_text(stem)
+        terms: list[str] = []
+        for point in points:
+            for raw in (
+                _product_name_for(point),
+                _part_name_for(point),
+                _action_name_for(point),
+                point.inspection_object,
+                point.inspection_action,
+            ):
+                term = _strip_leading_list_marker(str(raw or "").strip())
+                if not term:
+                    continue
+                for variant in self._term_variants(term):
+                    variant_norm = _normalize_text(variant)
+                    if len(variant_norm) >= 3 and variant_norm in content_norm and variant_norm in stem_norm:
+                        terms.append(variant)
+        return list(dict.fromkeys(terms))
+
+    def _term_variants(self, term: str) -> list[str]:
+        cleaned = re.sub(r"(?<![A-Za-z0-9])A\d+[A-Z0-9-]*(?![A-Za-z0-9])", "", term, flags=re.IGNORECASE)
+        cleaned = cleaned.replace("产品", "").strip(" ，,;；。")
+        variants = [term, cleaned, re.sub(r"(部位|位置|流程|工序)$", "", cleaned)]
+        return [item for item in variants if item]
+
+    def _looks_like_full_knowledge(self, content: str, point: DocumentKnowledgePoint) -> bool:
+        content_norm = _normalize_text(content)
+        knowledge_norm = _normalize_text(point.knowledge_text or "")
+        if knowledge_norm and (content_norm == knowledge_norm or SequenceMatcher(None, content_norm, knowledge_norm).ratio() >= 0.9):
+            return True
+        object_hit = self._has_any_variant(content_norm, point.inspection_object)
+        action_hit = self._has_any_variant(content_norm, point.inspection_action)
+        standard = _clean_option_answer_phrase(point.standard or "", point)
+        standard_hit = bool(standard and _normalize_text(standard) in content_norm)
+        return object_hit and action_hit and standard_hit
+
+    def _has_any_variant(self, content_norm: str, value: str | None) -> bool:
+        for variant in self._term_variants(str(value or "")):
+            variant_norm = _normalize_text(variant)
+            if len(variant_norm) >= 2 and variant_norm in content_norm:
+                return True
+        return False
+
+
 class KnowledgePointBindingValidator(QuestionValidator):
     code = "KNOWLEDGE_POINT_BINDING_INVALID"
 
@@ -1044,6 +1172,7 @@ class QuestionHardValidationService:
             AnswerConsistencyValidator(),
             OptionUniqueValidator(),
             OptionMeaningValidator(),
+            OptionAtomicityValidator(),
             KnowledgePointBindingValidator(),
             SourceEvidenceValidator(),
             StemFormatValidator(),
@@ -1069,6 +1198,9 @@ class QuestionSemanticReviewService:
                     "Do not repair or rewrite the question. "
                     "Reject wrong options that are direct opposites of correct options, use 'allow + obvious defect', "
                     "are too obviously wrong to be useful, or leave the professional inspection context. "
+                    "Reject any option that repeats product, part/location, inspection action, or scene context already in the stem, "
+                    "looks like full knowledge_text, or is not an atomic answer phrase. "
+                    "Use code OPTION_CONTEXT_LEAKED for repeated stem context and OPTION_NOT_ATOMIC for full knowledge-point text. "
                     "Use code DISTRACTOR_DIRECT_OPPOSITE for direct negation and DISTRACTOR_TOO_CHILDISH for childish distractors."
                 ),
             },
@@ -1172,6 +1304,7 @@ class QuestionSemanticReviewService:
 
     def _mock_review(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
+        issues.extend(OptionAtomicityValidator().validate(candidate, context))
         for option in candidate.get("options", []):
             key = option.get("key")
             content = str(option.get("content") or "")

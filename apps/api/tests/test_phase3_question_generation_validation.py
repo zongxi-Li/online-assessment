@@ -14,6 +14,7 @@ from app.services.candidate_generation_service import (
     QuestionHardValidationService,
     QuestionSemanticReviewService,
     make_distractor,
+    option_content_from_point,
 )
 
 
@@ -229,7 +230,7 @@ async def test_phase3_mock_stem_strips_meaningless_list_marker(auth_client):
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的拉链部位，手拉拉链来回开关应满足什么要求？"
     assert not candidate["stem"].startswith("3.")
-    assert candidate["options"][0]["content"].startswith("拉链 手拉拉链来回开关")
+    assert candidate["options"][0]["content"] == "顺畅无卡顿"
 
 
 @pytest.mark.asyncio
@@ -251,7 +252,7 @@ async def test_phase3_mock_stem_strips_double_dot_list_marker(auth_client):
     assert response.status_code == 200, response.text
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的手拉拉链来回部位，开关应满足什么要求？"
-    assert candidate["options"][0]["content"] == "手拉拉链来回 开关 顺畅"
+    assert candidate["options"][0]["content"] == "顺畅"
 
 
 @pytest.mark.asyncio
@@ -273,7 +274,7 @@ async def test_phase3_mock_stem_uses_dimension_location_for_numeric_labels(auth_
     assert response.status_code == 200, response.text
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的135mm尺寸测量位置，检验应满足什么要求？"
-    assert candidate["options"][0]["content"] == "135mm±2mm 15mm±1mm 检验"
+    assert candidate["options"][0]["content"] == "135mm"
 
 
 @pytest.mark.asyncio
@@ -480,7 +481,7 @@ async def test_phase3_hard_validation_rejects_list_marker_stems(auth_client):
 
 
 @pytest.mark.asyncio
-async def test_phase3_hard_validation_accepts_product_part_stem(auth_client):
+async def test_phase3_hard_validation_accepts_product_part_stem_with_atomic_options(auth_client):
     task = await _create_task(auth_client)
     point_id = await _add_source_point(
         task["id"],
@@ -497,8 +498,8 @@ async def test_phase3_hard_validation_accepts_product_part_stem(auth_client):
             "question_type": "single_choice",
             "stem": "A28D3产品的外观部位，目视外观应满足什么要求？",
             "options": [
-                {"key": "A", "content": "A28D3外观 目视外观 无脏污、无暗纹、无抽纱", "correct": True, "knowledgePointId": point.id},
-                {"key": "B", "content": "仅记录该项目，不按资料要求执行", "correct": False, "knowledgePointId": None},
+                {"key": "A", "content": "无脏污、无暗纹、无抽纱", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "线迹均匀、无跳针", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
@@ -761,6 +762,110 @@ async def test_phase3_semantic_review_rejects_direct_opposite_childish_distracto
     codes = {issue["code"] for issue in review["issues"]}
     assert expected_code in codes
     assert review["passed"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("option_text", "expected_code"),
+    [
+        ("A28产品剪口部位 散口复核 剪口无散口", "OPTION_CONTEXT_LEAKED"),
+        ("A28产品剪口部位散口复核要求剪口无散口", "OPTION_NOT_ATOMIC"),
+    ],
+)
+async def test_phase3_hard_validation_rejects_option_context_leakage(auth_client, option_text, expected_code):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="A28生产线标准检验",
+        obj="A28产品剪口部位",
+        action="散口复核",
+        standard="剪口无散口",
+    )
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "A28产品的剪口部位成品检视时，散口复核应满足什么要求？",
+            "options": [
+                {"key": "A", "content": option_text, "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "剪口边位平整", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        result = QuestionHardValidationService().validate(candidate, context)
+
+    assert expected_code in {issue["code"] for issue in result["issues"]}
+    assert result["passed"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("option_text", ["剪口无散口", "无散口"])
+async def test_phase3_hard_validation_accepts_atomic_correct_option(auth_client, option_text):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="A28生产线标准检验",
+        obj="A28产品剪口部位",
+        action="散口复核",
+        standard="剪口无散口",
+    )
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "A28产品的剪口部位成品检视时，散口复核应满足什么要求？",
+            "options": [
+                {"key": "A", "content": option_text, "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "剪口边位平整", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        result = QuestionHardValidationService().validate(candidate, context)
+
+    assert {issue["code"] for issue in result["issues"]}.isdisjoint({"OPTION_CONTEXT_LEAKED", "OPTION_NOT_ATOMIC"})
+    assert result["passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_phase3_option_content_prefers_clean_standard_phrase(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="A28生产线标准检验",
+        obj="A28产品剪口部位",
+        action="散口复核",
+        standard="A28产品剪口部位散口复核要求剪口无散口",
+    )
+    async with async_session_factory() as session:
+        point = await session.get(DocumentKnowledgePoint, point_id)
+
+    assert option_content_from_point(point) == "剪口无散口"
 
 
 @pytest.mark.asyncio
