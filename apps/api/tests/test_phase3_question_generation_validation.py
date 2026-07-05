@@ -13,6 +13,7 @@ from app.services.candidate_generation_service import (
     QuestionCandidateRepairService,
     QuestionHardValidationService,
     QuestionSemanticReviewService,
+    make_distractor,
 )
 
 
@@ -294,7 +295,9 @@ async def test_phase3_mock_stem_infers_part_from_source_for_requirement_fragment
     assert response.status_code == 200, response.text
     candidate = response.json()["data"]["created"][0]
     assert candidate["stem"] == "该产品的刺绣线路部位，检验应满足什么要求？"
-    assert candidate["options"][0]["content"] == "线，无松线，无断线"
+    assert candidate["question_type"] == "multiple_choice"
+    assert candidate["options"][0]["content"] == "无松线"
+    assert candidate["options"][1]["content"] == "无断线"
 
 
 @pytest.mark.asyncio
@@ -709,3 +712,164 @@ async def test_phase3_repair_history_contains_candidate_snapshots(auth_client):
     assert history[0]["beforeCandidate"]["stem"] == candidate["stem"]
     assert history[0]["afterCandidate"]["stem"] == repaired["stem"]
     assert history[0]["beforeCandidate"]["options"][1]["content"] != history[0]["afterCandidate"]["options"][1]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("correct", "wrong", "expected_code"),
+    [
+        ("无松线，无断线", "允许松线和断线", "DISTRACTOR_DIRECT_OPPOSITE"),
+        ("无脏污，无线头", "允许脏污", "DISTRACTOR_DIRECT_OPPOSITE"),
+        ("不爆边", "允许爆边", "DISTRACTOR_DIRECT_OPPOSITE"),
+    ],
+)
+async def test_phase3_semantic_review_rejects_direct_opposite_childish_distractors(auth_client, correct, wrong, expected_code):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="线迹完整性",
+        obj="A28产品暗线接驳部位",
+        action="完整性检查",
+        standard=correct,
+    )
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "A28产品的暗线接驳部位，线迹完整性应满足什么要求？",
+            "options": [
+                {"key": "A", "content": correct, "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": wrong, "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        review = await QuestionSemanticReviewService().review(candidate, context)
+
+    codes = {issue["code"] for issue in review["issues"]}
+    assert expected_code in codes
+    assert review["passed"] is False
+
+
+@pytest.mark.asyncio
+async def test_phase3_semantic_review_accepts_professional_adjacent_distractor(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="线迹完整性",
+        obj="A28产品暗线接驳部位",
+        action="完整性检查",
+        standard="无松线，无断线",
+    )
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "A28产品的暗线接驳部位，线迹完整性应满足什么要求？",
+            "options": [
+                {"key": "A", "content": "无松线，无断线", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "无污渍，无色差", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        review = await QuestionSemanticReviewService().review(candidate, context)
+
+    codes = {issue["code"] for issue in review["issues"]}
+    assert "DISTRACTOR_DIRECT_OPPOSITE" not in codes
+    assert "DISTRACTOR_TOO_CHILDISH" not in codes
+    assert review["passed"] is True
+
+
+def test_phase3_contextual_distractor_type_mapping():
+    numeric = make_distractor("拉链来回开关5次")
+    position = make_distractor("边位位置")
+    stitch = make_distractor("无松线，无断线")
+
+    assert "10次" in numeric
+    assert position == "中间位置"
+    assert stitch in {"无污渍、无色差", "尺寸在公差范围内", "表面平整，无明显起伏"}
+    assert "允许" not in stitch
+
+
+@pytest.mark.asyncio
+async def test_phase3_hard_validation_keeps_trivial_numeric_change_blocked(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(task["id"], standard="5次")
+    async with async_session_factory() as session:
+        task_model = await session.get(__import__("app.models.question", fromlist=["QuestionGenerationTask"]).QuestionGenerationTask, task["id"])
+        point = await session.get(DocumentKnowledgePoint, point_id)
+        context = CandidateValidationContext(task_model, [point])
+        candidate = {
+            "question_type": "single_choice",
+            "stem": "A28产品的拉链部位，开关次数应满足什么要求？",
+            "options": [
+                {"key": "A", "content": "5次", "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": "6次", "correct": False, "knowledgePointId": None},
+            ],
+            "correct_answers": ["A"],
+            "knowledge_point_ids": [point.id],
+            "source_evidence": [
+                {
+                    "knowledgePointId": point.id,
+                    "sourceText": point.source_text,
+                    "documentId": point.document_id,
+                    "pageId": point.page_id,
+                    "regionId": point.region_id,
+                }
+            ],
+        }
+
+        result = QuestionHardValidationService().validate(candidate, context)
+
+    assert "DISTRACTOR_TOO_SIMILAR" in {issue["code"] for issue in result["issues"]}
+
+
+@pytest.mark.asyncio
+async def test_phase3_parallel_requirements_prefer_four_option_two_answer(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_source_point(
+        task["id"],
+        category="线迹完整性",
+        obj="A28产品暗线接驳部位",
+        action="完整性检查",
+        standard="无松线，无断线",
+    )
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/generate-candidates",
+        json={"knowledgePointIds": [point_id], "optionCount": 2},
+    )
+
+    assert response.status_code == 200, response.text
+    candidate = response.json()["data"]["created"][0]
+    assert candidate["question_type"] == "multiple_choice"
+    assert len(candidate["options"]) == 4
+    assert candidate["correct_answers"] == ["A", "B"]
+    assert [item["content"] for item in candidate["options"][:2]] == ["无松线", "无断线"]
+    wrong_texts = [item["content"] for item in candidate["options"] if not item["correct"]]
+    assert all("允许" not in item for item in wrong_texts)

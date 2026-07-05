@@ -20,8 +20,8 @@ from app.ai.gateway import AIResponse, gateway
 from app.models.document_knowledge import DocumentKnowledgePoint
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
 
-GENERATOR_PROMPT_VERSION = "question-generator-v1"
-REVIEW_PROMPT_VERSION = "question-reviewer-v1"
+GENERATOR_PROMPT_VERSION = "question-generator-v2"
+REVIEW_PROMPT_VERSION = "question-reviewer-v2"
 VALIDATOR_VERSION = "phase3-v1"
 MAX_GENERATION_ATTEMPTS = 3
 
@@ -33,6 +33,7 @@ TYPE_ALIASES = {
     "multiple_choice": "multiple_choice",
 }
 REPAIRABLE_CODES = {
+    "DISTRACTOR_DIRECT_OPPOSITE",
     "DISTRACTOR_TOO_SIMILAR",
     "DISTRACTOR_AMBIGUOUS",
     "DISTRACTOR_TOO_CHILDISH",
@@ -204,15 +205,37 @@ class QuestionCandidateModelGenerator:
     async def generate(self, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
         if gateway.is_mock:
             return self._mock_generate(points, option_count)
+        policy = {
+            "questionTypes": ["single_choice", "multiple_choice"],
+            "ratio": "correct options and wrong options must be 1:1",
+            "stem": "short product + part/location premise only; do not mention page numbers or document positions",
+            "distractors": [
+                "Never create a wrong option by simply negating the correct option.",
+                "Never use childish choices such as no need to inspect, whatever, can be omitted, allow damage, allow broken stitches, allow broken edge.",
+                "Wrong options must remain in the same inspection business context.",
+                "Wrong options should preferably come from adjacent but different quality categories, and must not also be true under the current stem.",
+                "For numeric points, use the same unit with a clearly different but plausible number.",
+                "For order points, use a partially wrong order.",
+                "For position points, use another plausible part/location.",
+                "For stitch integrity points, use appearance/cleanliness/size/flatness requirements instead of current stitch integrity requirements.",
+                "For appearance points, use structure/force/stitch requirements instead of current appearance requirements.",
+                "For component integrity points, use appearance or position requirements.",
+            ],
+            "parallelRequirements": "If one knowledge point contains multiple parallel correct requirements, prefer a four-option two-answer question.",
+        }
         messages = [
             {
                 "role": "system",
                 "content": (
                     "You generate only strict JSON for inspection multiple choice candidates. "
-                    "Use only supplied confirmed knowledge points and evidence. Never output Markdown."
+                    "Use only supplied confirmed knowledge points and evidence. Never output Markdown. "
+                    "Wrong options must be professional distractors, not direct opposites or obviously absurd choices."
                 ),
             },
-            {"role": "user", "content": _json_dumps({"optionCount": option_count, "points": [knowledge_point_snapshot(p) for p in points]})},
+            {
+                "role": "user",
+                "content": _json_dumps({"optionCount": option_count, "points": [knowledge_point_snapshot(p) for p in points], "policy": policy}),
+            },
         ]
         started_at = _utcnow()
         response = await gateway.chat(messages)
@@ -224,7 +247,13 @@ class QuestionCandidateModelGenerator:
         if gateway.is_mock:
             return self._mock_generate(points, option_count)
         messages = [
-            {"role": "system", "content": "Repair the invalid response into the required JSON schema only."},
+            {
+                "role": "system",
+                "content": (
+                    "Repair the invalid response into the required JSON schema only. "
+                    "Do not use direct-opposite or childish wrong options; use professional adjacent-category distractors."
+                ),
+            },
             {
                 "role": "user",
                 "content": _json_dumps(
@@ -232,6 +261,7 @@ class QuestionCandidateModelGenerator:
                         "invalidResponse": raw_content[:2000],
                         "optionCount": option_count,
                         "points": [knowledge_point_snapshot(p) for p in points],
+                        "distractorPolicy": "Wrong options must not be direct negations and must stay in the same inspection context.",
                     }
                 ),
             },
@@ -242,24 +272,42 @@ class QuestionCandidateModelGenerator:
         return self._parse_payload(response.content, points), metadata
 
     def _mock_generate(self, points: list[DocumentKnowledgePoint], option_count: int) -> tuple[GeneratedCandidatePayload, dict]:
-        if option_count == 4 and len(points) >= 2:
+        parallel = _parallel_requirements(option_content_from_point(points[0])) if points else []
+        if option_count == 4 and len(points) == 1 and len(parallel) >= 2:
+            selected = points[:1]
+            point = selected[0]
+            question_type = "MULTIPLE_CHOICE"
+            stem = self._stem_for(selected)
+            distractors = make_contextual_distractors(option_content_from_point(point), point=point, peers=points, count=2, used_texts=parallel[:2])
+            options = [
+                {"key": "A", "content": parallel[0], "correct": True, "knowledgePointId": point.id},
+                {"key": "B", "content": parallel[1], "correct": True, "knowledgePointId": point.id},
+                {"key": "C", "content": distractors[0], "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": distractors[1], "correct": False, "knowledgePointId": None},
+            ]
+            correct_answers = ["A", "B"]
+        elif option_count == 4 and len(points) >= 2:
             selected = points[:2]
             question_type = "MULTIPLE_CHOICE"
             stem = self._stem_for(selected)
+            used = [option_content_from_point(point) for point in selected]
+            first_distractor = self._distractor_for(selected[0], points, used)
+            second_distractor = self._distractor_for(selected[1], points, used + [first_distractor])
             options = [
                 self._option("A", selected[0], True),
                 self._option("B", selected[1], True),
-                {"key": "C", "content": self._distractor_for(selected[0]), "correct": False, "knowledgePointId": None},
-                {"key": "D", "content": self._distractor_for(selected[1]), "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": first_distractor, "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": second_distractor, "correct": False, "knowledgePointId": None},
             ]
             correct_answers = ["A", "B"]
         else:
             selected = points[:1]
             question_type = "SINGLE_CHOICE"
             stem = self._stem_for(selected)
+            correct_text = option_content_from_point(selected[0])
             options = [
                 self._option("A", selected[0], True),
-                {"key": "B", "content": self._distractor_for(selected[0]), "correct": False, "knowledgePointId": None},
+                {"key": "B", "content": self._distractor_for(selected[0], points, [correct_text]), "correct": False, "knowledgePointId": None},
             ]
             correct_answers = ["A"]
         evidence = [self._evidence(point) for point in selected]
@@ -306,8 +354,8 @@ class QuestionCandidateModelGenerator:
     def _stem_for(self, points: list[DocumentKnowledgePoint]) -> str:
         return build_product_part_stem(points)
 
-    def _distractor_for(self, point: DocumentKnowledgePoint) -> str:
-        return make_distractor(option_content_from_point(point))
+    def _distractor_for(self, point: DocumentKnowledgePoint, peers: list[DocumentKnowledgePoint] | None = None, used_texts: list[str] | None = None) -> str:
+        return make_distractor(option_content_from_point(point), point=point, peers=peers, used_texts=used_texts)
 
     def _parse_payload(self, content: str, points: list[DocumentKnowledgePoint] | None = None) -> GeneratedCandidatePayload:
         data = json.loads(content)
@@ -433,20 +481,180 @@ class QuestionCandidateModelGenerator:
         }
 
 
-def make_distractor(correct: str) -> str:
-    text = (correct or "").strip()
-    numeric = re.search(r"(\d+)", text)
+DIRECT_OPPOSITE_DEFECT_TOKENS = (
+    "松线",
+    "断线",
+    "爆边",
+    "破损",
+    "脏污",
+    "遗漏",
+    "跳针",
+    "卡滞",
+    "歪斜",
+    "高低",
+    "色差",
+    "抽纱",
+    "波浪",
+    "错误",
+    "漏",
+)
+
+LOW_VALUE_DISTRACTOR_PHRASES = (
+    "不需要检查",
+    "无需检查",
+    "不用检查",
+    "无所谓",
+    "随便",
+    "可以遗漏",
+    "允许遗漏",
+    "允许破损",
+    "允许断线",
+    "允许松线",
+    "允许爆边",
+    "允许脏污",
+    "允许跳针",
+    "允许卡滞",
+    "允许明显",
+    "只需目视外观",
+    "仅记录",
+    "不按资料要求",
+    "把产品扔掉",
+)
+
+
+def make_distractor(
+    correct: str,
+    *,
+    point: DocumentKnowledgePoint | None = None,
+    peers: list[DocumentKnowledgePoint] | None = None,
+    used_texts: list[str] | None = None,
+) -> str:
+    return make_contextual_distractors(correct, point=point, peers=peers, count=1, used_texts=used_texts)[0]
+
+
+def make_contextual_distractors(
+    correct: str,
+    *,
+    point: DocumentKnowledgePoint | None = None,
+    peers: list[DocumentKnowledgePoint] | None = None,
+    count: int = 1,
+    used_texts: list[str] | None = None,
+) -> list[str]:
+    used = {_normalize_text(item) for item in (used_texts or []) if item}
+    correct_norm = _normalize_text(correct)
+    candidates = _typed_distractor_candidates(correct, point)
+    for peer in peers or []:
+        if point is not None and peer.id == point.id:
+            continue
+        peer_text = option_content_from_point(peer)
+        if peer_text:
+            candidates.append(peer_text)
+    candidates.extend(
+        [
+            "外观无污渍、无色差",
+            "尺寸测量值在公差范围内",
+            "部件位置居中且方向一致",
+            "表面平整，无明显起伏",
+            "受力部位车缝牢固",
+            "标识内容与型号一致",
+        ]
+    )
+    output: list[str] = []
+    for candidate in candidates:
+        text = str(candidate or "").strip()
+        normalized = _normalize_text(text)
+        if not normalized or normalized in used or normalized == correct_norm:
+            continue
+        if is_direct_opposite_distractor(correct, text) or is_too_childish_distractor(text):
+            continue
+        if SequenceMatcher(None, normalized, correct_norm).ratio() >= 0.86:
+            continue
+        output.append(text)
+        used.add(normalized)
+        if len(output) >= count:
+            return output
+    while len(output) < count:
+        output.append(f"相邻质量要求项{len(output) + 1}")
+    return output
+
+
+def _typed_distractor_candidates(correct: str, point: DocumentKnowledgePoint | None = None) -> list[str]:
+    text = " ".join(
+        filter(
+            None,
+            [
+                correct,
+                point.category if point else "",
+                point.inspection_object if point else "",
+                point.inspection_action if point else "",
+                point.standard if point else "",
+                point.knowledge_text if point else "",
+            ],
+        )
+    )
+    candidates: list[str] = []
+    numeric = re.search(r"(\d+(?:\.\d+)?)\s*(mm|cm|m|次|pcs|PCS)?", correct)
     if numeric:
-        return "只目视外观，不执行该项操作检验"
-    if "无" in text:
-        return text.replace("无", "允许明显", 1)
-    if "正确" in text:
-        return text.replace("正确", "错误", 1)
-    if "平整" in text:
-        return text.replace("平整", "明显起伏", 1)
-    if text:
-        return f"不符合{text}"
-    return "与资料要求不符"
+        value = float(numeric.group(1))
+        unit = numeric.group(2) or ""
+        replacement = int(value * 2) if value >= 2 and value.is_integer() else round(value + 5, 1)
+        candidates.append(re.sub(r"\d+(?:\.\d+)?\s*(mm|cm|m|次|pcs|PCS)?", f"{replacement:g}{unit}", correct, count=1))
+    if "边位" in text:
+        candidates.append("中间位置")
+    if "中间" in text or "居中" in text:
+        candidates.append("边位位置")
+    if "先" in text and "后" in text:
+        candidates.append(re.sub(r"先(.+?)后(.+)", r"先\2后\1", correct, count=1))
+    if any(token in text for token in ("松线", "断线", "跳针", "线迹", "线路", "暗线", "接驳", "车缝")):
+        candidates.extend(["无污渍、无色差", "尺寸在公差范围内", "表面平整，无明显起伏"])
+    if any(token in text for token in ("外观", "脏污", "污渍", "色差", "波浪", "抽纱")):
+        candidates.extend(["受力部位车缝牢固", "线迹均匀、无跳针", "部件位置居中"])
+    if any(token in text for token in ("遗漏", "完整", "部件", "拉尾绳", "织唛", "内唛", "磁铁扣")):
+        candidates.extend(["外观无污渍、无色差", "部件位置居中且方向一致"])
+    return candidates
+
+
+def _parallel_requirements(text: str) -> list[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    parts = [part.strip(" ：:，,、；;。.") for part in re.split(r"[，,、；;]", raw) if part.strip(" ：:，,、；;。.")]
+    if len(parts) >= 2 and " " in parts[0]:
+        first_tokens = parts[0].split()
+        marker_index = next((index for index, token in enumerate(first_tokens) if any(marker in token for marker in ("无", "不", "正确", "顺畅", "平整"))), None)
+        if marker_index is not None:
+            parts[0] = " ".join(first_tokens[marker_index:])
+    requirements = [part for part in parts if len(_normalize_text(part)) >= 2 and any(token in part for token in ("无", "不", "正确", "顺畅", "平整"))]
+    return list(dict.fromkeys(requirements))
+
+
+def _has_parallel_requirements(point: DocumentKnowledgePoint) -> bool:
+    return len(_parallel_requirements(option_content_from_point(point))) >= 2
+
+
+def is_too_childish_distractor(text: str) -> bool:
+    content = str(text or "").strip()
+    normalized = _normalize_text(content)
+    if any(_normalize_text(phrase) in normalized for phrase in LOW_VALUE_DISTRACTOR_PHRASES):
+        return True
+    return bool(re.search(r"允许.{0,8}(松线|断线|爆边|破损|脏污|遗漏|跳针|卡滞|歪斜|高低|抽纱|波浪|错误|漏)", content))
+
+
+def is_direct_opposite_distractor(correct: str, wrong: str) -> bool:
+    correct_text = str(correct or "")
+    wrong_text = str(wrong or "")
+    correct_norm = _normalize_text(correct_text)
+    wrong_norm = _normalize_text(wrong_text)
+    if not correct_norm or not wrong_norm:
+        return False
+    if wrong_norm.startswith("不符合") and correct_norm in wrong_norm:
+        return True
+    if "正确" in correct_text and "错误" in wrong_text:
+        return True
+    for token in DIRECT_OPPOSITE_DEFECT_TOKENS:
+        if (f"无{token}" in correct_text or f"不{token}" in correct_text) and re.search(rf"(允许|可以|可).{{0,4}}{re.escape(token)}", wrong_text):
+            return True
+    return False
 
 
 def option_content_from_point(point: DocumentKnowledgePoint) -> str:
@@ -463,7 +671,10 @@ def option_content_from_point(point: DocumentKnowledgePoint) -> str:
 
 def _strip_leading_list_marker(value: str) -> str:
     text = str(value or "").strip()
-    text = re.sub(r"^[（(]?\s*\d{1,2}\s*(?:[）).、．.]+\s*|\s+)", "", text)
+    if re.match(r"^[（(]?\s*\d{1,2}\s*[）).、．.]+\s*\S+", text):
+        text = re.sub(r"^[（(]?\s*\d{1,2}\s*[）).、．.]+\s*", "", text)
+    elif re.match(r"^[（(]?\s*\d{1,2}\s+(?!times\b|time\b|次\b|mm\b|cm\b|m\b|pcs\b)\S+", text, flags=re.IGNORECASE):
+        text = re.sub(r"^[（(]?\s*\d{1,2}\s+", "", text)
     text = text.lstrip("）).、．. ")
     text = re.sub(r"^第\s*\d+\s*(页|項|项|条|目)\s*", "", text)
     return text.strip()
@@ -796,7 +1007,9 @@ class DistractorSimilarityValidator(QuestionValidator):
                 if wrong_norm == _normalize_text(correct_text):
                     return [_issue(self.code, f"options.{wrong.get('key')}", "错误项与正确项完全相同或仅标点空格不同")]
                 ratio = SequenceMatcher(None, wrong_norm, _normalize_text(correct_text)).ratio()
-                if ratio >= 0.88 or _is_trivial_numeric_change(correct_text, wrong_text):
+                if _is_trivial_numeric_change(correct_text, wrong_text):
+                    return [_issue(self.code, f"options.{wrong.get('key')}", "错误项与正确项高度相似")]
+                if ratio >= 0.88 and not _has_meaningful_numeric_change(correct_text, wrong_text):
                     return [_issue(self.code, f"options.{wrong.get('key')}", "错误项与正确项高度相似")]
         return []
 
@@ -810,11 +1023,16 @@ def _is_trivial_numeric_change(correct: str, wrong: str) -> bool:
     return all(diff <= 1 for diff in diffs)
 
 
+def _has_meaningful_numeric_change(correct: str, wrong: str) -> bool:
+    c_nums = [float(value) for value in re.findall(r"\d+(?:\.\d+)?", correct)]
+    w_nums = [float(value) for value in re.findall(r"\d+(?:\.\d+)?", wrong)]
+    if not c_nums or len(c_nums) != len(w_nums):
+        return False
+    return any(abs(c - w) > 1 for c, w in zip(c_nums, w_nums, strict=False))
+
+
 def make_alternate_distractor(correct: str) -> str:
-    text = (correct or "").strip()
-    if text:
-        return f"仅记录该项目，不按{text}执行"
-    return "仅记录该项目，不按资料要求执行"
+    return make_contextual_distractors(correct, count=1, used_texts=[correct])[0]
 
 
 class QuestionHardValidationService:
@@ -848,7 +1066,10 @@ class QuestionSemanticReviewService:
                 "role": "system",
                 "content": (
                     "Review the candidate question only. Return strict JSON with passed and issues. "
-                    "Do not repair or rewrite the question."
+                    "Do not repair or rewrite the question. "
+                    "Reject wrong options that are direct opposites of correct options, use 'allow + obvious defect', "
+                    "are too obviously wrong to be useful, or leave the professional inspection context. "
+                    "Use code DISTRACTOR_DIRECT_OPPOSITE for direct negation and DISTRACTOR_TOO_CHILDISH for childish distractors."
                 ),
             },
             {
@@ -951,11 +1172,6 @@ class QuestionSemanticReviewService:
 
     def _mock_review(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
-        source_text = "\n".join(point.source_text for point in context.confirmed_points if point.source_text)
-        kp_text = "\n".join(
-            " ".join(filter(None, [point.category, point.inspection_object, point.inspection_action, point.standard, point.knowledge_text]))
-            for point in context.confirmed_points
-        )
         for option in candidate.get("options", []):
             key = option.get("key")
             content = str(option.get("content") or "")
@@ -969,7 +1185,49 @@ class QuestionSemanticReviewService:
                     issues.append(_issue("CORRECT_OPTION_UNGROUNDED", f"options.{key}", "正确项不能从绑定考点和来源直接得出", repairable=False))
             else:
                 normalized = _normalize_text(content)
-                if normalized and (normalized in _normalize_text(source_text) or normalized in _normalize_text(kp_text)):
+                correct_options = [item for item in candidate.get("options", []) if item.get("correct")]
+                for correct in correct_options:
+                    correct_content = str(correct.get("content") or "")
+                    if is_direct_opposite_distractor(correct_content, content):
+                        issues.append(
+                            _issue(
+                                "DISTRACTOR_DIRECT_OPPOSITE",
+                                f"options.{key}",
+                                "错误项只是正确项的直接反义句，direct_opposite",
+                            )
+                        )
+                        break
+                if is_too_childish_distractor(content):
+                    issues.append(
+                        _issue(
+                            "DISTRACTOR_TOO_CHILDISH",
+                            f"options.{key}",
+                            "错误项过于直接或幼稚，建议改为同业务语境下的非当前考点要求",
+                        )
+                    )
+                current_point_text = "\n".join(
+                    " ".join(
+                        filter(
+                            None,
+                            [
+                                context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id")).category
+                                if option.get("correct") and context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id"))
+                                else "",
+                                context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id")).inspection_object
+                                if option.get("correct") and context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id"))
+                                else "",
+                                context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id")).inspection_action
+                                if option.get("correct") and context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id"))
+                                else "",
+                                context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id")).standard
+                                if option.get("correct") and context.knowledge_points.get(option.get("knowledgePointId") or option.get("knowledge_point_id"))
+                                else "",
+                            ],
+                        )
+                    )
+                    for option in candidate.get("options", [])
+                )
+                if normalized and normalized in _normalize_text(current_point_text):
                     issues.append(_issue("DISTRACTOR_AMBIGUOUS", f"options.{key}", "错误项在当前任务资料或其他确认考点中也可能成立"))
                 childish_tokens = ("蜡烛", "800℃", "把产品扔掉", "随便", "无所谓", "不需要拉链", "candle")
                 if any(token in content.lower() for token in childish_tokens):
@@ -1013,14 +1271,14 @@ class QuestionCandidateRepairService:
         repaired = json.loads(_json_dumps(candidate))
         changes: list[dict[str, Any]] = []
         issue_codes = {issue["code"] for issue in issues}
-        if issue_codes <= {"DISTRACTOR_TOO_SIMILAR", "DISTRACTOR_AMBIGUOUS", "DISTRACTOR_TOO_CHILDISH"}:
+        if issue_codes <= {"DISTRACTOR_DIRECT_OPPOSITE", "DISTRACTOR_TOO_SIMILAR", "DISTRACTOR_AMBIGUOUS", "DISTRACTOR_TOO_CHILDISH"}:
             for issue_item in issues:
                 key = issue_item["field"].split(".")[-1]
                 for option in repaired.get("options", []):
                     if str(option.get("key")) == key and option.get("correct") is False:
                         old = option.get("content")
                         correct = self._nearest_correct(repaired)
-                        new_content = make_distractor(correct)
+                        new_content = make_distractor(correct, peers=context.confirmed_points, used_texts=[correct, old or ""])
                         if old == new_content:
                             new_content = make_alternate_distractor(correct)
                         option["content"] = new_content
@@ -1286,7 +1544,7 @@ class QuestionCandidateGenerationService:
         points: list[DocumentKnowledgePoint],
         requested_option_count: int,
     ) -> GeneratedQuestionCandidate:
-        option_count = 4 if requested_option_count == 4 and len(points) >= 2 else 2
+        option_count = 4 if (requested_option_count == 4 and len(points) >= 2) or (len(points) == 1 and _has_parallel_requirements(points[0])) else 2
         raw_error: dict[str, Any] | None = None
         try:
             payload, model_metadata = await self.generator.generate(points, option_count)

@@ -322,7 +322,7 @@
                         <strong>{{ group.title }}：</strong>
                         <el-tag :type="group.passed ? 'success' : 'danger'" size="small">{{ group.passed ? '通过' : '失败' }}</el-tag>
                         <div v-for="issue in group.issues" :key="`${issue.code}-${issue.field}`" class="issue-line">
-                          {{ issue.field }} / {{ issue.code }}：{{ issue.reason }}
+                          {{ issue.field }} / {{ issue.code }}：{{ displayIssueReason(issue) }}
                         </div>
                       </div>
                     </div>
@@ -1167,8 +1167,8 @@ function validationGroups(row) {
     },
     {
       title: '错误选项合理性',
-      passed: !semanticIssues.some(item => item.code === 'DISTRACTOR_TOO_CHILDISH'),
-      issues: semanticIssues.filter(item => item.code === 'DISTRACTOR_TOO_CHILDISH'),
+      passed: !semanticIssues.some(item => ['DISTRACTOR_DIRECT_OPPOSITE', 'DISTRACTOR_TOO_CHILDISH'].includes(item.code)),
+      issues: semanticIssues.filter(item => ['DISTRACTOR_DIRECT_OPPOSITE', 'DISTRACTOR_TOO_CHILDISH'].includes(item.code)),
     },
     {
       title: '题干简洁性',
@@ -1176,6 +1176,13 @@ function validationGroups(row) {
       issues: semanticIssues.filter(item => item.code === 'STEM_NOT_CONCISE'),
     },
   ]
+}
+
+function displayIssueReason(issue) {
+  if (['DISTRACTOR_DIRECT_OPPOSITE', 'DISTRACTOR_TOO_CHILDISH'].includes(issue?.code)) {
+    return '错误项过于直接或幼稚，建议改为同业务语境下的非当前考点要求。'
+  }
+  return issue?.reason || '-'
 }
 
 function repairHistory(row) {
