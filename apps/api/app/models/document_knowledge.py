@@ -1,6 +1,8 @@
 """Document parsing and atomic knowledge point records for document AI tasks."""
 
-from sqlalchemy import Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from datetime import datetime
+
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -144,4 +146,8 @@ class DocumentKnowledgeBlock(TimestampMixin, TenantMixin, AuditMixin, Base):
     )
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="PENDING_REVIEW", index=True, nullable=False)
+    quality_status: Mapped[str | None] = mapped_column(String(30), index=True, nullable=True)
+    quality_issues_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    normalized_key: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)

@@ -295,8 +295,16 @@
                 <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="loadVisualParseV2Results">
                   <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
                 </el-select>
+                <el-select v-model="visualQualityFilter" clearable placeholder="质量状态" @change="loadVisualParseV2Results">
+                  <el-option label="通过" value="PASS" />
+                  <el-option label="警告" value="WARNING" />
+                  <el-option label="失败" value="FAILED" />
+                </el-select>
                 <el-button :icon="Refresh" :loading="loadingVisualBlocks || loadingKnowledgeBlocks" @click="loadVisualParseV2Results">刷新</el-button>
+                <el-button :icon="MagicStick" :loading="cleaningKnowledgeBlocks" @click="cleanSelectedDocumentKnowledgeBlocks">清洗知识块</el-button>
                 <el-button type="success" :disabled="!pendingKnowledgeBlocks.length" @click="confirmAllPendingKnowledgeBlocks">确认全部待审核知识块</el-button>
+                <el-button type="warning" :disabled="!selectedKnowledgeBlockRows.length" @click="disableSelectedKnowledgeBlocks">批量禁用</el-button>
+                <el-button type="primary" :disabled="!confirmedKnowledgeBlocks.length" @click="generateCandidatesFromConfirmedBlocks">生成四选候选题</el-button>
               </div>
               <div class="visual-v2-layout">
                 <div class="visual-v2-preview">
@@ -317,18 +325,26 @@
                     </el-table-column>
                   </el-table>
                   <div class="section-title">知识块</div>
-                  <el-table v-loading="loadingKnowledgeBlocks" :data="knowledgeBlocks" border height="320">
+                  <el-table v-loading="loadingKnowledgeBlocks" :data="knowledgeBlocks" border height="320" @selection-change="onKnowledgeBlockSelectionChange">
+                    <el-table-column type="selection" width="45" />
                     <el-table-column prop="page_number" label="页" width="60" />
                     <el-table-column prop="knowledge_type" label="类型" width="160" show-overflow-tooltip />
                     <el-table-column prop="inspection_object" label="检查对象" min-width="150" show-overflow-tooltip />
                     <el-table-column prop="inspection_action" label="检查动作" min-width="130" show-overflow-tooltip />
                     <el-table-column prop="standard" label="标准要求" min-width="180" show-overflow-tooltip />
+                    <el-table-column prop="quality_status" label="质量" width="100">
+                      <template #default="{ row }"><el-tag :type="knowledgeBlockQualityTag(row.quality_status)">{{ knowledgeBlockQualityText(row.quality_status) }}</el-tag></template>
+                    </el-table-column>
+                    <el-table-column label="质量问题" min-width="160" show-overflow-tooltip>
+                      <template #default="{ row }">{{ knowledgeBlockIssueText(row) }}</template>
+                    </el-table-column>
                     <el-table-column prop="status" label="状态" width="120">
                       <template #default="{ row }"><el-tag :type="knowledgeBlockStatusTag(row.status)">{{ knowledgeBlockStatusText(row.status) }}</el-tag></template>
                     </el-table-column>
-                    <el-table-column label="操作" width="140" align="center">
+                    <el-table-column label="操作" width="180" align="center">
                       <template #default="{ row }">
                         <el-button :icon="Check" circle text title="确认" :disabled="row.status === 'CONFIRMED'" @click="confirmKnowledgeBlock(row)" />
+                        <el-button :icon="View" circle text title="来源页" @click="showKnowledgeBlockSource(row)" />
                         <el-button :icon="Edit" circle text title="编辑" @click="openKnowledgeBlockEdit(row)" />
                       </template>
                     </el-table-column>
@@ -843,6 +859,7 @@ import {
   attachExistingQuestionGenerationTaskDocument,
   createQuestionGenerationTask,
   approveQuestionGenerationTaskCandidate,
+  batchDisableKnowledgeBlocks,
   batchApproveQuestionGenerationTaskCandidates,
   batchConfirmKnowledgeBlocks,
   batchPublishQuestionGenerationTaskCandidates,
@@ -853,6 +870,8 @@ import {
   disableQuestionGenerationTaskKnowledgePoint,
   editQuestionGenerationTaskCandidate,
   extractQuestionGenerationTaskKnowledgePoints,
+  cleanKnowledgeBlocks,
+  generateFromKnowledgeBlocks,
   generateMissingQuestionGenerationTaskCandidates,
   generateQuestionGenerationTaskCandidates,
   generateFromDocuments,
@@ -897,6 +916,7 @@ const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
 const loadingVisualBlocks = ref(false)
 const loadingKnowledgeBlocks = ref(false)
+const cleaningKnowledgeBlocks = ref(false)
 const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
 const generatingMissing = ref(false)
@@ -951,6 +971,8 @@ const visualBlocks = ref([])
 const knowledgeBlocks = ref([])
 const selectedVisualPageNumber = ref(null)
 const selectedVisualBlock = ref(null)
+const selectedKnowledgeBlockRows = ref([])
+const visualQualityFilter = ref('')
 const knowledgeBlockEditRow = ref(null)
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
@@ -1046,6 +1068,7 @@ const selectedVisualBlockStyle = computed(() => {
   }
 })
 const pendingKnowledgeBlocks = computed(() => knowledgeBlocks.value.filter(item => item.status === 'PENDING_REVIEW'))
+const confirmedKnowledgeBlocks = computed(() => selectedKnowledgeBlockRows.value.filter(item => item.status === 'CONFIRMED'))
 const publishedCoveragePercent = computed(() => coverageSummary.value ? ratePercent(coverageSummary.value.publishedCoverageRate) : 0)
 const selectedApprovableCandidates = computed(() =>
   selectedCandidateRows.value.filter(row => row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED'),
@@ -1745,6 +1768,24 @@ function knowledgeBlockStatusTag(status) {
   return 'warning'
 }
 
+function knowledgeBlockQualityText(status) {
+  const map = { PASS: '通过', WARNING: '警告', FAILED: '失败' }
+  return map[status] || '未清洗'
+}
+
+function knowledgeBlockQualityTag(status) {
+  if (status === 'PASS') return 'success'
+  if (status === 'FAILED') return 'danger'
+  if (status === 'WARNING') return 'warning'
+  return 'info'
+}
+
+function knowledgeBlockIssueText(row) {
+  const issues = row.quality_issues || []
+  if (!issues.length) return '-'
+  return issues.map(item => item.message || item.code).join('；')
+}
+
 async function loadTaskDocuments() {
   if (!selectedTask.value) return
   loadingDocuments.value = true
@@ -1847,6 +1888,7 @@ async function loadVisualParseV2Results() {
   try {
     const params = { page_size: 200 }
     if (selectedVisualPageNumber.value) params.page_number = selectedVisualPageNumber.value
+    if (visualQualityFilter.value) params.quality_status = visualQualityFilter.value
     const [visual, knowledge] = await Promise.all([
       listSourceDocumentVisualBlocks(selectedDocument.value.id, params),
       listSourceDocumentKnowledgeBlocks(selectedDocument.value.id, params),
@@ -1857,9 +1899,26 @@ async function loadVisualParseV2Results() {
     if (!selectedVisualPageNumber.value && visualPages.value.length) {
       selectedVisualPageNumber.value = visualPages.value[0].page_number
     }
+    selectedKnowledgeBlockRows.value = []
   } finally {
     loadingVisualBlocks.value = false
     loadingKnowledgeBlocks.value = false
+  }
+}
+
+function onKnowledgeBlockSelectionChange(rows) {
+  selectedKnowledgeBlockRows.value = rows
+}
+
+async function cleanSelectedDocumentKnowledgeBlocks() {
+  if (!selectedDocument.value) return
+  cleaningKnowledgeBlocks.value = true
+  try {
+    const res = await cleanKnowledgeBlocks(selectedDocument.value.id, { force: true })
+    ElMessage.success(`知识块清洗完成，通过 ${res.data.passed || 0} 条，警告 ${res.data.warning || 0} 条，失败 ${res.data.failed || 0} 条`)
+    await loadVisualParseV2Results()
+  } finally {
+    cleaningKnowledgeBlocks.value = false
   }
 }
 
@@ -1874,6 +1933,32 @@ async function confirmAllPendingKnowledgeBlocks() {
   await batchConfirmKnowledgeBlocks(selectedDocument.value.id, { block_ids: pendingKnowledgeBlocks.value.map(item => item.id) })
   ElMessage.success('待审核知识块已确认')
   await loadVisualParseV2Results()
+}
+
+async function disableSelectedKnowledgeBlocks() {
+  if (!selectedDocument.value || !selectedKnowledgeBlockRows.value.length) return
+  await batchDisableKnowledgeBlocks(selectedDocument.value.id, { block_ids: selectedKnowledgeBlockRows.value.map(item => item.id) })
+  ElMessage.success('已禁用选中知识块')
+  await loadVisualParseV2Results()
+}
+
+async function generateCandidatesFromConfirmedBlocks() {
+  if (!selectedTask.value || !confirmedKnowledgeBlocks.value.length) return
+  const res = await generateFromKnowledgeBlocks(selectedTask.value.id, {
+    knowledge_block_ids: confirmedKnowledgeBlocks.value.map(item => item.id),
+    question_types: ['single_choice'],
+    option_count: 4,
+    max_candidates: confirmedKnowledgeBlocks.value.length,
+  })
+  ElMessage.success(`已生成四选候选题 ${res.data.created?.length || 0} 道`)
+  await loadCandidates()
+}
+
+async function showKnowledgeBlockSource(row) {
+  selectedVisualPageNumber.value = row.page_number
+  const sourceIds = row.source_block_ids || []
+  await loadVisualParseV2Results()
+  selectedVisualBlock.value = visualBlocks.value.find(item => sourceIds.includes(item.id)) || null
 }
 
 function openKnowledgeBlockEdit(row) {

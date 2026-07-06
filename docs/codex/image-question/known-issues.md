@@ -20,6 +20,8 @@
 
 ## 阶段更新
 
+- 2026-07-06 PDF Visual Parse V2 Phase 2：未新增开放已知问题。知识块清洗与四选候选题生成闭环已完成；生成入口只接受 `option_count=4` 和 `CONFIRMED` 知识块，只写 `generated_question_candidates`，未恢复旧图片题或旧二选一链路。
+
 - 2026-07-06 PDF 视觉解析 V2 基础链路：未新增开放已知问题。V2 只写入 `document_visual_blocks` 与 `document_knowledge_blocks`，知识块默认待审核；未恢复旧图片题生成、旧图片候选题 API 或旧二选一生成链路。
 
 - 2026-07-06 旧二选一题与旧图片题链路清洗：未新增开放已知问题。旧图片题生成、旧图片候选题、旧二选一/ChoiceQuestionPipeline 链路已从 API、服务、前端入口和测试中移除；基础图片资产模型暂保留用于迁移兼容。

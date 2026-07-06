@@ -60,6 +60,7 @@ from app.services.candidate_review_publish_service import (
     ensure_candidate_hash,
     json_loads,
 )
+from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateGenerationService
 from app.services.question_service import (
     get_current_question_version,
     get_question_options,
@@ -92,6 +93,27 @@ class CoverageGenerateMissingRequest(BaseModel):
     def validate_option_count(cls, value: int) -> int:
         if value != 4:
             raise ValueError("旧二选一生成链路已清理，optionCount 仅支持 4")
+        return value
+
+
+class KnowledgeBlockCandidateGenerationRequest(BaseModel):
+    knowledge_block_ids: list[str] = Field(min_length=1)
+    question_types: list[str] = Field(default_factory=lambda: ["single_choice"])
+    option_count: int = 4
+    max_candidates: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("option_count")
+    @classmethod
+    def validate_option_count(cls, value: int) -> int:
+        if value != 4:
+            raise ValueError("旧二选一生成链路已清理，option_count 仅支持 4")
+        return value
+
+    @field_validator("question_types")
+    @classmethod
+    def validate_question_types(cls, value: list[str]) -> list[str]:
+        if not value or any(item != "single_choice" for item in value):
+            raise ValueError("知识块候选题当前仅支持 single_choice")
         return value
 
 
@@ -715,6 +737,44 @@ async def generate_generation_task_candidates(
         {"knowledgePointIds": payload.knowledgePointIds, "optionCount": payload.optionCount},
     )
     return success({"task": generation_task_to_out(task), "queued": True})
+
+
+@router.post("/question-generation-tasks/{task_id}/generate-from-knowledge-blocks")
+async def generate_generation_task_candidates_from_knowledge_blocks(
+    task_id: str,
+    payload: KnowledgeBlockCandidateGenerationRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    add_audit_log(
+        db,
+        user,
+        "start_knowledge_block_candidate_generation",
+        "question_generation_task",
+        task.id,
+        after=payload.model_dump(),
+    )
+    before_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
+    created = await KnowledgeBlockCandidateGenerationService().generate_for_task(
+        db,
+        task,
+        user.id,
+        knowledge_block_ids=payload.knowledge_block_ids,
+        question_types=payload.question_types,
+        option_count=payload.option_count,
+        max_candidates=payload.max_candidates,
+    )
+    after_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
+    if after_questions != before_questions:
+        raise HTTPException(status_code=500, detail="知识块候选题生成不得写入正式题库")
+    for row in created:
+        ensure_candidate_hash(row)
+        await QuestionDuplicateDetectionService().check(db, row)
+    await db.flush()
+    await db.refresh(task)
+    return success({"task": generation_task_to_out(task), "created": [await candidate_out_with_media(db, row) for row in created]})
 
 
 @router.get("/question-generation-tasks/{task_id}/candidates")

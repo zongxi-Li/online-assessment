@@ -24,6 +24,23 @@
 | V2-10 | 旧图片候选题 API 未恢复 | PASS | `tests/test_pdf_visual_parse_v2.py` 断言 `/api/question-candidates/generate/image` 返回 404 |
 | V2-11 | 后端全量回归通过 | PASS | `cd apps/api; pytest -q`：130 passed, 1 skipped；`ruff check app tests alembic` PASS |
 
+## 2026-07-06 PDF Visual Parse V2 Phase 2：知识块清洗与四选候选题生成
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| V2P2-01 | 噪声 visual/knowledge blocks 不进入有效知识块 | PASS | `KnowledgeBlockCleaningService`；`test_knowledge_block_cleaning_filters_noise_and_preserves_source_blocks` |
+| V2P2-02 | 重复知识块会去重并禁用重复项 | PASS | `test_knowledge_block_cleaning_deduplicates_and_marks_missing_standard` |
+| V2P2-03 | 缺 standard 的知识块标记 `FAILED` 或 `WARNING` | PASS | 同上测试覆盖缺标准质量状态 |
+| V2P2-04 | 清洗后仍保留 `source_block_ids` 和 `page_number` | PASS | 清洗测试断言来源块和页码仍存在 |
+| V2P2-05 | 知识块列表支持质量筛选 | PASS | `GET /source-documents/{id}/knowledge-blocks` 新增 `quality_status`、`has_warning`、`missing_standard` |
+| V2P2-06 | 只有 `CONFIRMED` knowledge blocks 能生成候选题 | PASS | `test_generate_from_knowledge_blocks_requires_confirmed_and_four_options` |
+| V2P2-07 | `option_count=2` 继续返回 422 | PASS | 同生成测试覆盖 |
+| V2P2-08 | 新生成链路只写 `generated_question_candidates`，不写 `questions` | PASS | `test_generate_from_knowledge_blocks_writes_only_candidates` |
+| V2P2-09 | 生成题目必须是 4 选项 | PASS | 同生成测试断言 A/B/C/D |
+| V2P2-10 | 旧图片题 API 不得恢复 | PASS | 生成测试断言 `/api/question-candidates/generate/image` 返回 404 |
+| V2P2-11 | 管理端知识块审核页增强完成 | PASS | 质量展示/筛选、清洗、批量确认、批量禁用、来源页高亮、四选候选题生成；`npm run build` PASS |
+| V2P2-12 | 后端全量回归通过 | PASS | `pytest -q`：134 passed, 1 skipped；`ruff check app tests alembic` PASS |
+
 ## 阶段 0：基线
 
 | 编号 | 验收项 | 结果 | 证据 |

@@ -1,5 +1,30 @@
 # AI 图片题系统任务进度
 
+## 2026-07-06 PDF Visual Parse V2 Phase 2：知识块清洗与四选候选题生成闭环
+
+- 状态：COMPLETED
+- 提交：本阶段提交
+- 迁移：`apps/api/alembic/versions/0024_knowledge_block_quality_fields.py`
+- 完成内容：
+  - `document_knowledge_blocks` 新增 `quality_status`、`quality_issues_json`、`normalized_key`、`cleaned_at`。
+  - 新增 `KnowledgeBlockCleaningService`，支持噪声识别、同页相邻标准块合并、字段补全、重复知识块禁用、质量状态与质量问题生成。
+  - `GET /api/source-documents/{document_id}/knowledge-blocks` 支持 `quality_status`、`has_warning`、`missing_standard` 筛选。
+  - 新增 `POST /api/source-documents/{document_id}/knowledge-blocks/clean` 重新执行清洗。
+  - 新增 `POST /api/source-documents/{document_id}/knowledge-blocks/batch-disable` 批量禁用知识块。
+  - 新增 `KnowledgeBlockCandidateGenerationService`，仅从当前任务资料下 `CONFIRMED` 的 `document_knowledge_blocks` 生成 `option_count=4` 的普通候选题。
+  - 新增 `POST /api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks`，生成结果只写 `generated_question_candidates`，最高状态 `PENDING_REVIEW`，不写正式题库。
+  - 新增 `WeakQuestionValidator`、`SourceGroundingValidator`、`OptionQualityValidator`、`KnowledgeBlockGroundingValidator`，拦截弱干扰项、选项复制题干、选项过短、来源缺失、选项类型不一致、题干泄露答案和缺少辨析价值。
+  - 管理端视觉解析 V2 页签新增质量状态、质量问题展示，支持质量筛选、清洗、批量确认、批量禁用、来源页高亮和基于已确认知识块生成四选候选题。
+  - 未恢复旧图片题 API、旧图片审核页面、旧二选一生成；`optionCount=2` / `option_count=2` 继续拒绝。
+- 真实测试结果：
+  - `python -m compileall apps/api/app`：PASS
+  - `cd apps/api; ruff check app tests alembic`：PASS
+  - `cd apps/api; pytest -q tests/test_knowledge_block_cleaning.py tests/test_generate_from_knowledge_blocks.py tests/test_pdf_visual_parse_v2.py`：8 passed
+  - `cd apps/api; pytest -q`：134 passed, 1 skipped
+  - `cd apps/admin; npm run build`：PASS，存在既有 Rollup 注释和 chunk size 警告
+  - `cd apps/api; alembic upgrade head`：PASS，当前 `0024 (head)`
+- 已知问题：本次未新增开放已知问题。
+
 ## 2026-07-06 PDF 视觉解析 V2 基础链路
 
 - 状态：COMPLETED

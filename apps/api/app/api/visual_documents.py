@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, ensure_workshop_access, require_permission, require_roles
@@ -16,6 +16,7 @@ from app.models.identity import User
 from app.models.question import QuestionGenerationTask
 from app.schemas.common import paginate, success
 from app.services.audit_service import add_audit_log
+from app.services.knowledge_block_cleaning_service import KnowledgeBlockCleaningService
 from app.services.pdf_visual_parse_v2_service import (
     PdfVisualParseV2Service,
     knowledge_block_out,
@@ -37,6 +38,7 @@ KNOWLEDGE_TYPES = {
     "UNKNOWN",
 }
 KNOWLEDGE_BLOCK_STATUSES = {"DRAFT", "PENDING_REVIEW", "CONFIRMED", "DISABLED", "FAILED"}
+QUALITY_STATUSES = {"PASS", "WARNING", "FAILED"}
 
 
 class ParseV2Request(BaseModel):
@@ -51,6 +53,12 @@ class BatchConfirmKnowledgeBlocksRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     block_ids: list[str] = Field(min_length=1)
+
+
+class CleanKnowledgeBlocksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    force: bool = True
 
 
 async def _get_source_document(db: AsyncSession, user: User, document_id: str) -> tuple[SourceDocument, QuestionGenerationTask]:
@@ -160,6 +168,9 @@ async def list_source_document_knowledge_blocks(
     status: str | None = None,
     confidence_min: float | None = Query(None, ge=0, le=1),
     has_image: bool | None = None,
+    quality_status: str | None = None,
+    has_warning: bool | None = None,
+    missing_standard: bool | None = None,
 ):
     document, _ = await _get_source_document(db, user, document_id)
     query = select(DocumentKnowledgeBlock).where(
@@ -182,6 +193,20 @@ async def list_source_document_knowledge_blocks(
         query = query.where(DocumentKnowledgeBlock.confidence >= confidence_min)
     if has_image is not None:
         query = query.where(DocumentKnowledgeBlock.related_image_asset_id.is_not(None) if has_image else DocumentKnowledgeBlock.related_image_asset_id.is_(None))
+    if quality_status:
+        normalized_quality = quality_status.upper()
+        if normalized_quality not in QUALITY_STATUSES:
+            raise HTTPException(status_code=422, detail="知识块质量状态非法")
+        query = query.where(DocumentKnowledgeBlock.quality_status == normalized_quality)
+    if has_warning is not None:
+        query = query.where(
+            DocumentKnowledgeBlock.quality_issues_json != "[]"
+            if has_warning
+            else DocumentKnowledgeBlock.quality_issues_json == "[]"
+        )
+    if missing_standard is not None:
+        missing_standard_clause = or_(DocumentKnowledgeBlock.standard.is_(None), DocumentKnowledgeBlock.standard == "")
+        query = query.where(missing_standard_clause if missing_standard else ~missing_standard_clause)
     total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = (
         await db.scalars(
@@ -191,6 +216,26 @@ async def list_source_document_knowledge_blocks(
         )
     ).all()
     return success(paginate([await knowledge_block_out(row) for row in rows], total, page, page_size))
+
+
+@router.post("/source-documents/{document_id}/knowledge-blocks/clean")
+async def clean_source_document_knowledge_blocks(
+    document_id: str,
+    payload: CleanKnowledgeBlocksRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    result = await KnowledgeBlockCleaningService().clean_document(
+        db,
+        tenant_id=user.tenant_id,
+        document_id=document.id,
+        user_id=user.id,
+    )
+    add_audit_log(db, user, "clean", "document_knowledge_block", document.id, after=result)
+    return success(result)
 
 
 @router.post("/source-documents/{document_id}/knowledge-blocks/batch-confirm")
@@ -220,3 +265,32 @@ async def batch_confirm_source_document_knowledge_blocks(
     await db.flush()
     add_audit_log(db, user, "batch_confirm", "document_knowledge_block", document.id, after={"block_ids": payload.block_ids})
     return success({"confirmed": len(rows), "items": [await knowledge_block_out(row) for row in rows]})
+
+
+@router.post("/source-documents/{document_id}/knowledge-blocks/batch-disable")
+async def batch_disable_source_document_knowledge_blocks(
+    document_id: str,
+    payload: BatchConfirmKnowledgeBlocksRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    rows = (
+        await db.scalars(
+            select(DocumentKnowledgeBlock).where(
+                DocumentKnowledgeBlock.id.in_(payload.block_ids),
+                DocumentKnowledgeBlock.document_id == document.id,
+                DocumentKnowledgeBlock.tenant_id == user.tenant_id,
+            )
+        )
+    ).all()
+    if len(rows) != len(set(payload.block_ids)):
+        raise HTTPException(status_code=404, detail="部分知识块不存在")
+    for row in rows:
+        row.status = "DISABLED"
+        row.updated_by = user.id
+    await db.flush()
+    add_audit_log(db, user, "batch_disable", "document_knowledge_block", document.id, after={"block_ids": payload.block_ids})
+    return success({"disabled": len(rows), "items": [await knowledge_block_out(row) for row in rows]})
