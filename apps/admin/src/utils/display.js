@@ -44,7 +44,6 @@ const labels = {
   completed: '已完成',
   failed: '失败',
   single_choice: '单项选择题',
-  image_single_choice: '图片单选题',
   multiple_choice: '多项选择题',
   true_false: '判断题',
   fill_blank: '填空题',

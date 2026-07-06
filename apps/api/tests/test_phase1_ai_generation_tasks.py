@@ -117,6 +117,34 @@ async def test_candidate_isolated_from_formal_question_bank_and_paper(auth_clien
 
 
 @pytest.mark.asyncio
+async def test_generation_task_can_be_deleted_before_publish(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "Phase1 Delete", "code": "P1-DEL"})
+    workshop_id = workshop.json()["data"]["id"]
+    task = (
+        await auth_client.post("/api/question-generation-tasks", json={"workshop_id": workshop_id})
+    ).json()["data"]
+    candidate = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/candidates",
+        json={
+            "question_type": "single_choice",
+            "stem": "待删除候选题",
+            "options": [{"key": "A", "text": "保留"}, {"key": "B", "text": "删除"}],
+            "correct_answers": ["A"],
+        },
+    )
+    assert candidate.status_code == 200, candidate.text
+
+    deleted = await auth_client.delete(f"/api/question-generation-tasks/{task['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {"deleted": True, "id": task["id"]}
+
+    detail = await auth_client.get(f"/api/question-generation-tasks/{task['id']}")
+    assert detail.status_code == 404
+    listing = await auth_client.get("/api/question-generation-tasks", params={"workshop_id": workshop_id})
+    assert all(item["id"] != task["id"] for item in listing.json()["data"]["items"])
+
+
+@pytest.mark.asyncio
 async def test_generation_task_permission_scope(auth_client):
     workshop_a = await auth_client.post("/api/workshops", json={"name": "Phase1 A", "code": "P1-A"})
     workshop_b = await auth_client.post("/api/workshops", json={"name": "Phase1 B", "code": "P1-B"})
@@ -193,7 +221,7 @@ async def test_generation_task_async_candidate_enqueue_returns_fresh_task(auth_c
     monkeypatch.setattr(celery_app, "generate_question_candidates_task", StubTask)
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [], "optionCount": 2},
+        json={"knowledgePointIds": [], "optionCount": 4},
     )
     monkeypatch.setattr(settings, "APP_ENV", "test")
 

@@ -73,9 +73,6 @@ class QuestionOut(BaseModel):
     source_document_version_id: str | None = None
     source_page: int | None = None
     source_quote: str | None = None
-    source_image_asset_id: str | None = None
-    source_image_url: str | None = None
-    source_context_image_url: str | None = None
     source_section_title: str | None = None
     generation_provider: str | None = None
     generation_model: str | None = None

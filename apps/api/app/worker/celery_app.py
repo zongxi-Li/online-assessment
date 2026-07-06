@@ -65,28 +65,19 @@ def generate_question_candidates_task(self, task_id: str, tenant_id: str, user_i
     from app.database import async_session_factory
     from app.models.question import QuestionGenerationTask
     from app.services.candidate_generation_service import QuestionCandidateGenerationService
-    from app.services.choice_question_pipeline_service import ChoiceQuestionPipelineService
 
     async def _run():
         async with async_session_factory() as db:
             task = await db.get(QuestionGenerationTask, task_id)
             if task is None or task.tenant_id != tenant_id:
                 return
-            if payload.get("optionCount", 2) == 2:
-                await ChoiceQuestionPipelineService().generate_text_choice_candidates(
-                    db,
-                    task,
-                    user_id,
-                    knowledge_point_ids=payload.get("knowledgePointIds") or None,
-                )
-            else:
-                await QuestionCandidateGenerationService().generate_for_task(
-                    db,
-                    task,
-                    user_id,
-                    knowledge_point_ids=payload.get("knowledgePointIds") or None,
-                    option_count=payload.get("optionCount", 2),
-                )
+            await QuestionCandidateGenerationService().generate_for_task(
+                db,
+                task,
+                user_id,
+                knowledge_point_ids=payload.get("knowledgePointIds") or None,
+                option_count=payload.get("optionCount", 4),
+            )
             await db.commit()
 
     asyncio.run(_run())

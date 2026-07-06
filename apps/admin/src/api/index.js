@@ -21,6 +21,7 @@ export const disableQuestion = (id) => request.post(`/questions/${id}/disable`)
 export const deleteQuestion = (id) => request.delete(`/questions/${id}`)
 export const aiGenerateQuestions = (data) => request.post('/question-generation-tasks', data)
 export const createQuestionGenerationTask = (data = {}) => request.post('/question-generation-tasks', data)
+export const deleteQuestionGenerationTask = (id) => request.delete(`/question-generation-tasks/${id}`)
 export const listQuestionGenerationTasks = (params) => request.get('/question-generation-tasks', { params })
 export const getQuestionGenerationTask = (id) => request.get(`/question-generation-tasks/${id}`)
 export const listQuestionGenerationTaskCandidates = (id, params) => request.get(`/question-generation-tasks/${id}/candidates`, { params })
@@ -43,6 +44,7 @@ export const uploadQuestionGenerationTaskDocument = (id, data) => request.post(`
   headers: { 'Content-Type': 'multipart/form-data' },
   timeout: 120000,
 })
+export const attachExistingQuestionGenerationTaskDocument = (id, data) => request.post(`/question-generation-tasks/${id}/documents/attach-existing`, data)
 export const listQuestionGenerationTaskDocuments = (id) => request.get(`/question-generation-tasks/${id}/documents`)
 export const parseQuestionGenerationTaskDocument = (taskId, documentId) => request.post(`/question-generation-tasks/${taskId}/documents/${documentId}/parse`, {}, { timeout: 180000 })
 export const listQuestionGenerationTaskDocumentPages = (taskId, documentId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages`)
@@ -91,7 +93,6 @@ export const listAiTasks = (params) => request.get('/ai/tasks', { params })
 export const getAiConfig = () => request.get('/system/ai-config')
 export const updateAiConfig = (data) => request.put('/system/ai-config', data)
 export const testAiConfig = (data) => request.post('/system/ai-config/test', data, { timeout: 320000 })
-export const probeAiVisionConfig = () => request.post('/system/ai-config/probe-vision', {}, { timeout: 320000 })
 
 // 生产组织与人员
 export const listWorkshops = () => request.get('/workshops')
@@ -136,25 +137,7 @@ export const uploadTrainingDocument = (data) => request.post('/training-document
 })
 export const parseTrainingDocument = (id) => request.post(`/training-documents/${id}/parse`)
 export const generateFromDocuments = (data) => request.post('/ai/questions/generate-from-documents', data, { timeout: 180000 })
-export const extractDocumentImages = (id, data = {}) => request.post(`/admin/documents/${id}/extract-images`, data, { timeout: 180000 })
-export const getDocumentImageExtraction = (id) => request.get(`/admin/documents/${id}/image-extraction`)
-export const listDocumentImageAssets = (id) => request.get(`/admin/documents/${id}/image-assets`)
 export const getDocumentPagePreview = (id, pageNumber) => request.get(`/admin/documents/${id}/pages/${pageNumber}/preview`)
-export const createManualCropAsset = (id, data) => request.post(`/admin/documents/${id}/image-assets/manual-crop`, data, { timeout: 120000 })
-export const updateDocumentImageAsset = (id, data) => request.patch(`/admin/documents/image-assets/${id}`, data)
-export const approveDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/approve`)
-export const rejectDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/reject`)
-export const rebuildDocumentImageAsset = (id) => request.post(`/admin/documents/image-assets/${id}/rebuild`, {}, { timeout: 120000 })
-export const deleteDocumentImageAsset = (id) => request.delete(`/admin/documents/image-assets/${id}`)
-export const generateImageQuestion = (data) => request.post('/admin/image-questions/generate', data, { timeout: 180000 })
-export const publishImageQuestion = (id, data = {}) => request.post(`/admin/image-questions/${id}/publish`, data)
-export const rejectImageQuestion = (id, data = {}) => request.post(`/admin/image-questions/${id}/reject`, data)
-export const uploadMediaAsset = (data) => request.post('/media-assets/upload', data, {
-  headers: { 'Content-Type': 'multipart/form-data' },
-  timeout: 120000,
-})
-export const updateMediaAssetVisualSummary = (id, data) => request.put(`/media-assets/${id}/visual-summary`, data)
-export const generateImageQuestionCandidates = (data) => request.post('/question-candidates/generate/image', data, { timeout: 180000 })
 
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')

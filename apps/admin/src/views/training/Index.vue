@@ -18,8 +18,6 @@
       <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button v-if="userStore.hasPermission('content.parse')" link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button>
-          <el-button v-if="row.file_type === 'pdf' && userStore.hasPermission('content.parse')" link type="primary" @click="extractImages(row)">提取图片</el-button>
-          <el-button v-if="row.file_type === 'pdf'" link type="primary" @click="openImageReview(row)">图片审核</el-button>
           <el-button link type="danger" :icon="Delete" :disabled="row.status === 'PARSING'" @click="removeDocument(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -45,12 +43,10 @@
 
 <script setup>
 import { onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { Delete, FolderOpened, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteTrainingDocument,
-  extractDocumentImages,
   listTrainingDocuments,
   listWorkshops,
   parseTrainingDocument,
@@ -60,7 +56,6 @@ import { useUserStore } from '@/stores/user'
 import { displayLabel, fileTypeLabel } from '@/utils/display'
 
 const userStore = useUserStore()
-const router = useRouter()
 const documents = ref([])
 const workshops = ref([])
 const loading = ref(false)
@@ -115,12 +110,6 @@ async function parseAgain(row) {
   await loadData()
 }
 
-async function extractImages(row) {
-  await extractDocumentImages(row.id, {})
-  ElMessage.success('图片提取完成')
-  openImageReview(row)
-}
-
 async function removeDocument(row) {
   await ElMessageBox.confirm('删除后该资料不再出现在列表中，已有题目仍保留来源记录。确定删除？', '删除资料', {
     type: 'warning',
@@ -130,10 +119,6 @@ async function removeDocument(row) {
   await deleteTrainingDocument(row.id)
   ElMessage.success('资料已删除')
   await loadData()
-}
-
-function openImageReview(row) {
-  router.push(`/training/${row.id}/images`)
 }
 
 onMounted(loadData)

@@ -102,7 +102,7 @@ async def _add_point(
         return point.id
 
 
-async def _generate(auth_client, task_id: str, point_ids: list[str], option_count: int = 2) -> dict:
+async def _generate(auth_client, task_id: str, point_ids: list[str], option_count: int = 4) -> dict:
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task_id}/generate-candidates",
         json={"knowledgePointIds": point_ids, "optionCount": option_count},
@@ -135,7 +135,7 @@ async def test_phase4_coverage_counts_statuses_and_generate_missing(auth_client)
 
     fill = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/coverage/generate-missing",
-        json={"knowledgePointIds": [missing], "optionCount": 2},
+        json={"knowledgePointIds": [missing], "optionCount": 4},
     )
     assert fill.status_code == 200, fill.text
     assert len(fill.json()["data"]["created"]) == 1
@@ -332,6 +332,43 @@ async def test_phase4_publish_creates_formal_question_source_and_supports_paper_
     async with async_session_factory() as session:
         paper_rows = (await session.scalars(select(PaperQuestion).where(PaperQuestion.question_id == question_id))).all()
         assert len(paper_rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_phase4_published_generation_task_can_be_deleted_without_deleting_formal_question(auth_client):
+    task = await _create_task(auth_client)
+    first = await _add_point(task["id"], standard="smooth")
+    candidate = await _generate(auth_client, task["id"], [first])
+
+    approved = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}/approve",
+        json={"comment": "可入库"},
+    )
+    assert approved.status_code == 200, approved.text
+    published = await auth_client.post(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}/publish")
+    assert published.status_code == 200, published.text
+    question_id = published.json()["data"]["questionId"]
+
+    deleted = await auth_client.delete(f"/api/question-generation-tasks/{task['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {"deleted": True, "id": task["id"]}
+
+    task_detail = await auth_client.get(f"/api/question-generation-tasks/{task['id']}")
+    assert task_detail.status_code == 404
+    question_detail = await auth_client.get(f"/api/questions/{question_id}")
+    assert question_detail.status_code == 200, question_detail.text
+
+    async with async_session_factory() as session:
+        formal_question = await session.get(Question, question_id)
+        published_candidate = await session.get(GeneratedQuestionCandidate, candidate["id"])
+        source_count = await session.scalar(
+            select(__import__("sqlalchemy").func.count()).select_from(QuestionDocumentAiSource).where(
+                QuestionDocumentAiSource.question_id == question_id
+            )
+        )
+        assert formal_question.deleted_at is None
+        assert published_candidate.deleted_at is None
+        assert source_count == 1
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,7 @@ import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
+from app.ai.gateway import gateway  # noqa: E402
 from app.database import Base, async_session_factory, engine  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -38,12 +39,14 @@ def event_loop():
 
 @pytest_asyncio.fixture(autouse=True)
 async def setup_database():
+    gateway.real = None
     """每个测试前重建数据库"""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     from app.core.rate_limit import registration_limiter
     registration_limiter.clear()
     yield
+    gateway.real = None
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 

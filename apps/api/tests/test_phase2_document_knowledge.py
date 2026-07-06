@@ -118,6 +118,12 @@ async def test_phase2_pdf_parse_extract_and_manual_knowledge_flow(auth_client):
     confirmed = await auth_client.post(f"/api/question-generation-tasks/{task_id}/knowledge-points/{point_id}/confirm")
     assert confirmed.status_code == 200
     assert confirmed.json()["data"]["status"] == "CONFIRMED"
+    confirmed_listing = await auth_client.get(
+        f"/api/question-generation-tasks/{task_id}/knowledge-points",
+        params={"status": "CONFIRMED", "page_size": 50},
+    )
+    assert confirmed_listing.status_code == 200, confirmed_listing.text
+    assert point_id in [item["id"] for item in confirmed_listing.json()["data"]["items"]]
 
     disabled_id = points[1]["id"]
     disabled = await auth_client.post(f"/api/question-generation-tasks/{task_id}/knowledge-points/{disabled_id}/disable")
@@ -173,6 +179,37 @@ async def test_phase2_pdf_parse_extract_and_manual_knowledge_flow(auth_client):
     async with async_session_factory() as session:
         candidate_count = len((await session.scalars(select(GeneratedQuestionCandidate))).all())
         assert candidate_count == 0
+
+
+@pytest.mark.asyncio
+async def test_phase2_attach_existing_training_document_to_task(auth_client):
+    workshop_id, task_id = await _create_task(auth_client)
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "Reusable inspection PDF", "parse_immediately": "false"},
+        files={"file": ("reusable-inspection.pdf", _pdf_with_text_image_and_blank(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    training_document = upload.json()["data"]["document"]
+
+    attached = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/documents/attach-existing",
+        json={"document_id": training_document["id"]},
+    )
+    assert attached.status_code == 200, attached.text
+    source_document = attached.json()["data"]
+    assert source_document["original_filename"] == "reusable-inspection.pdf"
+    assert source_document["status"] == "UPLOADED"
+
+    duplicate = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/documents/attach-existing",
+        json={"document_id": training_document["id"]},
+    )
+    assert duplicate.status_code == 409
+
+    parsed = await auth_client.post(f"/api/question-generation-tasks/{task_id}/documents/{source_document['id']}/parse")
+    assert parsed.status_code == 200, parsed.text
+    assert parsed.json()["data"]["document"]["status"] == "PARSED"
 
 
 @pytest.mark.asyncio

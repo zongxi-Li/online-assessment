@@ -20,6 +20,7 @@ from app.core.deps import (
     require_permission,
 )
 from app.database import get_db
+from app.models.document_knowledge import DocumentKnowledgePoint, SourceDocument
 from app.models.operations import PaperQuestion, QuestionResult
 from app.models.question import (
     GeneratedQuestionCandidate,
@@ -59,13 +60,11 @@ from app.services.candidate_review_publish_service import (
     ensure_candidate_hash,
     json_loads,
 )
-from app.services.choice_question_pipeline_service import ChoiceQuestionPipelineService
 from app.services.question_service import (
     get_current_question_version,
     get_question_options,
     parse_json_value,
 )
-from app.services.storage_service import presigned_get_object
 
 router = APIRouter(tags=["题库与出题"], dependencies=[Depends(require_admin_role)])
 logger = logging.getLogger(__name__)
@@ -73,26 +72,26 @@ logger = logging.getLogger(__name__)
 
 class CandidateGenerationRequest(BaseModel):
     knowledgePointIds: list[str] = Field(default_factory=list)
-    optionCount: int = 2
+    optionCount: int = 4
 
     @field_validator("optionCount")
     @classmethod
     def validate_option_count(cls, value: int) -> int:
-        if value not in {2, 4}:
-            raise ValueError("optionCount 仅允许 2 或 4")
+        if value != 4:
+            raise ValueError("旧二选一生成链路已清理，optionCount 仅支持 4")
         return value
 
 
 class CoverageGenerateMissingRequest(BaseModel):
     knowledgePointIds: list[str] = Field(default_factory=list)
-    optionCount: int = 2
+    optionCount: int = 4
     force: bool = False
 
     @field_validator("optionCount")
     @classmethod
     def validate_option_count(cls, value: int) -> int:
-        if value not in {2, 4}:
-            raise ValueError("optionCount 仅允许 2 或 4")
+        if value != 4:
+            raise ValueError("旧二选一生成链路已清理，optionCount 仅支持 4")
         return value
 
 
@@ -137,10 +136,6 @@ async def question_to_out(db: AsyncSession, q: Question) -> dict:
     d["knowledge_point_ids"] = parse_json_value(q.knowledge_point_ids, [])
     d["tags"] = parse_json_value(q.tags, [])
     d["options"] = await get_question_options(db, q)
-    d["source_image_url"] = await presigned_get_object(q.source_image_object_key) if q.source_image_object_key else None
-    d["source_context_image_url"] = (
-        await presigned_get_object(q.source_context_image_object_key) if q.source_context_image_object_key else None
-    )
     return d
 
 
@@ -198,7 +193,7 @@ async def list_questions(
     difficulty_max: float | None = None,
     workshop_id: str | None = None,
     source_document_id: str | None = None,
-    source_kind: str | None = Query(None, pattern="^(text|image)$"),
+    source_kind: str | None = Query(None, pattern="^text$"),
     training_only: bool = False,
 ):
     query = select(Question).where(Question.tenant_id == user.tenant_id, Question.deleted_at.is_(None))
@@ -210,10 +205,6 @@ async def list_questions(
         query = query.where(Question.workshop_id == workshop_id)
     if source_document_id:
         query = query.where(Question.source_document_id == source_document_id)
-    if source_kind == "image":
-        query = query.where(Question.source_image_asset_id.is_not(None))
-    elif source_kind == "text":
-        query = query.where(Question.source_image_asset_id.is_(None))
     if question_type:
         query = query.where(Question.question_type == question_type)
     if status:
@@ -592,6 +583,7 @@ async def list_generation_tasks(
     query = select(QuestionGenerationTask).where(
         QuestionGenerationTask.tenant_id == user.tenant_id,
         QuestionGenerationTask.deleted_at.is_(None),
+        QuestionGenerationTask.status != "DELETED",
     )
     query = apply_workshop_scope(query, QuestionGenerationTask.workshop_id, user)
     if workshop_id:
@@ -617,6 +609,65 @@ async def get_generation_task(
     return success(generation_task_to_out(await get_scoped_generation_task(db, user, task_id)))
 
 
+@router.delete("/question-generation-tasks/{task_id}")
+async def delete_generation_task(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    if task.status in {"PROCESSING", "VALIDATING"}:
+        raise HTTPException(status_code=409, detail="出题任务正在运行，不能删除")
+    now = datetime.now(timezone.utc)
+    documents = (
+        await db.scalars(
+            select(SourceDocument).where(
+                SourceDocument.generation_task_id == task.id,
+                SourceDocument.tenant_id == user.tenant_id,
+                SourceDocument.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    knowledge_points = (
+        await db.scalars(
+            select(DocumentKnowledgePoint).where(
+                DocumentKnowledgePoint.generation_task_id == task.id,
+                DocumentKnowledgePoint.tenant_id == user.tenant_id,
+                DocumentKnowledgePoint.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    candidates = (
+        await db.scalars(
+            select(GeneratedQuestionCandidate).where(
+                GeneratedQuestionCandidate.generation_task_id == task.id,
+                GeneratedQuestionCandidate.tenant_id == user.tenant_id,
+                GeneratedQuestionCandidate.deleted_at.is_(None),
+                GeneratedQuestionCandidate.status != "PUBLISHED",
+                GeneratedQuestionCandidate.published_question_id.is_(None),
+            )
+        )
+    ).all()
+    for row in [*documents, *knowledge_points, *candidates]:
+        row.deleted_at = now
+        row.updated_by = user.id
+    before = generation_task_to_out(task)
+    task.status = "DELETED"
+    task.deleted_at = now
+    task.updated_by = user.id
+    add_audit_log(
+        db,
+        user,
+        "delete",
+        "question_generation_task",
+        task.id,
+        before=before,
+        after={"document_count": len(documents), "knowledge_point_count": len(knowledge_points), "candidate_count": len(candidates)},
+    )
+    return success({"deleted": True, "id": task.id})
+
+
 @router.post("/question-generation-tasks/{task_id}/generate-candidates")
 async def generate_generation_task_candidates(
     task_id: str,
@@ -635,21 +686,13 @@ async def generate_generation_task_candidates(
         after={"knowledgePointIds": payload.knowledgePointIds, "optionCount": payload.optionCount},
     )
     if settings.APP_ENV == "test":
-        if payload.optionCount == 2:
-            created = await ChoiceQuestionPipelineService().generate_text_choice_candidates(
-                db,
-                task,
-                user.id,
-                knowledge_point_ids=payload.knowledgePointIds or None,
-            )
-        else:
-            created = await QuestionCandidateGenerationService().generate_for_task(
-                db,
-                task,
-                user.id,
-                knowledge_point_ids=payload.knowledgePointIds or None,
-                option_count=payload.optionCount,
-            )
+        created = await QuestionCandidateGenerationService().generate_for_task(
+            db,
+            task,
+            user.id,
+            knowledge_point_ids=payload.knowledgePointIds or None,
+            option_count=payload.optionCount,
+        )
         await db.flush()
         await db.refresh(task)
         for row in created:

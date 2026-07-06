@@ -14,7 +14,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.document_image import DocumentImageAsset, QuestionCandidateMediaLink
 from app.models.document_knowledge import DocumentKnowledgePoint
 from app.models.identity import User
 from app.models.question import (
@@ -33,8 +32,6 @@ from app.services.candidate_generation_service import (
     knowledge_point_snapshot,
     recalculate_generation_task_counts,
 )
-from app.services.choice_candidate_validator import normalize_choice_question_type
-from app.services.storage_service import presigned_get_object
 
 BLOCKING_DUPLICATE_LEVELS = {"EXACT_DUPLICATE", "NEAR_DUPLICATE"}
 PUNCT_TABLE = str.maketrans("", "", string.punctuation + "，。！？、；：“”‘’（）【】《》—－-~～ \t\r\n")
@@ -148,35 +145,22 @@ def candidate_out(candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
 
 
 async def candidate_out_with_media(db: AsyncSession, candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
-    data = candidate_out(candidate)
-    rows = (
-        await db.execute(
-            select(QuestionCandidateMediaLink, DocumentImageAsset)
-            .join(DocumentImageAsset, DocumentImageAsset.id == QuestionCandidateMediaLink.image_asset_id)
-            .where(QuestionCandidateMediaLink.question_candidate_id == candidate.id)
-            .order_by(QuestionCandidateMediaLink.created_at.asc())
-        )
-    ).all()
-    data["mediaLinks"] = [
-        {
-            "id": link.id,
-            "mediaAssetId": link.image_asset_id,
-            "mediaRegionId": link.image_region_id,
-            "imageUrl": await presigned_get_object(asset.raw_object_key),
-            "thumbnailUrl": await presigned_get_object(asset.thumbnail_object_key),
-            "relationType": link.relation_type,
-            "visualEvidence": link.visual_evidence,
-            "standardEvidence": link.standard_evidence,
-            "sourcePageIndex": asset.page_number,
-            "visualSummary": asset.visual_summary,
-        }
-        for link, asset in rows
-    ]
-    return data
+    return candidate_out(candidate)
 
 
 def candidate_answer_json(candidate: GeneratedQuestionCandidate) -> str:
     return json_dumps({"selected_keys": [str(item).upper() for item in json_loads(candidate.correct_answers, [])]})
+
+
+def normalize_candidate_question_type(question_type: str | None) -> str:
+    value = str(question_type or "").strip()
+    mapping = {
+        "SINGLE_CHOICE": "single_choice",
+        "single_choice": "single_choice",
+        "MULTIPLE_CHOICE": "multiple_choice",
+        "multiple_choice": "multiple_choice",
+    }
+    return mapping.get(value, value.lower())
 
 
 def option_text(option: dict[str, Any]) -> str:
@@ -523,8 +507,7 @@ class CandidateReviewService:
         if "correct_answers" in data:
             candidate.correct_answers = json_dumps(data["correct_answers"])
         if "knowledge_point_ids" in data:
-            if candidate.question_type != "IMAGE_SINGLE_CHOICE":
-                await self._ensure_points(db, task, data["knowledge_point_ids"])
+            await self._ensure_points(db, task, data["knowledge_point_ids"])
             candidate.knowledge_point_ids = json_dumps(data["knowledge_point_ids"])
         if "source_evidence" in data:
             candidate.source_evidence = json_dumps(data["source_evidence"])
@@ -588,8 +571,7 @@ class CandidateReviewService:
             raise HTTPException(status_code=409, detail="存在阻塞级重复题")
         if duplicate["maxLevel"] == "POSSIBLE_DUPLICATE" and not allow_possible_duplicate:
             raise HTTPException(status_code=409, detail="存在疑似重复题")
-        if candidate.question_type != "IMAGE_SINGLE_CHOICE":
-            await self._ensure_points(db, task, json_loads(candidate.knowledge_point_ids, []))
+        await self._ensure_points(db, task, json_loads(candidate.knowledge_point_ids, []))
         candidate.status = "APPROVED"
         candidate.reviewed_by = user.id
         candidate.reviewed_at = utcnow()
@@ -642,7 +624,7 @@ class CandidateReviewService:
             task,
             user.id,
             knowledge_point_ids=point_ids,
-            option_count=4 if candidate.question_type == "multiple_choice" else 2,
+            option_count=4,
         )
         for row in created:
             row.parent_candidate_id = candidate.id
@@ -725,16 +707,7 @@ class CandidatePublishService:
         answer = candidate_answer_json(candidate)
         evidence = json_loads(candidate.source_evidence, [])
         first_evidence = evidence[0] if evidence else {}
-        media_links = (
-            await db.execute(
-                select(QuestionCandidateMediaLink, DocumentImageAsset)
-                .join(DocumentImageAsset, DocumentImageAsset.id == QuestionCandidateMediaLink.image_asset_id)
-                .where(QuestionCandidateMediaLink.question_candidate_id == candidate.id)
-                .order_by(QuestionCandidateMediaLink.created_at.asc())
-            )
-        ).all()
-        first_media = media_links[0] if media_links else None
-        publish_question_type = normalize_choice_question_type(candidate.question_type)
+        publish_question_type = normalize_candidate_question_type(candidate.question_type)
         question = Question(
             tenant_id=task.tenant_id,
             workshop_id=task.workshop_id,
@@ -750,12 +723,9 @@ class CandidatePublishService:
             source="DOCUMENT_AI",
             source_task_id=task.id,
             source_quote=first_evidence.get("sourceText"),
-            source_document_id=first_media[1].document_id if first_media else None,
-            source_page=first_media[1].page_number if first_media else None,
-            source_image_asset_id=first_media[1].id if first_media else None,
-            source_image_object_key=first_media[1].raw_object_key if first_media else None,
-            source_context_image_object_key=first_media[1].context_object_key if first_media else None,
-            source_section_title=first_media[1].section_title if first_media else None,
+            source_document_id=first_evidence.get("documentId") or candidate.source_document_id,
+            source_page=first_evidence.get("sourcePage") or first_evidence.get("sourcePageIndex"),
+            source_section_title=first_evidence.get("sectionTitle"),
             is_ai_generated=True,
             knowledge_point_ids=json_dumps(payload.get("knowledge_point_ids", [])),
             generation_prompt_version=candidate.generation_prompt_version,
@@ -781,9 +751,6 @@ class CandidatePublishService:
             source_quote=question.source_quote,
             source_document_id=question.source_document_id,
             source_page=question.source_page,
-            source_image_asset_id=question.source_image_asset_id,
-            source_image_object_key=question.source_image_object_key,
-            source_context_image_object_key=question.source_context_image_object_key,
             source_section_title=question.source_section_title,
             created_by=user.id,
         )
@@ -804,10 +771,7 @@ class CandidatePublishService:
                     created_by=user.id,
                 )
             )
-        if normalize_choice_question_type(candidate.question_type) == "image_single_choice":
-            points = []
-        else:
-            points = await self._load_points(db, task, payload.get("knowledge_point_ids", []))
+        points = await self._load_points(db, task, payload.get("knowledge_point_ids", []))
         evidence_by_point = {
             item.get("knowledgePointId") or item.get("knowledge_point_id"): item for item in evidence
         }

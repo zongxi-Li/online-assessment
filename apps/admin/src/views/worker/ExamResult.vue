@@ -24,7 +24,6 @@
             <span :class="item.is_correct ? 'correct' : 'wrong'">{{ item.score }} / {{ item.max_score }} 分</span>
           </header>
           <p v-if="item.question?.stem" class="stem">{{ item.question.stem }}</p>
-          <img v-if="questionImage(item)" class="result-image" :src="questionImage(item)" alt="题目原图" @click="openImage(questionImage(item))" />
           <p>你的答案：{{ answerText(item.student_answer) }}</p>
           <p>标准答案：{{ answerText(item.correct_answer) }}</p>
           <blockquote v-if="item.analysis">{{ item.analysis }}</blockquote>
@@ -55,13 +54,6 @@ function answerText(answer) {
   return answer.reference || '未作答'
 }
 
-function questionImage(item) {
-  return item.question?.source_image_url || item.question?.source_context_image_url || ''
-}
-
-function openImage(url) {
-  if (url) window.open(url, '_blank', 'noopener,noreferrer')
-}
 
 onMounted(async () => {
   loading.value = true
@@ -90,7 +82,6 @@ onMounted(async () => {
 .analysis article header{display:flex;justify-content:space-between}
 .analysis article p{margin:10px 0;color:#4b5563}
 .stem{font-weight:600;color:#1f2937!important;line-height:1.6}
-.result-image{display:block;max-width:100%;max-height:360px;margin:12px 0;object-fit:contain;border:1px solid #dfe3e8;background:#f7f9fb;cursor:pointer}
 .correct{color:#2f7d45}
 .wrong{color:#b42318}
 .analysis blockquote{margin:12px 0 0;padding:12px;border-left:3px solid #3378be;background:#f5f7fa;color:#4b5563}
@@ -101,6 +92,5 @@ onMounted(async () => {
   .metrics{grid-template-columns:1fr 1fr}
   .metrics div{border-bottom:1px solid #e1e5ea}
   .metrics div:nth-child(2){border-right:0}
-  .result-image{max-height:58vh}
 }
 </style>

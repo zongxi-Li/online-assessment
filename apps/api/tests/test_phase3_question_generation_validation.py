@@ -212,6 +212,8 @@ async def test_phase3_hard_validation_rejects_raw_standard_clause_options(auth_c
             "options": [
                 {"key": "A", "content": "外观无脏污", "correct": True, "knowledgePointId": point_id},
                 {"key": "B", "content": "相邻缝位平整", "correct": False},
+                {"key": "C", "content": "线迹均匀", "correct": False},
+                {"key": "D", "content": "表面平整", "correct": False},
             ],
         }
 
@@ -251,7 +253,7 @@ def test_phase3_real_model_semantic_review_alias_payload_is_normalized():
 
 
 @pytest.mark.asyncio
-async def test_phase3_generates_two_option_candidate_from_confirmed_points_only(auth_client):
+async def test_phase3_generates_four_option_candidate_from_confirmed_points_only(auth_client):
     task = await _create_task(auth_client)
     confirmed_id = await _add_source_point(task["id"], standard="5 times")
     await _add_source_point(task["id"], status="AUTO_EXTRACTED", standard="auto point")
@@ -260,7 +262,7 @@ async def test_phase3_generates_two_option_candidate_from_confirmed_points_only(
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [], "optionCount": 2},
+        json={"knowledgePointIds": [], "optionCount": 4},
     )
     assert response.status_code == 200, response.text
     generated = response.json()["data"]["created"]
@@ -270,8 +272,9 @@ async def test_phase3_generates_two_option_candidate_from_confirmed_points_only(
     assert candidate["status"] == "PENDING_REVIEW"
     assert candidate["validation_status"] == "PASSED"
     assert candidate["knowledge_point_ids"] == [confirmed_id]
-    assert len(candidate["options"]) == 2
+    assert len(candidate["options"]) == 4
     assert sum(1 for item in candidate["options"] if item["correct"]) == 1
+    assert sum(1 for item in candidate["options"] if not item["correct"]) == 3
     assert candidate["source_evidence"][0]["knowledgePointId"] == confirmed_id
     assert candidate["validation_result"]["hardValidation"]["passed"] is True
     after_questions = (await auth_client.get("/api/questions")).json()["data"]["total"]
@@ -286,7 +289,7 @@ async def test_phase3_generated_single_choice_answers_are_not_all_a(auth_client)
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [], "optionCount": 2},
+        json={"knowledgePointIds": [], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text
@@ -294,8 +297,8 @@ async def test_phase3_generated_single_choice_answers_are_not_all_a(auth_client)
     single_choice = [candidate for candidate in generated if candidate["question_type"] == "single_choice"]
     assert len(single_choice) >= 4
     answer_keys = [candidate["correct_answers"][0] for candidate in single_choice]
-    assert set(answer_keys) <= {"A", "B"}
-    assert "B" in answer_keys
+    assert set(answer_keys) <= {"A", "B", "C", "D"}
+    assert len(set(answer_keys)) > 1
     for candidate in single_choice:
         assert set(candidate["correct_answers"]) == _correct_keys(candidate)
 
@@ -313,7 +316,7 @@ async def test_phase3_mock_stem_uses_product_and_part_not_page_prefix(auth_clien
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text
@@ -335,7 +338,7 @@ async def test_phase3_mock_stem_strips_meaningless_list_marker(auth_client):
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text
@@ -358,7 +361,7 @@ async def test_phase3_mock_stem_strips_double_dot_list_marker(auth_client):
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text
@@ -380,7 +383,7 @@ async def test_phase3_mock_stem_uses_dimension_location_for_numeric_labels(auth_
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text
@@ -402,7 +405,7 @@ async def test_phase3_mock_stem_infers_part_from_source_for_requirement_fragment
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text
@@ -422,13 +425,13 @@ async def test_phase3_rejects_unconfirmed_or_cross_task_points(auth_client):
 
     disabled = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [disabled_id], "optionCount": 2},
+        json={"knowledgePointIds": [disabled_id], "optionCount": 4},
     )
     assert disabled.status_code == 422
 
     cross = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [cross_id], "optionCount": 2},
+        json={"knowledgePointIds": [cross_id], "optionCount": 4},
     )
     assert cross.status_code == 422
 
@@ -453,7 +456,7 @@ async def test_phase3_generates_four_option_candidate_only_for_related_points(au
 
 
 @pytest.mark.asyncio
-async def test_phase3_falls_back_to_two_option_when_points_are_unrelated(auth_client):
+async def test_phase3_splits_unrelated_points_into_single_choice_candidates(auth_client):
     task = await _create_task(auth_client)
     first_id = await _add_source_point(task["id"], category="Front", obj="Zipper", standard="5 times")
     second_id = await _add_source_point(task["id"], category="Back", obj="Logo", action="position", standard="correct")
@@ -517,7 +520,6 @@ async def test_phase3_hard_validation_error_codes(auth_client):
         assert {
             "QUESTION_TYPE_INVALID",
             "OPTION_COUNT_INVALID",
-            "OPTION_RATIO_INVALID",
             "ANSWER_CONSISTENCY_INVALID",
             "OPTION_DUPLICATED",
             "KNOWLEDGE_POINT_BINDING_INVALID",
@@ -630,6 +632,8 @@ async def test_phase3_hard_validation_rejects_multi_clause_correct_option_and_ac
             "options": [
                 {"key": "A", "content": "无脏污", "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": "线迹均匀", "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": "边位平整", "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": "表面平整", "correct": False, "knowledgePointId": None},
             ],
         }
 
@@ -732,6 +736,8 @@ async def test_phase3_semantic_review_and_repair_are_structured(auth_client):
             "options": [
                 {"key": "A", "content": "cold white fluorescent lamp", "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": "candle", "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": "neutral inspection lamp", "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": "standard light booth", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
@@ -765,7 +771,7 @@ async def test_phase3_repair_endpoint_limits_attempts_and_updates_counts(auth_cl
     point_id = await _add_source_point(task["id"], standard="5 times")
     generated = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
     candidate = generated.json()["data"]["created"][0]
     async with async_session_factory() as session:
@@ -798,7 +804,7 @@ async def test_phase3_repair_history_contains_candidate_snapshots(auth_client):
     point_id = await _add_source_point(task["id"], standard="5 times")
     generated = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
     candidate = generated.json()["data"]["created"][0]
     wrong_key = next(option["key"] for option in candidate["options"] if not option["correct"])
@@ -867,6 +873,8 @@ async def test_phase3_semantic_review_rejects_direct_opposite_childish_distracto
             "options": [
                 {"key": "A", "content": correct, "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": wrong, "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": "无污渍，无色差", "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": "边位位置正确", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
@@ -915,6 +923,8 @@ async def test_phase3_hard_validation_rejects_option_context_leakage(auth_client
             "options": [
                 {"key": "A", "content": option_text, "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": "剪口边位平整", "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": "线迹均匀", "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": "表面平整", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
@@ -956,6 +966,8 @@ async def test_phase3_hard_validation_accepts_atomic_correct_option(auth_client,
             "options": [
                 {"key": "A", "content": option_text, "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": "剪口边位平整", "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": "线迹均匀", "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": "表面平整", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
@@ -1012,6 +1024,8 @@ async def test_phase3_semantic_review_accepts_professional_adjacent_distractor(a
             "options": [
                 {"key": "A", "content": "无松线，无断线", "correct": True, "knowledgePointId": point.id},
                 {"key": "B", "content": "无污渍，无色差", "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": "边位位置正确", "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": "表面平整", "correct": False, "knowledgePointId": None},
             ],
             "correct_answers": ["A"],
             "knowledge_point_ids": [point.id],
@@ -1091,7 +1105,7 @@ async def test_phase3_parallel_requirements_prefer_four_option_two_answer(auth_c
 
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-candidates",
-        json={"knowledgePointIds": [point_id], "optionCount": 2},
+        json={"knowledgePointIds": [point_id], "optionCount": 4},
     )
 
     assert response.status_code == 200, response.text

@@ -260,13 +260,6 @@ class MockAIProvider:
             is_mock=True,
         )
 
-    async def probe_vision(self, model: str | None = None) -> dict[str, Any]:
-        return {
-            "supported": False,
-            "mode": "mock",
-            "model": model or self.model_name,
-            "reason": "当前为 Mock Provider，只能读取文本片段，不能真实识别图片。",
-        }
 
 
 class RealAIProvider:
@@ -357,37 +350,6 @@ class RealAIProvider:
                 trace_id=trace_id,
             )
 
-    async def probe_vision(self, model: str | None = None) -> dict[str, Any]:
-        tiny_png = (
-            "data:image/png;base64,"
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
-        )
-        response = await self.chat(
-            [
-                {
-                    "role": "system",
-                    "content": "你是模型能力探测助手。请只回答 VISION_OK 或 VISION_UNSUPPORTED。",
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "如果你能接收并分析这张图片，请只回复 VISION_OK。"},
-                        {"type": "image_url", "image_url": {"url": tiny_png}},
-                    ],
-                },
-            ],
-            model=model,
-        )
-        content = (response.content or "").strip().upper()
-        supported = "VISION_OK" in content and "UNSUPPORTED" not in content
-        return {
-            "supported": supported,
-            "mode": "real",
-            "model": response.model,
-            "latency_ms": response.latency_ms,
-            "trace_id": response.trace_id,
-            "reason": "模型接受了多模态探测消息。" if supported else f"模型未确认视觉能力：{response.content[:120]}",
-        }
 
 
 class ModelGateway:
@@ -432,18 +394,6 @@ class ModelGateway:
             resp.content = f"[降级 Mock] {resp.content}\n原始错误: {e}"
             return resp
 
-    async def probe_vision(self, model: str | None = None) -> dict[str, Any]:
-        if self.real is None:
-            return await self.mock.probe_vision(model)
-        try:
-            return await self.real.probe_vision(model)
-        except Exception as exc:
-            return {
-                "supported": False,
-                "mode": "real",
-                "model": self.real.resolve_model(model),
-                "reason": f"视觉探测请求失败：{type(exc).__name__}: {str(exc)[:200]}",
-            }
 
     def generate_questions(
         self,

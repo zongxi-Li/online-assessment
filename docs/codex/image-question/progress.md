@@ -1,5 +1,23 @@
 # AI 图片题系统任务进度
 
+## 2026-07-06 旧二选一题与旧图片题链路清洗
+
+- 状态：COMPLETED
+- 提交：本次清洗提交
+- 完成内容：
+  - 删除旧 `ChoiceQuestionPipelineService`、旧图片候选题/图片题生成服务和相关测试。
+  - 移除旧图片题 API、旧媒体资产上传 API、旧图片审核前端入口和路由注册。
+  - 普通候选题生成保留为 4 选项候选题链路，`optionCount=2` 返回明确 422，不恢复旧二选一。
+  - 修复候选题结构重建中遗留的 2 选项回退，统一重建 4 选项。
+  - 保留资料上传、解析、考点库、候选题审核发布和正式题库入库基础能力。
+  - 不新增破坏性数据库迁移；`DocumentImageAsset`、`DocumentPageExtraction`、`QuestionCandidateMediaLink` 等基础模型暂保留以维持模型/迁移兼容。
+- 真实测试结果：
+  - `python -m compileall apps/api/app`：PASS
+  - `cd apps/api; pytest -q`：126 passed, 1 skipped
+  - `cd apps/api; ruff check app tests alembic`：All checks passed
+  - `cd apps/admin; npm run build`：PASS，存在既有 chunk size 与 Rollup 注释警告
+- 已知问题：本次未新增开放已知问题。
+
 更新时间：2026-07-01
 
 ## 当前状态

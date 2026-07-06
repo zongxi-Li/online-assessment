@@ -21,7 +21,6 @@ from app.schemas.common import success
 from app.schemas.workshop_training import ExamTaskCreate, SnapshotAnswerBatch, SnapshotSubmit
 from app.services.audit_service import add_audit_log
 from app.services.grading_service import grade_snapshot_attempt
-from app.services.storage_service import presigned_get_object
 
 router = APIRouter(tags=["考试任务"])
 WORKER_ROLES = ["WORKER", "worker"]
@@ -380,12 +379,6 @@ async def _attempt_paper(exam: Exam, attempt: ExamAttempt, include_answers: bool
             question.pop("answer", None)
             question.pop("accepted_answers", None)
             question.pop("analysis", None)
-        if question.get("source_image_object_key"):
-            question["source_image_url"] = await presigned_get_object(question["source_image_object_key"])
-        if question.get("source_context_image_object_key"):
-            question["source_context_image_url"] = await presigned_get_object(question["source_context_image_object_key"])
-        question.pop("source_image_object_key", None)
-        question.pop("source_context_image_object_key", None)
         output.append(copied)
     return output
 
@@ -646,16 +639,6 @@ async def get_worker_result(
         questions = []
         for row in rows:
             question_snapshot = snapshot.get(row.paper_question_id, {})
-            if question_snapshot.get("source_image_object_key"):
-                question_snapshot["source_image_url"] = await presigned_get_object(
-                    question_snapshot["source_image_object_key"]
-                )
-            if question_snapshot.get("source_context_image_object_key"):
-                question_snapshot["source_context_image_url"] = await presigned_get_object(
-                    question_snapshot["source_context_image_object_key"]
-                )
-            question_snapshot.pop("source_image_object_key", None)
-            question_snapshot.pop("source_context_image_object_key", None)
             questions.append(
                 {
                 "paper_question_id": row.paper_question_id,

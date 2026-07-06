@@ -421,9 +421,6 @@ def question_snapshot(question: Question, version: QuestionVersion, options: lis
         "source_document_version_id": question.source_document_version_id,
         "source_page": question.source_page,
         "source_quote": question.source_quote,
-        "source_image_asset_id": question.source_image_asset_id,
-        "source_image_object_key": question.source_image_object_key,
-        "source_context_image_object_key": question.source_context_image_object_key,
         "source_section_title": question.source_section_title,
     }
 
@@ -519,63 +516,7 @@ async def generate_document_paper(
     try:
         for type_config in request.question_types:
             if type_config.source == "image":
-                image_query_type = "single_choice"
-                image_questions = (
-                    await db.execute(
-                        select(Question)
-                        .where(
-                            Question.tenant_id == user.tenant_id,
-                            Question.workshop_id == request.workshop_id,
-                            Question.question_type == image_query_type,
-                            Question.source_image_asset_id.is_not(None),
-                            Question.source_document_id.in_(request.document_ids),
-                            Question.status == "published",
-                            Question.deleted_at.is_(None),
-                        )
-                        .order_by(Question.created_at.desc())
-                        .limit(type_config.count)
-                    )
-                ).scalars().all()
-                if len(image_questions) < type_config.count:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=(
-                            f"已发布图片题数量不足：需要 {type_config.count} 道，当前 {len(image_questions)} 道。"
-                            "请先在图片审核页通过图片、生成图片题并发布到题库，或减少图片题数量。"
-                        ),
-                    )
-                for question in image_questions:
-                    current = await db.scalar(
-                        select(QuestionVersion).where(
-                            QuestionVersion.question_id == question.id,
-                            QuestionVersion.version_number == question.current_version,
-                        )
-                    )
-                    if current is None:
-                        raise HTTPException(status_code=409, detail=f"图片题 {question.id} 缺少版本记录")
-                    options = await _current_options(db, question, current)
-                    db.add(
-                        PaperQuestion(
-                            tenant_id=user.tenant_id,
-                            paper_version_id=paper_version.id,
-                            question_id=question.id,
-                            question_version_id=current.id,
-                            section_name="image_single_choice",
-                            sort_order=sort_order,
-                            score=type_config.score,
-                            question_snapshot=json.dumps(
-                                question_snapshot(question, current, options), ensure_ascii=False
-                            ),
-                            manually_modified=question.manually_modified,
-                            created_by=user.id,
-                        )
-                    )
-                    generated.append(question)
-                    sort_order += 1
-                    task.generated_count = len(generated)
-                    task.progress = int(len(generated) / task.count * 100)
-                    await db.flush()
-                continue
+                raise HTTPException(status_code=422, detail="图片题链路已删除，不支持 source=image")
             for index in range(type_config.count):
                 item = await _generate_one(type_config, chunks, sort_order + index)
                 normalized_stem = re.sub(r"\s+", "", item["stem"]).lower()

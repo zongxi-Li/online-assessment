@@ -94,8 +94,6 @@ def _utcnow() -> datetime:
 
 
 def _normalize_question_type(value: str) -> str:
-    if value == "IMAGE_SINGLE_CHOICE":
-        return value
     return TYPE_ALIASES.get(value, value.lower())
 
 
@@ -360,9 +358,12 @@ class QuestionCandidateModelGenerator:
             question_type = "SINGLE_CHOICE"
             stem = self._stem_for(selected)
             correct_text = option_content_from_point(selected[0])
+            distractors = make_contextual_distractors(correct_text, point=selected[0], peers=points, count=3, used_texts=[correct_text])
             options = [
                 self._option("A", selected[0], True),
-                {"key": "B", "content": self._distractor_for(selected[0], points, [correct_text]), "correct": False, "knowledgePointId": None},
+                {"key": "B", "content": distractors[0], "correct": False, "knowledgePointId": None},
+                {"key": "C", "content": distractors[1], "correct": False, "knowledgePointId": None},
+                {"key": "D", "content": distractors[2], "correct": False, "knowledgePointId": None},
             ]
             correct_answers = ["A"]
         evidence = [self._evidence(point) for point in selected]
@@ -625,7 +626,7 @@ def make_contextual_distractors(
             continue
         if is_direct_opposite_distractor(correct, text) or is_too_childish_distractor(text):
             continue
-        if SequenceMatcher(None, normalized, correct_norm).ratio() >= 0.86:
+        if SequenceMatcher(None, normalized, correct_norm).ratio() >= 0.86 and not _has_meaningful_numeric_change(correct, text):
             continue
         output.append(text)
         used.add(normalized)
@@ -659,8 +660,15 @@ def _typed_distractor_candidates(correct: str, point: DocumentKnowledgePoint | N
     if numeric:
         value = float(numeric.group(1))
         unit = numeric.group(2) or ""
-        replacement = int(value * 2) if value >= 2 and value.is_integer() else round(value + 5, 1)
-        candidates.append(re.sub(r"\d+(?:\.\d+)?\s*(mm|cm|m|次|pcs|PCS)?", f"{replacement:g}{unit}", correct, count=1))
+        replacements = []
+        if value.is_integer():
+            replacements = [int(value * 2) if value >= 2 else int(value + 3), int(value + 2), int(value * 3) if value >= 2 else int(value + 4)]
+        else:
+            replacements = [round(value + 1, 1), round(value + 2, 1), round(value + 3, 1)]
+        for replacement in replacements:
+            if replacement == value:
+                continue
+            candidates.append(re.sub(r"\d+(?:\.\d+)?\s*(mm|cm|m|次|pcs|PCS)?", f"{replacement:g}{unit}", correct, count=1))
     if "边位" in text:
         candidates.append("中间位置")
     if "中间" in text or "居中" in text:
@@ -966,8 +974,8 @@ class OptionCountValidator(QuestionValidator):
 
     def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
         count = len(candidate.get("options", []))
-        if count not in {2, 4}:
-            return [_issue(self.code, "options", "本阶段只允许2个或4个选项")]
+        if count != 4:
+            return [_issue(self.code, "options", "旧二选一生成链路已清理，本阶段只允许4个选项")]
         return []
 
 
@@ -975,11 +983,14 @@ class OptionRatioValidator(QuestionValidator):
     code = "OPTION_RATIO_INVALID"
 
     def validate(self, candidate: dict[str, Any], context: CandidateValidationContext) -> list[dict[str, Any]]:
+        question_type = _normalize_question_type(candidate.get("question_type", ""))
         options = candidate.get("options", [])
         correct_count = sum(1 for option in options if option.get("correct") is True)
         wrong_count = sum(1 for option in options if option.get("correct") is False)
-        if correct_count != wrong_count:
-            return [_issue(self.code, "options", "正确项与错误项数量必须保持1:1")]
+        if question_type == "single_choice" and (correct_count != 1 or wrong_count != 3):
+            return [_issue(self.code, "options", "四选一单选题必须包含1个正确项和3个干扰项")]
+        if question_type == "multiple_choice" and (correct_count != 2 or wrong_count != 2):
+            return [_issue(self.code, "options", "四选二多选题必须包含2个正确项和2个干扰项")]
         return []
 
 
@@ -999,7 +1010,7 @@ class AnswerConsistencyValidator(QuestionValidator):
             return [_issue(self.code, "correct_answers", "正确答案与选项correct标记不一致")]
         question_type = _normalize_question_type(candidate.get("question_type", ""))
         if question_type == "single_choice" and len(answer_keys) != 1:
-            return [_issue(self.code, "correct_answers", "二选一单选题只能有1个正确答案")]
+            return [_issue(self.code, "correct_answers", "四选一单选题只能有1个正确答案")]
         if question_type == "multiple_choice" and len(answer_keys) != 2:
             return [_issue(self.code, "correct_answers", "四选二多选题必须有2个正确答案")]
         return []
@@ -1515,7 +1526,8 @@ class QuestionCandidateRepairService:
                     if str(option.get("key")) == key and option.get("correct") is False:
                         old = option.get("content")
                         correct = self._nearest_correct(repaired)
-                        new_content = make_distractor(correct, peers=context.confirmed_points, used_texts=[correct, old or ""])
+                        used = [correct] + [str(item.get("content") or "") for item in repaired.get("options", [])]
+                        new_content = make_distractor(correct, peers=context.confirmed_points, used_texts=used)
                         if old == new_content:
                             new_content = make_alternate_distractor(correct)
                         option["content"] = new_content
@@ -1541,7 +1553,7 @@ class QuestionCandidateRepairService:
     def _rebuild_structure(self, candidate: dict[str, Any], context: CandidateValidationContext) -> dict[str, Any]:
         selected = context.selected_points or context.confirmed_points
         points = selected[:2] if candidate.get("question_type") == "multiple_choice" else selected[:1]
-        payload, _ = QuestionCandidateModelGenerator()._mock_generate(points, 4 if len(points) == 2 else 2)
+        payload, _ = QuestionCandidateModelGenerator()._mock_generate(points, 4)
         return payload.normalized()
 
 
@@ -1557,11 +1569,6 @@ class QuestionCandidateValidationOrchestrator:
         task: QuestionGenerationTask,
         candidate: GeneratedQuestionCandidate,
     ) -> dict[str, Any]:
-        if candidate.question_type == "IMAGE_SINGLE_CHOICE":
-            result = await self._validate_image_candidate(db, candidate)
-            self._apply_validation_result(candidate, result)
-            await recalculate_generation_task_counts(db, task.id)
-            return result
         context = await self._context(db, task, candidate)
         payload = candidate_to_payload(candidate)
         candidate.status = "VALIDATING"
@@ -1575,35 +1582,6 @@ class QuestionCandidateValidationOrchestrator:
         self._apply_validation_result(candidate, result)
         await recalculate_generation_task_counts(db, task.id)
         return result
-
-    async def _validate_image_candidate(self, db: AsyncSession, candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
-        from app.models.document_image import QuestionCandidateMediaLink
-        from app.services.image_candidate_service import ImageQuestionHardValidator, json_loads
-
-        link = await db.scalar(
-            select(QuestionCandidateMediaLink).where(QuestionCandidateMediaLink.question_candidate_id == candidate.id)
-        )
-        evidence = json_loads(candidate.source_evidence, [])
-        first_evidence = evidence[0] if evidence else {}
-        payload = {
-            "question_type": candidate.question_type,
-            "stem": candidate.stem,
-            "options": json_loads(candidate.options, []),
-            "answer": (json_loads(candidate.correct_answers, []) or [""])[0],
-            "visual_evidence": first_evidence.get("visualEvidence") or (link.visual_evidence if link else ""),
-            "standard_evidence": first_evidence.get("sourceText") or first_evidence.get("standardEvidence") or (link.standard_evidence if link else ""),
-        }
-        hard_result = ImageQuestionHardValidator().validate(payload, media_asset_id=link.image_asset_id if link else None)
-        return {
-            "passed": hard_result["passed"],
-            "validatedAt": _utcnow().isoformat(),
-            "validatorVersion": "image-hard-v1",
-            "generatorPromptVersion": candidate.generation_prompt_version,
-            "reviewPromptVersion": candidate.review_prompt_version,
-            "hardValidation": hard_result,
-            "semanticValidation": {"passed": hard_result["passed"], "issues": []},
-            "repairHistory": json_loads(candidate.validation_result, {}).get("repairHistory", []),
-        }
 
     async def repair_candidate(
         self,
@@ -1729,10 +1707,10 @@ class QuestionCandidateGenerationService:
         user_id: str,
         *,
         knowledge_point_ids: list[str] | None = None,
-        option_count: int = 2,
+        option_count: int = 4,
     ) -> list[GeneratedQuestionCandidate]:
-        if option_count not in {2, 4}:
-            raise HTTPException(status_code=422, detail="optionCount 仅允许 2 或 4")
+        if option_count != 4:
+            raise HTTPException(status_code=422, detail="旧二选一生成链路已清理，optionCount 仅支持 4")
         points = await self._load_points(db, task, knowledge_point_ids)
         plans = self._plans(points, option_count)
         if not plans:
@@ -1790,8 +1768,6 @@ class QuestionCandidateGenerationService:
         return list(rows)
 
     def _plans(self, points: list[DocumentKnowledgePoint], option_count: int) -> list[list[DocumentKnowledgePoint]]:
-        if option_count == 2:
-            return [[point] for point in points]
         grouped: dict[tuple[str | None, str | None], list[DocumentKnowledgePoint]] = defaultdict(list)
         for point in points:
             grouped[(point.category, point.inspection_object)].append(point)
@@ -1802,8 +1778,6 @@ class QuestionCandidateGenerationService:
                 pair = group_points[:2]
                 plans.append(pair)
                 used.update(point.id for point in pair)
-        if not plans:
-            return [[point] for point in points]
         plans.extend([[point] for point in points if point.id not in used])
         return plans
 
@@ -1815,7 +1789,7 @@ class QuestionCandidateGenerationService:
         points: list[DocumentKnowledgePoint],
         requested_option_count: int,
     ) -> GeneratedQuestionCandidate:
-        option_count = 4 if (requested_option_count == 4 and len(points) >= 2) or (len(points) == 1 and _has_parallel_requirements(points[0])) else 2
+        option_count = 4
         raw_error: dict[str, Any] | None = None
         try:
             payload, model_metadata = await self.generator.generate(points, option_count)

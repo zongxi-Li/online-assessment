@@ -27,7 +27,6 @@
           <span>{{ current.score }} 分</span>
         </div>
         <h1>{{ current.question.stem }}</h1>
-        <img v-if="questionImageUrl" class="question-image" :src="questionImageUrl" alt="题目原图" @click="previewImage" />
 
         <div v-if="choiceType" class="options">
           <button
@@ -99,7 +98,6 @@ let submitting = false
 const current = computed(() => questions.value[currentIndex.value])
 const answer = computed(() => answers.value[currentIndex.value] || {})
 const choiceType = computed(() => ['single_choice', 'multiple_choice', 'scenario_choice'].includes(current.value?.question.question_type))
-const questionImageUrl = computed(() => current.value?.question.source_image_url || current.value?.question.source_context_image_url || '')
 const selectedKeys = computed(() => answer.value.selected_keys || [])
 const remainingText = computed(() => `${Math.floor(remainingSeconds.value / 60)}:${String(remainingSeconds.value % 60).padStart(2, '0')}`)
 const typeLabel = questionTypeLabel
@@ -130,9 +128,6 @@ function orderIndex(key) {
   return index < 0 ? '' : index + 1
 }
 
-function previewImage() {
-  if (questionImageUrl.value) window.open(questionImageUrl.value, '_blank', 'noopener,noreferrer')
-}
 
 function queueSave() {
   clientSeq.value += 1
@@ -226,7 +221,6 @@ onBeforeUnmount(() => {
 .question-panel{max-width:760px;width:100%;padding:34px 40px;margin:0 auto}
 .question-meta{display:flex;justify-content:space-between;align-items:center;color:#667085}
 .question-panel h1{margin:22px 0 28px;font-size:21px;line-height:1.65}
-.question-image{display:block;max-width:100%;max-height:420px;margin:0 0 24px;object-fit:contain;border:1px solid #dfe3e8;background:#f7f9fb;cursor:pointer}
 .options{display:flex;flex-direction:column;gap:10px}
 .options>p{color:#667085}
 .options button{min-height:50px;padding:10px 14px;display:flex;align-items:center;gap:12px;border:1px solid #d5dae0;background:#fff;text-align:left;cursor:pointer}
@@ -244,7 +238,6 @@ onBeforeUnmount(() => {
   .answer-grid nav button{flex:none}
   .question-panel{padding:20px 14px}
   .question-panel h1{margin:16px 0 20px;font-size:18px}
-  .question-image{width:100%;max-height:58vh}
   .question-panel footer{position:sticky;bottom:0;padding:12px 0;margin-top:24px;background:#fff}
   .question-panel footer .el-button{flex:1;margin:0}
 }

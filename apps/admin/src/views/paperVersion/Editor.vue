@@ -44,10 +44,6 @@
       <section class="question-editor">
         <div class="panel-title">题目编辑 <span>{{ selected.score }} 分</span></div>
         <el-form label-position="top" :disabled="!editable">
-          <div v-if="sourceImageUrl" class="inline-image">
-            <span>题目原图</span>
-            <img :src="sourceImageUrl" alt="题目原图" @click="openImage(sourceImageUrl)" />
-          </div>
           <el-form-item label="题干">
             <el-input v-model="editor.stem" type="textarea" :rows="4" />
           </el-form-item>
@@ -105,14 +101,6 @@
 
       <aside class="source-panel">
         <div class="panel-title">来源与答案设置</div>
-        <div v-if="sourceImageUrl" class="source-image-box">
-          <span>题目原图</span>
-          <img :src="sourceImageUrl" alt="题目原图" @click="openImage(sourceImageUrl)" />
-        </div>
-        <div v-if="sourceContextImageUrl && sourceContextImageUrl !== sourceImageUrl" class="source-image-box">
-          <span>上下文图</span>
-          <img :src="sourceContextImageUrl" alt="上下文图" @click="openImage(sourceContextImageUrl)" />
-        </div>
         <dl>
           <dt>来源资料</dt><dd>{{ sourceDocumentName(selected.snapshot.source_document_id) }}</dd>
           <dt>资料页码</dt><dd>{{ selected.snapshot.source_page ? `第 ${selected.snapshot.source_page} 页` : '未标注' }}</dd>
@@ -173,10 +161,7 @@ const multiAnswer = computed({
   get: () => editor.answer.selected_keys || [],
   set: value => { editor.answer.selected_keys = value },
 })
-const sourceImageUrl = computed(() => selected.value?.snapshot.source_image_url || '')
-const sourceContextImageUrl = computed(() => selected.value?.snapshot.source_context_image_url || '')
 const generationLabel = computed(() => {
-  if (selected.value?.snapshot.source_image_asset_id) return '图片题生成'
   return selected.value?.snapshot.source_document_id ? '智能生成' : '手工创建'
 })
 
@@ -224,9 +209,6 @@ function addOption() {
   editor.options.push({ key: String.fromCharCode(65 + editor.options.length), text: '' })
 }
 
-function openImage(url) {
-  if (url) window.open(url, '_blank', 'noopener,noreferrer')
-}
 
 async function save() {
   saving.value = true
@@ -314,10 +296,6 @@ onMounted(() => load())
 .question-summary{min-width:0;display:flex;flex-direction:column;gap:4px}
 .question-summary small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#606266}
 .question-row i{font-size:11px;color:#e6a23c;font-style:normal}
-.inline-image,.source-image-box{margin:14px 0;padding:10px;border:1px solid #e4e7eb;background:#f7f9fb}
-.inline-image span,.source-image-box span{display:block;margin-bottom:8px;color:#606266;font-size:13px}
-.inline-image img,.source-image-box img{display:block;max-width:100%;max-height:360px;object-fit:contain;cursor:pointer;background:#fff}
-.source-image-box img{max-height:220px}
 .option-editor{display:flex;gap:8px;margin-bottom:8px;width:100%}
 .option-key-input{width:64px}
 .score-row{display:flex;gap:28px}

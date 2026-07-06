@@ -3,7 +3,7 @@
     <header class="page-toolbar">
       <div>
         <h2>生产培训题库</h2>
-        <p>培训资料题目、图片题与来源追溯</p>
+        <p>培训资料题目与来源追溯</p>
       </div>
       <div class="toolbar-actions">
         <el-button v-if="userStore.hasPermission('question.create')" :icon="Plus" @click="$router.push('/question/create')">手工新增</el-button>
@@ -31,7 +31,6 @@
         <el-form-item label="来源类型">
           <el-select v-model="search.source_kind" clearable placeholder="全部来源">
             <el-option label="文本题" value="text" />
-            <el-option label="图片题" value="image" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
@@ -145,14 +144,13 @@ const typeOptions = [
   { label: '填空题', value: 'fill_blank' },
   { label: '排序题', value: 'ordering' },
   { label: '情境选择题', value: 'scenario_choice' },
-  { label: '图片单选题', value: 'image_single_choice' },
 ]
 const search = reactive({ workshop_id: '', source_document_id: '', question_type: '', source_kind: '', status: '', keyword: '' })
 const pagination = reactive({ page: 1, page_size: 10, total: 0 })
 const availableDocuments = computed(() => documents.value.filter(item => !search.workshop_id || item.workshop_id === search.workshop_id))
 const documentName = id => documents.value.find(item => item.id === id)?.title || (id ? '资料已归档' : '手工题目')
 const sourceMeta = row => {
-  const kind = row.source_image_asset_id ? '图片题' : (row.is_ai_generated || row.source === 'ai' ? '智能生成' : '手工创建')
+  const kind = row.is_ai_generated || row.source === 'ai' ? '智能生成' : '手工创建'
   return `${kind}${row.source_page ? ` · 第 ${row.source_page} 页` : ''}`
 }
 const sourceSummary = row => `${documentName(row.source_document_id)} · ${sourceMeta(row)}`

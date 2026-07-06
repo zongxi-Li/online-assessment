@@ -37,9 +37,10 @@
           <el-table-column prop="total_candidate_count" label="候选题" width="100" />
           <el-table-column prop="passed_candidate_count" label="通过" width="90" />
           <el-table-column prop="failed_candidate_count" label="失败" width="90" />
-          <el-table-column label="操作" width="140" align="center">
+          <el-table-column label="操作" width="190" align="center">
             <template #default="{ row }">
               <el-button :icon="View" text @click="openTask(row)">查看详情</el-button>
+              <el-button :icon="Delete" text type="danger" :loading="deletingTaskId === row.id" @click="deleteTask(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -99,7 +100,7 @@
               </el-table-column>
               <el-table-column label="难度" width="140">
                 <template #default="{ row }">
-                  <el-select v-model="row.difficulty" :disabled="row.question_type === 'image_single_choice'">
+                  <el-select v-model="row.difficulty">
                     <el-option label="简单" value="easy" />
                     <el-option label="中等" value="medium" />
                     <el-option label="困难" value="hard" />
@@ -213,6 +214,7 @@
         <el-tabs v-model="detailTab" class="detail-tabs">
           <el-tab-pane label="资料" name="documents">
             <div class="inline-actions">
+              <el-button :icon="Plus" :loading="attachingDocument" @click="openAttachDocumentDialog">选择已有资料</el-button>
               <el-upload :auto-upload="false" :show-file-list="false" :on-change="uploadTaskDocument">
                 <el-button type="primary" :icon="Upload" :loading="uploadingDocument">上传资料</el-button>
               </el-upload>
@@ -299,7 +301,7 @@
               <el-button
                 type="success"
                 :icon="Check"
-                :disabled="!selectedKnowledgeRows.some(row => row.status === 'AUTO_EXTRACTED')"
+                :disabled="!selectedKnowledgeRows.some(isPendingKnowledgePoint)"
                 :loading="confirmingKnowledge"
                 @click="confirmSelectedKnowledge"
               >
@@ -350,52 +352,6 @@
               show-icon
               title="当前题目仅为候选题，尚未进入正式题库。"
             />
-            <div class="image-candidate-panel">
-              <div class="image-candidate-uploader">
-                <el-upload :auto-upload="false" :show-file-list="false" accept="image/*" :on-change="uploadImageAsset">
-                  <el-button type="primary" :icon="Upload" :loading="uploadingImageAsset">上传图片资产</el-button>
-                </el-upload>
-                <el-button :icon="DataAnalysis" :loading="probingVision" @click="probeVision">检测识图能力</el-button>
-                <el-tag v-if="visionProbeResult" :type="visionProbeResult.supported ? 'success' : 'warning'" effect="plain">
-                  {{ visionProbeResult.supported ? '当前 API 可识图' : '当前 API 未确认可识图' }}
-                </el-tag>
-              </div>
-              <div class="image-candidate-grid">
-                <div class="image-asset-preview">
-                  <img v-if="imageCandidateAsset?.url" :src="imageCandidateAsset.url" alt="图片资产预览" />
-                  <el-empty v-else description="未上传图片" :image-size="86" />
-                </div>
-                <el-form :model="imageCandidateForm" label-width="86px" class="image-candidate-form">
-                  <el-form-item label="视觉描述">
-                    <el-input v-model="imageCandidateForm.visualSummary" type="textarea" :rows="3" />
-                  </el-form-item>
-                  <el-form-item label="标准依据">
-                    <el-input v-model="imageCandidateForm.standardText" type="textarea" :rows="3" />
-                  </el-form-item>
-                  <div class="image-candidate-controls">
-                    <el-form-item label="数量">
-                      <el-input-number v-model="imageCandidateForm.count" :min="1" :max="5" />
-                    </el-form-item>
-                    <el-form-item label="难度">
-                      <el-select v-model="imageCandidateForm.difficulty">
-                        <el-option label="简单" value="EASY" />
-                        <el-option label="中等" value="MEDIUM" />
-                        <el-option label="困难" value="HARD" />
-                      </el-select>
-                    </el-form-item>
-                    <el-button
-                      type="success"
-                      :icon="MagicStick"
-                      :loading="generatingImageCandidates"
-                      :disabled="!canGenerateImageCandidate"
-                      @click="generateImageCandidates"
-                    >
-                      生成图片候选题
-                    </el-button>
-                  </div>
-                </el-form>
-              </div>
-            </div>
             <div class="inline-actions">
               <el-select v-model="candidateKnowledgePointIds" multiple collapse-tags clearable placeholder="选择已确认考点">
                 <el-option
@@ -404,10 +360,6 @@
                   :label="item.knowledge_text"
                   :value="item.id"
                 />
-              </el-select>
-              <el-select v-model="candidateOptionCount" placeholder="选项数量">
-                <el-option label="AB 二选一" :value="2" />
-                <el-option label="ABCD 四选二" :value="4" />
               </el-select>
               <el-button
                 type="primary"
@@ -441,21 +393,6 @@
                     >
                       {{ option.key }}. {{ option.content || option.text }}{{ option.correct ? '（正确）' : '' }}
                     </el-tag>
-                    <template v-if="row.mediaLinks?.length">
-                      <div class="section-title">图片与图文依据</div>
-                      <div class="candidate-media-list">
-                        <div v-for="media in row.mediaLinks" :key="media.id || media.mediaAssetId" class="candidate-media-item">
-                          <img :src="media.imageUrl || media.thumbnailUrl" alt="候选题图片" />
-                          <div>
-                            <el-descriptions :column="1" border>
-                              <el-descriptions-item label="视觉证据">{{ media.visualEvidence }}</el-descriptions-item>
-                              <el-descriptions-item label="标准依据">{{ media.standardEvidence }}</el-descriptions-item>
-                              <el-descriptions-item label="图片页码">{{ media.sourcePageIndex || '-' }}</el-descriptions-item>
-                            </el-descriptions>
-                          </div>
-                        </div>
-                      </div>
-                    </template>
                     <div class="section-title">来源依据</div>
                     <el-descriptions :column="1" border>
                       <el-descriptions-item v-for="item in row.source_evidence" :key="item.knowledgePointId" :label="item.knowledgePointId">
@@ -735,7 +672,7 @@
       <el-form :model="candidateForm" label-width="90px">
         <el-form-item label="题型">
           <el-select v-model="candidateForm.question_type">
-            <el-option label="二选一单选" value="single_choice" />
+            <el-option label="单项选择" value="single_choice" />
             <el-option label="四选二多选" value="multiple_choice" />
           </el-select>
         </el-form-item>
@@ -794,27 +731,52 @@
         <el-table-column prop="reason" label="原因" min-width="220" show-overflow-tooltip />
       </el-table>
     </el-dialog>
+
+    <el-dialog v-model="attachDocumentVisible" title="选择已有培训资料" width="680px">
+      <el-alert
+        type="info"
+        :closable="false"
+        show-icon
+        title="选择资料后会关联到当前 AI 出题任务，无需重复上传文件。关联后仍需点击解析。"
+      />
+      <el-table class="attach-document-table" :data="attachableDocuments" border>
+        <el-table-column prop="title" label="资料名称" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="original_filename" label="文件名" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="file_type" label="类型" width="80" />
+        <el-table-column prop="status" label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'PARSED' ? 'success' : 'info'">{{ row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" align="center">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" :loading="attachingDocumentId === row.id" @click="attachExistingDocument(row)">选择</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { Check, CircleClose, DataAnalysis, Delete, Edit, MagicStick, Plus, Refresh, Upload, View } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
+  attachExistingQuestionGenerationTaskDocument,
   createQuestionGenerationTask,
   approveQuestionGenerationTaskCandidate,
   batchApproveQuestionGenerationTaskCandidates,
   batchPublishQuestionGenerationTaskCandidates,
   batchRejectQuestionGenerationTaskCandidates,
   confirmQuestionGenerationTaskKnowledgePoint,
+  deleteQuestionGenerationTask,
   deleteQuestionGenerationTaskKnowledgePoint,
   disableQuestionGenerationTaskKnowledgePoint,
   editQuestionGenerationTaskCandidate,
   extractQuestionGenerationTaskKnowledgePoints,
   generateMissingQuestionGenerationTaskCandidates,
-  generateImageQuestionCandidates,
   generateQuestionGenerationTaskCandidates,
   generateFromDocuments,
   getQuestionGenerationTaskCoverage,
@@ -830,15 +792,12 @@ import {
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
   parseQuestionGenerationTaskDocument,
-  probeAiVisionConfig,
   publishQuestionGenerationTaskCandidate,
   regenerateQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
   rejectQuestionGenerationTaskCandidateReview,
   splitQuestionGenerationTaskKnowledgePoint,
-  uploadMediaAsset,
   updateQuestionGenerationTaskKnowledgePoint,
-  updateMediaAssetVisualSummary,
   uploadQuestionGenerationTaskDocument,
   validateQuestionGenerationTaskCandidate,
 } from '@/api'
@@ -849,6 +808,7 @@ const workshops = ref([])
 const documents = ref([])
 const generating = ref(false)
 const creatingTask = ref(false)
+const deletingTaskId = ref('')
 const loadingTasks = ref(false)
 const loadingCandidates = ref(false)
 const loadingDocuments = ref(false)
@@ -856,10 +816,7 @@ const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
 const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
-const generatingImageCandidates = ref(false)
 const generatingMissing = ref(false)
-const uploadingImageAsset = ref(false)
-const probingVision = ref(false)
 const validatingCandidateId = ref('')
 const repairingCandidateId = ref('')
 const candidatePollingActive = ref(false)
@@ -883,6 +840,9 @@ const selectedCoverageRows = ref([])
 const detailVisible = ref(false)
 const detailTab = ref('documents')
 const uploadingDocument = ref(false)
+const attachingDocument = ref(false)
+const attachingDocumentId = ref('')
+const attachDocumentVisible = ref(false)
 const extractingKnowledge = ref(false)
 const confirmingKnowledge = ref(false)
 const parsingDocumentId = ref('')
@@ -900,10 +860,7 @@ const batchRejectMode = ref(false)
 const batchResult = ref(null)
 const splitText = ref('')
 const mergeText = ref('')
-const candidateOptionCount = ref(2)
 const candidateKnowledgePointIds = ref([])
-const imageCandidateAsset = ref(null)
-const visionProbeResult = ref(null)
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
 const knowledgeFilters = reactive({ document_id: '', status: '', keyword: '' })
@@ -928,16 +885,8 @@ const rejectForm = reactive({
   rejectionCode: 'OTHER',
   rejectionReason: '',
 })
-const imageCandidateForm = reactive({
-  standardText: '',
-  visualSummary: '',
-  count: 1,
-  difficulty: 'MEDIUM',
-})
-
 const typeOptions = [
   { label: '单项选择题', value: 'single_choice' },
-  { label: '图片单选题', value: 'image_single_choice' },
   { label: '多项选择题', value: 'multiple_choice' },
   { label: '判断题', value: 'true_false' },
   { label: '填空题', value: 'fill_blank' },
@@ -962,9 +911,13 @@ const form = reactive({
 const availableDocuments = computed(() =>
   documents.value.filter(item => item.workshop_id === form.workshop_id && item.status === 'PARSED'),
 )
+const attachableDocuments = computed(() =>
+  documents.value.filter(item => !selectedTask.value?.workshop_id || item.workshop_id === selectedTask.value.workshop_id),
+)
 const totalScore = computed(() => form.question_types.reduce((sum, item) => sum + item.count * item.score, 0))
 const confirmedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => item.status === 'CONFIRMED'))
-const autoExtractedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => item.status === 'AUTO_EXTRACTED'))
+const pendingKnowledgeStatuses = ['AUTO_EXTRACTED', 'PENDING']
+const autoExtractedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => pendingKnowledgeStatuses.includes(item.status)))
 const parsedDocumentCount = computed(() => taskDocuments.value.filter(item => item.status === 'PARSED').length)
 const publishedCoveragePercent = computed(() => coverageSummary.value ? ratePercent(coverageSummary.value.publishedCoverageRate) : 0)
 const selectedApprovableCandidates = computed(() =>
@@ -989,9 +942,6 @@ const candidateGenerationHint = computed(() =>
   candidateKnowledgePointIds.value.length
     ? `已选择 ${candidateKnowledgePointIds.value.length} 个考点`
     : `未选择时会为 ${confirmedKnowledgePoints.value.length} 个已确认考点生成`,
-)
-const canGenerateImageCandidate = computed(() =>
-  Boolean(imageCandidateAsset.value?.mediaAssetId && imageCandidateForm.visualSummary.trim() && imageCandidateForm.standardText.trim()),
 )
 const coverageMissingButtonEnabled = computed(() =>
   Boolean(selectedUncoveredCoverageRows.value.length || uncoveredCoverageRows.value.length),
@@ -1139,23 +1089,67 @@ function syncDocuments() {
   form.document_ids = form.document_ids.filter(id => availableDocuments.value.some(item => item.id === id))
 }
 
+function isPendingKnowledgePoint(row) {
+  return pendingKnowledgeStatuses.includes(row?.status)
+}
+
+function removeTaskFromView(taskId) {
+  tasks.value = tasks.value.filter(item => item.id !== taskId)
+  if (taskTotal.value > 0) taskTotal.value -= 1
+  if (selectedTask.value?.id === taskId) {
+    detailVisible.value = false
+    selectedTask.value = null
+    selectedDocument.value = null
+    selectedPage.value = null
+    candidates.value = []
+    taskDocuments.value = []
+    knowledgePoints.value = []
+    coverageSummary.value = null
+    coveragePoints.value = []
+    clearCandidatePolling()
+  }
+}
+
+function resetTaskScopedState() {
+  clearCandidatePolling()
+  candidates.value = []
+  coverageSummary.value = null
+  coveragePoints.value = []
+  taskDocuments.value = []
+  documentPages.value = []
+  knowledgePoints.value = []
+  allKnowledgePoints.value = []
+  selectedDocument.value = null
+  selectedPage.value = null
+  selectedKnowledge.value = null
+  selectedKnowledgeRows.value = []
+  selectedCandidateRows.value = []
+  selectedCoverageRows.value = []
+  candidateKnowledgePointIds.value = []
+  knowledgeFilters.document_id = ''
+  knowledgeFilters.status = ''
+  knowledgeFilters.keyword = ''
+}
+
+function isCurrentTaskKnowledgePoint(row) {
+  return Boolean(selectedTask.value?.id && row?.generation_task_id === selectedTask.value.id)
+}
+
 function addType() {
   form.question_types.push({ question_type: 'single_choice', count: 1, score: 2, difficulty: 'medium' })
 }
 
-function onQuestionTypeChange(row) {
-  if (row.question_type === 'image_single_choice') row.difficulty = 'medium'
-}
+function onQuestionTypeChange() {}
 
 function buildPayload() {
   return {
     ...form,
     question_types: form.question_types.map(item => ({
       question_type: item.question_type,
-      source: item.question_type === 'image_single_choice' ? 'image' : 'text',
+      source: 'text',
       count: item.count,
       score: item.score,
-      difficulty: item.question_type === 'image_single_choice' ? 'medium' : item.difficulty,
+      difficulty: item.difficulty,
     })),
   }
 }
@@ -1191,12 +1185,28 @@ async function createEmptyTask() {
   }
 }
 
+async function deleteTask(row) {
+  await ElMessageBox.confirm(
+    '删除后该 AI 出题任务将从列表中移除；已正式入库的题目会保留在题库中。确定继续吗？',
+    '删除 AI 出题任务',
+    { type: 'warning' },
+  )
+  deletingTaskId.value = row.id
+  try {
+    await deleteQuestionGenerationTask(row.id)
+    ElMessage.success('任务已删除')
+    removeTaskFromView(row.id)
+    await loadTasks()
+  } finally {
+    deletingTaskId.value = ''
+  }
+}
+
 async function openTask(task) {
+  resetTaskScopedState()
   selectedTask.value = task
   detailVisible.value = true
   detailTab.value = 'documents'
-  selectedDocument.value = null
-  selectedPage.value = null
   loadingCandidates.value = true
   try {
     await Promise.all([loadTaskDocuments(), loadCandidates(), loadKnowledgeOverview(), loadKnowledgePoints(), loadCoverage()])
@@ -1216,10 +1226,20 @@ async function loadCandidates() {
 
 async function refreshSelectedTask() {
   if (!selectedTask.value) return
-  const res = await getQuestionGenerationTask(selectedTask.value.id)
-  selectedTask.value = res.data
-  const index = tasks.value.findIndex(item => item.id === res.data.id)
-  if (index >= 0) tasks.value[index] = res.data
+  const taskId = selectedTask.value.id
+  try {
+    const res = await getQuestionGenerationTask(taskId)
+    selectedTask.value = res.data
+    const index = tasks.value.findIndex(item => item.id === res.data.id)
+    if (index >= 0) tasks.value[index] = res.data
+  } catch (error) {
+    if (error?.response?.status === 404) {
+      removeTaskFromView(taskId)
+      await loadTasks()
+      return
+    }
+    throw error
+  }
 }
 
 async function refreshCandidatePanel() {
@@ -1232,66 +1252,13 @@ async function generateCandidates() {
   try {
     await generateQuestionGenerationTaskCandidates(selectedTask.value.id, {
       knowledgePointIds: candidateKnowledgePointIds.value,
-      optionCount: candidateOptionCount.value,
+      optionCount: 4,
     })
     ElMessage.success('候选题生成和校验已启动')
     await Promise.all([refreshCandidatePanel(), loadKnowledgeOverview(), loadKnowledgePoints()])
     startCandidatePolling()
   } finally {
     generatingCandidates.value = false
-  }
-}
-
-async function uploadImageAsset(file) {
-  if (!selectedTask.value) return
-  uploadingImageAsset.value = true
-  try {
-    const data = new FormData()
-    data.append('file', file.raw)
-    if (selectedTask.value.workshop_id) data.append('workshop_id', selectedTask.value.workshop_id)
-    if (imageCandidateForm.visualSummary.trim()) data.append('visual_summary', imageCandidateForm.visualSummary.trim())
-    const res = await uploadMediaAsset(data)
-    imageCandidateAsset.value = res.data
-    if (res.data.visualSummary) imageCandidateForm.visualSummary = res.data.visualSummary
-    ElMessage.success('图片资产已上传')
-  } finally {
-    uploadingImageAsset.value = false
-  }
-}
-
-async function probeVision() {
-  probingVision.value = true
-  try {
-    const res = await probeAiVisionConfig()
-    visionProbeResult.value = res.data
-    ElMessage[res.data.supported ? 'success' : 'warning'](res.data.supported ? '当前 API 已确认可识图' : '当前 API 未确认可识图，请使用人工视觉描述')
-  } finally {
-    probingVision.value = false
-  }
-}
-
-async function generateImageCandidates() {
-  if (!selectedTask.value || !imageCandidateAsset.value) return
-  generatingImageCandidates.value = true
-  try {
-    if (imageCandidateForm.visualSummary.trim()) {
-      await updateMediaAssetVisualSummary(imageCandidateAsset.value.mediaAssetId, {
-        visualSummary: imageCandidateForm.visualSummary.trim(),
-      })
-    }
-    const res = await generateImageQuestionCandidates({
-      mediaAssetId: imageCandidateAsset.value.mediaAssetId,
-      standardText: imageCandidateForm.standardText.trim(),
-      visualSummary: imageCandidateForm.visualSummary.trim(),
-      count: imageCandidateForm.count,
-      difficulty: imageCandidateForm.difficulty,
-      workshopId: selectedTask.value.workshop_id || undefined,
-    })
-    const created = res.data?.candidates || []
-    ElMessage.success(`已生成 ${created.length} 道图片候选题`)
-    await refreshCandidatePanel()
-  } finally {
-    generatingImageCandidates.value = false
   }
 }
 
@@ -1368,7 +1335,7 @@ async function generateMissingCandidates() {
   try {
     await generateMissingQuestionGenerationTaskCandidates(selectedTask.value.id, {
       knowledgePointIds: rows.map(row => row.knowledgePoint.id),
-      optionCount: candidateOptionCount.value,
+      optionCount: 4,
       force: false,
     })
     ElMessage.success('已为未覆盖考点发起补题')
@@ -1623,7 +1590,7 @@ function coverageStatusTag(status) {
 function knowledgeStatusText(status) {
   if (status === 'CONFIRMED') return '已确认'
   if (status === 'DISABLED') return '已禁用'
-  if (status === 'AUTO_EXTRACTED') return '待确认'
+  if (pendingKnowledgeStatuses.includes(status)) return '待确认'
   return status || '-'
 }
 
@@ -1658,6 +1625,32 @@ async function uploadTaskDocument(file) {
   }
 }
 
+async function openAttachDocumentDialog() {
+  if (!selectedTask.value) return
+  attachingDocument.value = true
+  try {
+    const res = await listTrainingDocuments()
+    documents.value = res.data || []
+    attachDocumentVisible.value = true
+  } finally {
+    attachingDocument.value = false
+  }
+}
+
+async function attachExistingDocument(row) {
+  if (!selectedTask.value) return
+  attachingDocumentId.value = row.id
+  try {
+    await attachExistingQuestionGenerationTaskDocument(selectedTask.value.id, { document_id: row.id })
+    ElMessage.success('已关联已有培训资料')
+    attachDocumentVisible.value = false
+    await loadTaskDocuments()
+    await refreshSelectedTask()
+  } finally {
+    attachingDocumentId.value = ''
+  }
+}
+
 async function parseTaskDocument(row) {
   parsingDocumentId.value = row.id
   try {
@@ -1665,6 +1658,11 @@ async function parseTaskDocument(row) {
     ElMessage.success('解析完成')
     await loadTaskDocuments()
     await openDocumentPages(row)
+    const res = await extractQuestionGenerationTaskKnowledgePoints(selectedTask.value.id)
+    ElMessage.success(`已提取 ${res.data.created || 0} 个考点`)
+    detailTab.value = 'knowledge'
+    knowledgeFilters.status = ''
+    await refreshKnowledgeState()
   } finally {
     parsingDocumentId.value = ''
   }
@@ -1763,18 +1761,31 @@ async function saveKnowledge() {
 
 async function confirmKnowledge(row) {
   if (row.status === 'CONFIRMED') return
+  if (!isCurrentTaskKnowledgePoint(row)) {
+    ElMessage.warning('考点数据已过期，已刷新当前任务考点列表')
+    await refreshKnowledgeState()
+    return
+  }
   await confirmQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)
   ElMessage.success('考点已确认')
+  knowledgeFilters.status = 'CONFIRMED'
+  selectedKnowledgeRows.value = []
   await refreshKnowledgeState()
 }
 
 async function confirmKnowledgeRows(rows) {
-  const pendingRows = rows.filter(row => row.status === 'AUTO_EXTRACTED')
-  if (!pendingRows.length) return
+  const pendingRows = rows.filter(row => isPendingKnowledgePoint(row) && isCurrentTaskKnowledgePoint(row))
+  if (!pendingRows.length) {
+    ElMessage.warning('当前没有可确认的考点，请先刷新或重新提取考点')
+    await refreshKnowledgeState()
+    return
+  }
   confirmingKnowledge.value = true
   try {
     await Promise.all(pendingRows.map(row => confirmQuestionGenerationTaskKnowledgePoint(selectedTask.value.id, row.id)))
     ElMessage.success(`已确认 ${pendingRows.length} 个考点`)
+    knowledgeFilters.status = 'CONFIRMED'
+    selectedKnowledgeRows.value = []
     await refreshKnowledgeState()
   } finally {
     confirmingKnowledge.value = false

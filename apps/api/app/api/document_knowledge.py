@@ -1,5 +1,6 @@
 """Question generation task document parsing and knowledge point endpoints."""
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Annotated
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, ensure_workshop_access, require_permission, require_roles
 from app.database import get_db
+from app.models.content import Document
 from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, DocumentRegion, SourceDocument
 from app.models.identity import User
 from app.models.question import QuestionGenerationTask
@@ -25,6 +27,7 @@ from app.services.document_knowledge_service import (
     parse_source_document,
     source_document_out,
 )
+from app.services.storage_service import get_object
 
 router = APIRouter(prefix="/question-generation-tasks", tags=["文档解析与原子考点"])
 
@@ -76,6 +79,12 @@ class KnowledgePointMergeRequest(BaseModel):
     inspection_action: str | None = None
     standard: str | None = None
     knowledge_text: str
+
+
+class AttachExistingDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str
 
 
 async def _get_task(db: AsyncSession, user: User, task_id: str) -> QuestionGenerationTask:
@@ -157,6 +166,81 @@ async def upload_task_document(
     )
     payload = await source_document_out(document)
     add_audit_log(db, user, "upload", "source_document", document.id, after=payload)
+    return success(payload)
+
+
+@router.post("/{task_id}/documents/attach-existing")
+async def attach_existing_training_document(
+    task_id: str,
+    data: AttachExistingDocumentRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    task = await _get_task(db, user, task_id)
+    document = await db.scalar(
+        select(Document).where(
+            Document.id == data.document_id,
+            Document.tenant_id == user.tenant_id,
+            Document.deleted_at.is_(None),
+            Document.enabled.is_(True),
+        )
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="培训资料不存在")
+    ensure_workshop_access(user, document.workshop_id)
+    if task.workshop_id and document.workshop_id and task.workshop_id != document.workshop_id:
+        raise HTTPException(status_code=422, detail="培训资料所属车间与当前出题任务不一致")
+
+    checksum = document.file_hash
+    if not checksum:
+        content = await get_object(document.storage_key)
+        checksum = hashlib.sha256(content).hexdigest()
+    duplicate = await db.scalar(
+        select(SourceDocument).where(
+            SourceDocument.tenant_id == task.tenant_id,
+            SourceDocument.generation_task_id == task.id,
+            SourceDocument.checksum == checksum,
+            SourceDocument.deleted_at.is_(None),
+        )
+    )
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="该任务已关联内容相同的资料")
+
+    source = SourceDocument(
+        tenant_id=task.tenant_id,
+        generation_task_id=task.id,
+        original_filename=document.original_filename,
+        storage_key=document.storage_key,
+        mime_type="application/pdf" if document.file_type == "pdf" else None,
+        file_size=document.file_size,
+        checksum=checksum,
+        document_type=document.file_type.upper(),
+        status="UPLOADED",
+        created_by=user.id,
+        metadata_json=json.dumps(
+            {
+                "attachedFromTrainingDocumentId": document.id,
+                "trainingDocumentTitle": document.title,
+                "reuseStorageObject": True,
+            },
+            ensure_ascii=False,
+        ),
+    )
+    db.add(source)
+    if task.status == "PENDING":
+        task.stage = "uploaded"
+    await db.flush()
+    payload = await source_document_out(source)
+    add_audit_log(
+        db,
+        user,
+        "attach_existing_training_document",
+        "source_document",
+        source.id,
+        after={"source": payload, "training_document_id": document.id},
+    )
     return success(payload)
 
 

@@ -41,11 +41,6 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     )
     source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
-    source_image_asset_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("document_image_assets.id"), index=True, nullable=True
-    )
-    source_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    source_context_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     source_section_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
     generation_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
     generation_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -87,11 +82,6 @@ class QuestionVersion(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, 
     )
     source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source_quote: Mapped[str | None] = mapped_column(Text, nullable=True)
-    source_image_asset_id: Mapped[str | None] = mapped_column(
-        String(36), ForeignKey("document_image_assets.id"), nullable=True
-    )
-    source_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    source_context_image_object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     source_section_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
