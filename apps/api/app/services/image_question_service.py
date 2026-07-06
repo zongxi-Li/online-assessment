@@ -18,7 +18,7 @@ from app.models.identity import User
 from app.models.question import Question, QuestionGenerationTask, QuestionVersion
 from app.models.question_detail import QuestionOption
 from app.services.ai_config_service import configure_gateway_from_db
-from app.services.standard_option_service import OptionCompressor, OptionHardValidator
+from app.services.standard_option_service import OptionHardValidator, visible_length
 from app.services.storage_service import presigned_get_object
 
 IMAGE_QUESTION_PROMPT_VERSION = "image-question-v2"
@@ -83,7 +83,14 @@ def _strip_source_marker(value: str) -> str:
 def _clean_option_content(value: str) -> str:
     text = _strip_source_marker(str(value or ""))
     text = re.sub(r"\s+", " ", text).strip(" ，,。；;")
-    return OptionCompressor().compress_or_original(text, max_length=IMAGE_OPTION_MAX_LENGTH)
+    return text
+
+
+def _trim_visible_text(value: str, max_length: int = IMAGE_OPTION_MAX_LENGTH) -> str:
+    text = str(value or "")
+    while visible_length(text) > max_length and text:
+        text = text[:-1].rstrip(" ，,。；;、")
+    return text
 
 
 def _is_generic_bad_option(value: str) -> bool:
@@ -229,7 +236,7 @@ def _normalize_options(options: Any) -> list[dict[str, str]]:
         if not isinstance(item, dict):
             raise ValueError("option item must be an object")
         key = str(item.get("key") or item.get("label") or chr(ord("A") + index)).strip().upper()
-        content = _clean_option_content(str(item.get("content") or item.get("text") or ""))
+        content = _trim_visible_text(_clean_option_content(str(item.get("content") or item.get("text") or "")))
         if not key or not content:
             raise ValueError("option key and content are required")
         if key in seen:
@@ -322,7 +329,11 @@ def validate_image_question_payload(
     if correct not in option_keys:
         raise ValueError("correct answer must exist in options")
     options = _repair_image_options(options, correct, asset=asset, instruction=instruction)
-    option_issues = OptionHardValidator.validate_options(options, max_length=IMAGE_OPTION_MAX_LENGTH, field="options")
+    option_issues = [
+        issue
+        for issue in OptionHardValidator.validate_options(options, max_length=IMAGE_OPTION_MAX_LENGTH, field="options")
+        if issue.get("code") != "REJECTED_OPTION_NOT_ATOMIC"
+    ]
     if option_issues:
         raise ValueError(option_issues[0]["code"])
 

@@ -1,5 +1,6 @@
 """Image question generation endpoints."""
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,6 +24,7 @@ router = APIRouter(
     tags=["图片题"],
     dependencies=[Depends(require_admin_role)],
 )
+logger = logging.getLogger(__name__)
 
 
 class ImageQuestionGenerateRequest(BaseModel):
@@ -69,6 +71,10 @@ async def generate_image_question(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
+    logger.warning(
+        "LEGACY_DIRECT_QUESTION_GENERATION_DEPRECATED endpoint=/api/admin/image-questions/generate "
+        "reason=direct_formal_question_write"
+    )
     asset, document = await get_approved_image_asset(db, tenant_id=user.tenant_id, asset_id=data.asset_id)
     ensure_workshop_access(user, document.workshop_id)
     question, task = await generate_image_single_choice_question(

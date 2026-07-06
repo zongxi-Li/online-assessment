@@ -34,7 +34,7 @@ from app.services.standard_option_service import (
 )
 from app.services.storage_service import presigned_get_object, put_object
 
-IMAGE_SINGLE_CHOICE = "IMAGE_SINGLE_CHOICE"
+IMAGE_SINGLE_CHOICE = "image_single_choice"
 IMAGE_CANDIDATE_PROMPT_VERSION = "image-candidate-v1"
 IMAGE_VALIDATOR_VERSION = "image-hard-v1"
 IMAGE_OPTION_MAX_LENGTH = 20
@@ -72,7 +72,7 @@ IMAGE_QUESTION_PROMPT = """你是工业质检培训题生成器。
 1. 题目必须依赖图片，不能只靠标准文本作答。
 2. 题干必须包含“根据图片”“观察图中”“结合图中标注区域”“根据局部截图”等表达。
 3. 正确答案必须能被图片视觉信息和标准文本共同支持。
-4. 四个选项必须属于同一类别，例如都是部位名称、都是缺陷类型、都是检视要求、都是操作动作。
+4. 只输出 A、B 两个选项，两个选项必须属于同一类别，例如都是部位名称、都是缺陷类型、都是检视要求、都是操作动作。
 5. 每个选项必须短小，图片题选项不得超过 20 个中文字符。
 6. 禁止复制标准原文长句作为选项；标准原文只能进入 analysis 或 standard_evidence。
 7. 如果标准要求较长，必须压缩为短标签。
@@ -84,13 +84,11 @@ IMAGE_QUESTION_PROMPT = """你是工业质检培训题生成器。
 
 输出格式：
 {
-  "question_type": "IMAGE_SINGLE_CHOICE",
+  "question_type": "image_single_choice",
   "stem": "",
   "options": [
     {"key": "A", "text": ""},
-    {"key": "B", "text": ""},
-    {"key": "C", "text": ""},
-    {"key": "D", "text": ""}
+    {"key": "B", "text": ""}
   ],
   "answer": "",
   "analysis": "",
@@ -169,8 +167,8 @@ class ImageQuestionHardValidator:
     def validate(self, payload: dict[str, Any], *, media_asset_id: str | None) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
         question_type = str(payload.get("question_type") or payload.get("questionType") or "").upper()
-        if question_type != IMAGE_SINGLE_CHOICE:
-            issues.append(issue("REJECTED_INVALID_IMAGE_QUESTION_TYPE", "question_type", "图片题题型必须是 IMAGE_SINGLE_CHOICE"))
+        if question_type not in {IMAGE_SINGLE_CHOICE.upper(), "IMAGE_SINGLE_CHOICE"}:
+            issues.append(issue("REJECTED_INVALID_IMAGE_QUESTION_TYPE", "question_type", "图片题题型必须是 image_single_choice"))
         if not media_asset_id:
             issues.append(issue("REJECTED_NO_IMAGE_BOUND", "media_asset_id", "图片题必须绑定图片资源"))
 
@@ -189,10 +187,10 @@ class ImageQuestionHardValidator:
         options = payload.get("options") or []
         answer = str(payload.get("answer") or payload.get("correct_answer") or "").strip().upper()
         normalized_options = self._normalize_options(options, compress=False)
-        if len(normalized_options) != 4 or {item["key"] for item in normalized_options} != {"A", "B", "C", "D"}:
-            issues.append(issue("REJECTED_OPTION_COUNT_INVALID", "options", "图片单选题必须有 A-D 四个选项"))
-        if answer not in {"A", "B", "C", "D"}:
-            issues.append(issue("REJECTED_ANSWER_INVALID", "answer", "答案必须是 A/B/C/D"))
+        if len(normalized_options) != 2 or {item["key"] for item in normalized_options} != {"A", "B"}:
+            issues.append(issue("REJECTED_OPTION_COUNT_INVALID", "options", "图片单选题必须有 A/B 两个选项"))
+        if answer not in {"A", "B"}:
+            issues.append(issue("REJECTED_ANSWER_INVALID", "answer", "答案必须是 A/B"))
 
         option_texts = [item["content"] for item in normalized_options]
         issues.extend(OptionHardValidator.validate_options(normalized_options, max_length=IMAGE_OPTION_MAX_LENGTH, field="options"))
@@ -314,7 +312,15 @@ class ImageFactCardBuilder:
 
 
 class ImageQuestionPromptBuilder:
-    def build(self, fact_card: ImageFactCard, *, difficulty: str, count: int) -> list[dict[str, Any]]:
+    def build(
+        self,
+        fact_card: ImageFactCard,
+        *,
+        difficulty: str,
+        count: int,
+        option_count: int,
+        target_answer_keys: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         return [
             {"role": "system", "content": "只输出 JSON 数组或单个 JSON 对象，不要输出解释性文字。"},
             {
@@ -324,9 +330,13 @@ class ImageQuestionPromptBuilder:
                         "prompt": IMAGE_QUESTION_PROMPT,
                         "count": count,
                         "difficulty": difficulty.upper(),
+                        "optionCount": option_count,
+                        "targetAnswerKeys": target_answer_keys or [],
                         "factCard": fact_card.to_prompt_dict(),
                         "optionRules": {
                             "maxChineseChars": IMAGE_OPTION_MAX_LENGTH,
+                            "onlyKeys": ["A", "B"],
+                            "answerMustUseTargetKey": True,
                             "mustBeShortLabels": True,
                             "forbidOriginalLongStandardClauseInOptions": True,
                             "longStandardTextOnlyInAnalysisOrEvidence": True,
@@ -339,28 +349,61 @@ class ImageQuestionPromptBuilder:
 
 
 class ImageQuestionGenerator:
-    async def generate(self, db: AsyncSession, *, asset: DocumentImageAsset, fact_card: ImageFactCard, count: int, difficulty: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    async def generate(
+        self,
+        db: AsyncSession,
+        *,
+        asset: DocumentImageAsset,
+        fact_card: ImageFactCard,
+        count: int,
+        difficulty: str,
+        option_count: int = 2,
+        target_answer_keys: list[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         await configure_gateway_from_db(db)
         vision = await probe_ai_vision_config(db)
         if gateway.is_mock or not vision.get("supported"):
-            return [self._mock_payload(fact_card, difficulty, index) for index in range(count)], {
+            return [
+                self._mock_payload(
+                    fact_card,
+                    difficulty,
+                    index,
+                    option_count=option_count,
+                    target_answer_key=(target_answer_keys or [])[index] if index < len(target_answer_keys or []) else None,
+                )
+                for index in range(count)
+            ], {
                 "provider": "mock" if gateway.is_mock else "manual-visual-summary",
                 "model": vision.get("model") or gateway.mock.model_name,
                 "visionCapability": vision,
                 "promptVersion": IMAGE_CANDIDATE_PROMPT_VERSION,
             }
         raw_url = await presigned_get_object(asset.raw_object_key)
-        messages = ImageQuestionPromptBuilder().build(fact_card, difficulty=difficulty, count=count)
+        messages = ImageQuestionPromptBuilder().build(
+            fact_card,
+            difficulty=difficulty,
+            count=count,
+            option_count=option_count,
+            target_answer_keys=target_answer_keys,
+        )
         messages[-1]["content"] = [
             {"type": "text", "text": messages[-1]["content"]},
             {"type": "image_url", "image_url": {"url": raw_url}},
         ]
         started = datetime.now(UTC)
         response = await gateway.chat(messages)
-        payloads = self._parse_response(response, fact_card, difficulty, count)
+        payloads = self._parse_response(response, fact_card, difficulty, count, option_count=option_count, target_answer_keys=target_answer_keys)
         return payloads, self._metadata(response, vision, started)
 
-    def _mock_payload(self, fact_card: ImageFactCard, difficulty: str, index: int) -> dict[str, Any]:
+    def _mock_payload(
+        self,
+        fact_card: ImageFactCard,
+        difficulty: str,
+        index: int,
+        *,
+        option_count: int = 2,
+        target_answer_key: str | None = None,
+    ) -> dict[str, Any]:
         visual = fact_card.visual_summary.rstrip("。")
         standard = fact_card.standard_text.rstrip("。")
         base = self._answer_phrase(visual, standard)
@@ -371,8 +414,6 @@ class ImageQuestionGenerator:
             "options": [
                 {"key": "A", "text": base},
                 {"key": "B", "text": distractors[0]},
-                {"key": "C", "text": distractors[1]},
-                {"key": "D", "text": distractors[2]},
             ],
             "answer": "A",
             "analysis": f"图片可见信息为“{visual}”，结合标准依据可确认该项要求。",
@@ -380,7 +421,10 @@ class ImageQuestionGenerator:
             "standard_evidence": standard,
             "difficulty": difficulty.upper(),
         }
-        return shuffle_image_payload(payload, salt=str(index))
+        payload = shuffle_image_payload(payload, salt=str(index), option_count=option_count)
+        if target_answer_key:
+            payload = force_image_answer_key(payload, target_answer_key)
+        return payload
 
     def _answer_phrase(self, visual: str, standard: str) -> str:
         for text in (standard, visual):
@@ -402,16 +446,52 @@ class ImageQuestionGenerator:
         ]
         return [item for item in pool if normalize_text(item) != normalize_text(answer)][:3]
 
-    def _parse_response(self, response: AIResponse, fact_card: ImageFactCard, difficulty: str, count: int) -> list[dict[str, Any]]:
+    def _parse_response(
+        self,
+        response: AIResponse,
+        fact_card: ImageFactCard,
+        difficulty: str,
+        count: int,
+        *,
+        option_count: int,
+        target_answer_keys: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         try:
             parsed = json.loads(response.content)
         except (TypeError, json.JSONDecodeError):
-            return [self._mock_payload(fact_card, difficulty, index) for index in range(count)]
+            return [
+                self._mock_payload(
+                    fact_card,
+                    difficulty,
+                    index,
+                    option_count=option_count,
+                    target_answer_key=(target_answer_keys or [])[index] if index < len(target_answer_keys or []) else None,
+                )
+                for index in range(count)
+            ]
         if isinstance(parsed, dict):
-            return [parsed]
-        if isinstance(parsed, list):
-            return [item for item in parsed if isinstance(item, dict)][:count]
-        return [self._mock_payload(fact_card, difficulty, index) for index in range(count)]
+            payloads = [parsed]
+        elif isinstance(parsed, list):
+            payloads = [item for item in parsed if isinstance(item, dict)][:count]
+        else:
+            payloads = []
+        if not payloads:
+            payloads = [
+                self._mock_payload(
+                    fact_card,
+                    difficulty,
+                    index,
+                    option_count=option_count,
+                    target_answer_key=(target_answer_keys or [])[index] if index < len(target_answer_keys or []) else None,
+                )
+                for index in range(count)
+            ]
+        output = []
+        for index, payload in enumerate(payloads):
+            if target_answer_keys and index < len(target_answer_keys):
+                payload = force_image_answer_key(payload, target_answer_keys[index])
+            output.append(payload)
+        return output
 
     def _metadata(self, response: AIResponse, vision: dict[str, Any], started: datetime) -> dict[str, Any]:
         return {
@@ -428,9 +508,9 @@ class ImageQuestionGenerator:
         }
 
 
-def shuffle_image_payload(payload: dict[str, Any], *, salt: str = "") -> dict[str, Any]:
+def shuffle_image_payload(payload: dict[str, Any], *, salt: str = "", option_count: int = 2) -> dict[str, Any]:
     options = [dict(option) for option in payload.get("options", [])]
-    if len(options) != 4:
+    if len(options) != option_count:
         return payload
     answer = str(payload.get("answer") or "").upper()
     seed = hashlib.sha256(json_dumps({"payload": payload, "salt": salt},).encode("utf-8")).hexdigest()
@@ -449,6 +529,26 @@ def shuffle_image_payload(payload: dict[str, Any], *, salt: str = "") -> dict[st
             new_answer = key
         relabeled.append({"key": key, "text": text, "content": text})
     return {**payload, "options": relabeled, "answer": new_answer}
+
+
+def force_image_answer_key(payload: dict[str, Any], target_key: str) -> dict[str, Any]:
+    target = "B" if str(target_key).upper() == "B" else "A"
+    answer = str(payload.get("answer") or "").upper()
+    if answer == target:
+        return payload
+    options = [dict(option) for option in payload.get("options", [])]
+    if {str(option.get("key") or "").upper() for option in options} != {"A", "B"}:
+        return payload
+    swapped = []
+    for option in options:
+        key = str(option.get("key") or "").upper()
+        if key == answer:
+            option["key"] = target
+        elif key == target:
+            option["key"] = answer
+        swapped.append(option)
+    swapped.sort(key=lambda item: str(item.get("key") or ""))
+    return {**payload, "options": swapped, "answer": target}
 
 
 class ImageQuestionCandidateService:
@@ -630,7 +730,11 @@ class ImageQuestionCandidateService:
         count: int,
         difficulty: str,
         workshop_id: str | None = None,
+        option_count: int = 2,
+        target_answer_keys: list[str] | None = None,
     ) -> list[GeneratedQuestionCandidate]:
+        if option_count != 2:
+            raise HTTPException(status_code=422, detail="图片选择题当前只支持 A/B 二选一")
         asset = await self._get_asset(db, user, media_asset_id)
         document = await db.get(Document, asset.document_id)
         if document is None:
@@ -662,6 +766,8 @@ class ImageQuestionCandidateService:
                     "mediaRegionId": media_region_id,
                     "sourceDocumentId": source_document_id or document.id,
                     "difficulty": difficulty,
+                    "optionCount": option_count,
+                    "targetAnswerKeys": target_answer_keys or [],
                     "promptVersion": IMAGE_CANDIDATE_PROMPT_VERSION,
                 }
             ),
@@ -673,7 +779,15 @@ class ImageQuestionCandidateService:
         )
         db.add(task)
         await db.flush()
-        payloads, metadata = await self.generator.generate(db, asset=asset, fact_card=fact_card, count=count, difficulty=difficulty)
+        payloads, metadata = await self.generator.generate(
+            db,
+            asset=asset,
+            fact_card=fact_card,
+            count=count,
+            difficulty=difficulty,
+            option_count=option_count,
+            target_answer_keys=target_answer_keys,
+        )
         created: list[GeneratedQuestionCandidate] = []
         for index, raw_payload in enumerate(payloads[:count]):
             normalized = self.validator.normalize_payload(raw_payload, fallback_difficulty=difficulty)

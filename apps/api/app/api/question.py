@@ -1,6 +1,7 @@
 """Question 路由 - 题库、出题、审核"""
 
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Annotated
@@ -58,6 +59,7 @@ from app.services.candidate_review_publish_service import (
     ensure_candidate_hash,
     json_loads,
 )
+from app.services.choice_question_pipeline_service import ChoiceQuestionPipelineService
 from app.services.question_service import (
     get_current_question_version,
     get_question_options,
@@ -66,6 +68,7 @@ from app.services.question_service import (
 from app.services.storage_service import presigned_get_object
 
 router = APIRouter(tags=["题库与出题"], dependencies=[Depends(require_admin_role)])
+logger = logging.getLogger(__name__)
 
 
 class CandidateGenerationRequest(BaseModel):
@@ -632,13 +635,21 @@ async def generate_generation_task_candidates(
         after={"knowledgePointIds": payload.knowledgePointIds, "optionCount": payload.optionCount},
     )
     if settings.APP_ENV == "test":
-        created = await QuestionCandidateGenerationService().generate_for_task(
-            db,
-            task,
-            user.id,
-            knowledge_point_ids=payload.knowledgePointIds or None,
-            option_count=payload.optionCount,
-        )
+        if payload.optionCount == 2:
+            created = await ChoiceQuestionPipelineService().generate_text_choice_candidates(
+                db,
+                task,
+                user.id,
+                knowledge_point_ids=payload.knowledgePointIds or None,
+            )
+        else:
+            created = await QuestionCandidateGenerationService().generate_for_task(
+                db,
+                task,
+                user.id,
+                knowledge_point_ids=payload.knowledgePointIds or None,
+                option_count=payload.optionCount,
+            )
         await db.flush()
         await db.refresh(task)
         for row in created:

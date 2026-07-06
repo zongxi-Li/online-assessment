@@ -13,6 +13,7 @@ from app.models.document_image import DocumentImageAsset
 from app.schemas.common import success
 from app.services.audit_service import add_audit_log
 from app.services.candidate_review_publish_service import candidate_out_with_media
+from app.services.choice_question_pipeline_service import ChoiceQuestionPipelineService
 from app.services.image_candidate_service import ImageQuestionCandidateService, image_asset_out
 
 router = APIRouter(tags=["图片候选题资产"])
@@ -34,6 +35,7 @@ class GenerateImageCandidateRequest(BaseModel):
     visualSummary: str | None = Field(None, max_length=4000)
     count: int = Field(1, ge=1, le=5)
     difficulty: str = Field("MEDIUM", pattern="^(EASY|MEDIUM|HARD|easy|medium|hard)$")
+    optionCount: int = Field(2, ge=2, le=2)
     workshopId: str | None = None
 
 
@@ -111,7 +113,7 @@ async def generate_image_question_candidates(
 ):
     if payload.workshopId:
         ensure_workshop_access(user, payload.workshopId)
-    created = await ImageQuestionCandidateService().generate_candidates(
+    created = await ChoiceQuestionPipelineService().generate_image_choice_candidates(
         db,
         user=user,
         media_asset_id=payload.mediaAssetId,
@@ -122,6 +124,7 @@ async def generate_image_question_candidates(
         count=payload.count,
         difficulty=payload.difficulty.upper(),
         workshop_id=payload.workshopId,
+        option_count=payload.optionCount,
     )
     result = [await candidate_out_with_media(db, candidate) for candidate in created]
     add_audit_log(

@@ -28,13 +28,11 @@ async def _create_workshop(auth_client) -> str:
 
 def _valid_payload() -> dict:
     return {
-        "question_type": "IMAGE_SINGLE_CHOICE",
+        "question_type": "image_single_choice",
         "stem": "根据图片，图中标注或展示的质检位置最应按哪一项要求进行确认？",
         "options": [
             {"key": "A", "text": "剪口边缘无散口"},
             {"key": "B", "text": "相邻缝位外观平整"},
-            {"key": "C", "text": "表面无明显污渍"},
-            {"key": "D", "text": "标识位置清晰可辨"},
         ],
         "answer": "A",
         "analysis": "图片可见剪口位置，标准要求剪口边缘无散口。",
@@ -53,7 +51,7 @@ def _codes(result: dict) -> set[str]:
         (lambda p: p.update({"stem": "剪口边缘应满足什么要求？"}), "REJECTED_NOT_IMAGE_DEPENDENT"),
         (lambda p: p.update({"visual_evidence": ""}), "REJECTED_NO_VISUAL_GROUNDING"),
         (lambda p: p.update({"standard_evidence": ""}), "REJECTED_NO_STANDARD_EVIDENCE"),
-        (lambda p: p.update({"options": p["options"][:3]}), "REJECTED_OPTION_COUNT_INVALID"),
+        (lambda p: p.update({"options": p["options"] + [{"key": "C", "text": "表面无明显污渍"}]}), "REJECTED_OPTION_COUNT_INVALID"),
         (lambda p: p["options"][0].update({"text": "手带眼转缝位一圈不跳针无线头包边不暴口边位平整", "content": "手带眼转缝位一圈不跳针无线头包边不暴口边位平整"}), "REJECTED_OPTION_TOO_LONG"),
         (lambda p: p["options"][0].update({"text": "1.剪口边缘无散口", "content": "1.剪口边缘无散口"}), "REJECTED_OPTION_CONTAINS_NUMBERED_CLAUSE"),
         (lambda p: p["options"][0].update({"text": "剪口无散口，边位平整，无线头，不空边", "content": "剪口无散口，边位平整，无线头，不空边"}), "REJECTED_OPTION_TOO_MANY_CLAUSES"),
@@ -124,11 +122,13 @@ async def test_image_candidate_generation_uploads_asset_and_stays_isolated(auth_
     )
     assert generated.status_code == 200, generated.text
     candidate = generated.json()["data"]["candidates"][0]
-    assert candidate["question_type"] == "IMAGE_SINGLE_CHOICE"
+    assert candidate["question_type"] == "image_single_choice"
     assert candidate["status"] == "PENDING_REVIEW"
     assert candidate["validation_status"] == "PASSED"
-    assert len(candidate["options"]) == 4
-    assert set(candidate["correct_answers"]) <= {"A", "B", "C", "D"}
+    assert len(candidate["options"]) == 2
+    assert {item["key"] for item in candidate["options"]} == {"A", "B"}
+    assert len(candidate["correct_answers"]) == 1
+    assert set(candidate["correct_answers"]) <= {"A", "B"}
     assert candidate["mediaLinks"][0]["mediaAssetId"] == asset["mediaAssetId"]
     assert candidate["mediaLinks"][0]["imageUrl"].startswith("memory://")
     assert candidate["mediaLinks"][0]["visualEvidence"]

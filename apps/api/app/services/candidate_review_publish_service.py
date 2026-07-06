@@ -33,6 +33,7 @@ from app.services.candidate_generation_service import (
     knowledge_point_snapshot,
     recalculate_generation_task_counts,
 )
+from app.services.choice_candidate_validator import normalize_choice_question_type
 from app.services.storage_service import presigned_get_object
 
 BLOCKING_DUPLICATE_LEVELS = {"EXACT_DUPLICATE", "NEAR_DUPLICATE"}
@@ -733,7 +734,7 @@ class CandidatePublishService:
             )
         ).all()
         first_media = media_links[0] if media_links else None
-        publish_question_type = "single_choice" if candidate.question_type == "IMAGE_SINGLE_CHOICE" else candidate.question_type
+        publish_question_type = normalize_choice_question_type(candidate.question_type)
         question = Question(
             tenant_id=task.tenant_id,
             workshop_id=task.workshop_id,
@@ -803,7 +804,7 @@ class CandidatePublishService:
                     created_by=user.id,
                 )
             )
-        if candidate.question_type == "IMAGE_SINGLE_CHOICE":
+        if normalize_choice_question_type(candidate.question_type) == "image_single_choice":
             points = []
         else:
             points = await self._load_points(db, task, payload.get("knowledge_point_ids", []))
