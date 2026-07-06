@@ -224,6 +224,29 @@ class QuestionDocumentAiSource(TimestampMixin, TenantMixin, Base):
     published_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"), nullable=True)
 
 
+class QuestionSourceTrace(TimestampMixin, TenantMixin, Base):
+    """Immutable evidence trace from a published candidate to its source material."""
+
+    __tablename__ = "question_source_traces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    question_id: Mapped[str] = mapped_column(String(36), ForeignKey("questions.id"), index=True, nullable=False)
+    question_version_id: Mapped[str] = mapped_column(String(36), ForeignKey("question_versions.id"), index=True, nullable=False)
+    candidate_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("generated_question_candidates.id"), index=True, nullable=True
+    )
+    source_kind: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    source_document_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=True)
+    source_page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    knowledge_block_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_knowledge_blocks.id"), index=True, nullable=True
+    )
+    visual_block_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    source_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_locator_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    evidence_snapshot_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+
+
 class StyleProfile(TimestampMixin, TenantMixin, Base):
     """机构命题风格"""
 

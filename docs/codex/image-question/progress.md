@@ -1,5 +1,28 @@
 # AI 图片题系统任务进度
 
+## 2026-07-06 PDF Visual Parse V2 Phase 3：正式题发布追溯与证据链闭环
+
+- 状态：COMPLETED
+- 提交：本阶段提交
+- 迁移：`apps/api/alembic/versions/0025_question_source_traces.py`
+- 完成内容：
+  - 新增 `question_source_traces`，保存正式题 / 题目版本 / 候选题 / knowledge block / visual blocks / source document / PDF 页码与 bbox 的发布时证据快照。
+  - 新增 `QuestionSourceTrace` 模型并加入模型导出，测试环境 `Base.metadata.create_all` 可建表。
+  - 改造 `CandidateReviewService`：knowledge block 来源候选题在批准时校验知识块必须属于当前任务资料、当前租户且为 `CONFIRMED`。
+  - 改造 `CandidatePublishService`：候选题发布为正式题后，若来源为 `document_knowledge_blocks`，同步写入 `question_source_traces`；无来源或旧手工题不强制创建 trace。
+  - 新增 `GET /api/questions/{question_id}/source-traces`，返回 trace.source_kind、candidate_id、source_document_id、source_page、knowledge_block_id、visual_block_ids、source_text、source_locator、evidence_snapshot。
+  - 管理端题目编辑页新增“来源证据”，可查看 source_document_id、source_page、source_text、knowledge_block 快照、visual block IDs 与 bbox 信息。
+  - 未接入真实多模态 API；未要求 API Key；未恢复旧图片题 API、旧图片审核页面或旧二选一生成。
+- 真实测试结果：
+  - `python -m compileall apps/api/app`：PASS
+  - `cd apps/api; ruff check app tests alembic`：PASS
+  - `cd apps/api; pytest -q tests/test_question_source_trace_publish.py tests/test_generate_from_knowledge_blocks.py tests/test_phase4_review_publish_coverage.py`：12 passed, 1 skipped
+  - `cd apps/api; pytest -q`：137 passed, 1 skipped
+  - `cd apps/admin; npm run build`：PASS，存在既有 Rollup 注释和 chunk size 警告
+  - `cd apps/api; alembic upgrade head`：PASS，已执行 `0024 -> 0025`
+  - 旧链路防复活扫描：PASS，仅命中文档历史、保护性测试和 `option_count=4` 普通候选题逻辑；未发现旧服务 import、旧图片题 API 注册或二选一成功生成逻辑
+- 已知问题：本次未新增开放已知问题。
+
 ## 2026-07-06 PDF Visual Parse V2 Phase 2：知识块清洗与四选候选题生成闭环
 
 - 状态：COMPLETED

@@ -14,13 +14,14 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.document_knowledge import DocumentKnowledgePoint
+from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentKnowledgePoint, SourceDocument
 from app.models.identity import User
 from app.models.question import (
     GeneratedQuestionCandidate,
     Question,
     QuestionDocumentAiSource,
     QuestionGenerationTask,
+    QuestionSourceTrace,
     QuestionVersion,
 )
 from app.models.question_detail import QuestionOption
@@ -571,7 +572,13 @@ class CandidateReviewService:
             raise HTTPException(status_code=409, detail="存在阻塞级重复题")
         if duplicate["maxLevel"] == "POSSIBLE_DUPLICATE" and not allow_possible_duplicate:
             raise HTTPException(status_code=409, detail="存在疑似重复题")
-        await self._ensure_points(db, task, json_loads(candidate.knowledge_point_ids, []))
+        point_ids = json_loads(candidate.knowledge_point_ids, [])
+        if point_ids:
+            await self._ensure_points(db, task, point_ids)
+        elif self._is_knowledge_block_candidate(candidate):
+            await self._ensure_knowledge_blocks(db, task, candidate)
+        else:
+            raise HTTPException(status_code=422, detail="候选题必须关联至少一个考点或知识块")
         candidate.status = "APPROVED"
         candidate.reviewed_by = user.id
         candidate.reviewed_at = utcnow()
@@ -653,6 +660,40 @@ class CandidateReviewService:
         if candidate.content_hash != candidate.validated_content_hash:
             raise HTTPException(status_code=409, detail="候选题内容已变化，必须重新校验")
 
+    def _is_knowledge_block_candidate(self, candidate: GeneratedQuestionCandidate) -> bool:
+        metadata = json_loads(candidate.model_metadata, {})
+        evidence = json_loads(candidate.source_evidence, [])
+        return metadata.get("source") == "document_knowledge_blocks" or any(item.get("knowledgeBlockId") for item in evidence)
+
+    async def _ensure_knowledge_blocks(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> None:
+        evidence = json_loads(candidate.source_evidence, [])
+        block_ids = [str(item.get("knowledgeBlockId")) for item in evidence if item.get("knowledgeBlockId")]
+        metadata_ids = [str(item) for item in json_loads(candidate.model_metadata, {}).get("knowledgeBlockIds", [])]
+        block_ids = list(dict.fromkeys([*block_ids, *metadata_ids]))
+        if not block_ids:
+            raise HTTPException(status_code=422, detail="知识块候选题缺少 knowledgeBlockId 来源")
+        rows = (
+            await db.scalars(
+                select(DocumentKnowledgeBlock)
+                .join(SourceDocument, SourceDocument.id == DocumentKnowledgeBlock.document_id)
+                .where(
+                    DocumentKnowledgeBlock.id.in_(block_ids),
+                    DocumentKnowledgeBlock.tenant_id == task.tenant_id,
+                    DocumentKnowledgeBlock.status == "CONFIRMED",
+                    SourceDocument.generation_task_id == task.id,
+                    SourceDocument.tenant_id == task.tenant_id,
+                    SourceDocument.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        if len(rows) != len(set(block_ids)):
+            raise HTTPException(status_code=422, detail="候选题只能关联当前任务的已确认知识块")
+
     async def _ensure_points(self, db: AsyncSession, task: QuestionGenerationTask, point_ids: list[str]) -> None:
         if not point_ids:
             raise HTTPException(status_code=422, detail="候选题必须关联至少一个考点")
@@ -707,6 +748,7 @@ class CandidatePublishService:
         answer = candidate_answer_json(candidate)
         evidence = json_loads(candidate.source_evidence, [])
         first_evidence = evidence[0] if evidence else {}
+        uses_knowledge_block_trace = self._is_knowledge_block_candidate(candidate)
         publish_question_type = normalize_candidate_question_type(candidate.question_type)
         question = Question(
             tenant_id=task.tenant_id,
@@ -723,7 +765,7 @@ class CandidatePublishService:
             source="DOCUMENT_AI",
             source_task_id=task.id,
             source_quote=first_evidence.get("sourceText"),
-            source_document_id=first_evidence.get("documentId") or candidate.source_document_id,
+            source_document_id=None if uses_knowledge_block_trace else first_evidence.get("documentId") or candidate.source_document_id,
             source_page=first_evidence.get("sourcePage") or first_evidence.get("sourcePageIndex"),
             source_section_title=first_evidence.get("sectionTitle"),
             is_ai_generated=True,
@@ -795,6 +837,7 @@ class CandidatePublishService:
                     published_by=user.id,
                 )
             )
+        await self._create_source_traces(db, task, candidate, question, version, user)
         candidate.status = "PUBLISHED"
         candidate.published_question_id = question.id
         candidate.published_question_version_id = version.id
@@ -825,6 +868,95 @@ class CandidatePublishService:
             raise HTTPException(status_code=409, detail="候选题未通过自动校验")
         if candidate.content_hash != candidate.validated_content_hash or candidate.content_hash != candidate.reviewed_content_hash:
             raise HTTPException(status_code=409, detail="候选题内容与校验或审核版本不一致")
+
+    def _is_knowledge_block_candidate(self, candidate: GeneratedQuestionCandidate) -> bool:
+        metadata = json_loads(candidate.model_metadata, {})
+        evidence = json_loads(candidate.source_evidence, [])
+        return metadata.get("source") == "document_knowledge_blocks" or any(item.get("knowledgeBlockId") for item in evidence)
+
+    async def _load_knowledge_blocks_for_candidate(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> dict[str, DocumentKnowledgeBlock]:
+        evidence = json_loads(candidate.source_evidence, [])
+        block_ids = [str(item.get("knowledgeBlockId")) for item in evidence if item.get("knowledgeBlockId")]
+        metadata_ids = [str(item) for item in json_loads(candidate.model_metadata, {}).get("knowledgeBlockIds", [])]
+        block_ids = list(dict.fromkeys([*block_ids, *metadata_ids]))
+        if not block_ids:
+            raise HTTPException(status_code=409, detail="知识块候选题缺少 knowledgeBlockId 来源")
+        rows = (
+            await db.scalars(
+                select(DocumentKnowledgeBlock)
+                .join(SourceDocument, SourceDocument.id == DocumentKnowledgeBlock.document_id)
+                .where(
+                    DocumentKnowledgeBlock.id.in_(block_ids),
+                    DocumentKnowledgeBlock.tenant_id == task.tenant_id,
+                    DocumentKnowledgeBlock.status == "CONFIRMED",
+                    SourceDocument.generation_task_id == task.id,
+                    SourceDocument.tenant_id == task.tenant_id,
+                    SourceDocument.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        if len(rows) != len(set(block_ids)):
+            raise HTTPException(status_code=409, detail="知识块候选题包含无效、跨租户或未确认知识块")
+        return {row.id: row for row in rows}
+
+    async def _create_source_traces(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+        question: Question,
+        version: QuestionVersion,
+        user: User,
+    ) -> None:
+        if not self._is_knowledge_block_candidate(candidate):
+            return
+        block_by_id = await self._load_knowledge_blocks_for_candidate(db, task, candidate)
+        evidence = json_loads(candidate.source_evidence, [])
+        evidence_by_block = {str(item.get("knowledgeBlockId")): item for item in evidence if item.get("knowledgeBlockId")}
+        for block_id, block in block_by_id.items():
+            item = evidence_by_block.get(block_id, {})
+            visual_block_ids = item.get("sourceBlockIds") or json_loads(block.source_block_ids_json, [])
+            source_locator = {
+                "document_id": block.document_id,
+                "page_id": block.page_id,
+                "page_number": block.page_number,
+                "bbox": json_loads(block.bbox_json, []),
+                "source_block_ids": visual_block_ids,
+            }
+            snapshot = {
+                "knowledge_block_id": block.id,
+                "inspection_object": block.inspection_object,
+                "inspection_action": block.inspection_action,
+                "standard": block.standard,
+                "acceptance_criteria": block.acceptance_criteria,
+                "defect_type": block.defect_type,
+                "quality_status": block.quality_status,
+                "quality_issues": json_loads(block.quality_issues_json, []),
+                "source_text": block.source_text,
+                "candidate": candidate_out(candidate),
+                "evidence": item,
+            }
+            db.add(
+                QuestionSourceTrace(
+                    tenant_id=task.tenant_id,
+                    question_id=question.id,
+                    question_version_id=version.id,
+                    candidate_id=candidate.id,
+                    source_kind="knowledge_block",
+                    source_document_id=block.document_id,
+                    source_page=block.page_number,
+                    knowledge_block_id=block.id,
+                    visual_block_ids_json=json_dumps(visual_block_ids),
+                    source_text=block.source_text or block.standard or block.acceptance_criteria,
+                    source_locator_json=json_dumps(source_locator),
+                    evidence_snapshot_json=json_dumps(snapshot),
+                )
+            )
 
     async def _load_points(
         self, db: AsyncSession, task: QuestionGenerationTask, point_ids: list[str]

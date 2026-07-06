@@ -53,6 +53,7 @@ from app.models.question import (
     QuestionDocumentAiSource,
     QuestionGenerationTask,
     QuestionReview,
+    QuestionSourceTrace,
     QuestionVersion,
     StyleProfile,
     StyleProfileVersion,
@@ -104,6 +105,7 @@ __all__ = [
     "QuestionGenerationTask",
     "GeneratedQuestionCandidate",
     "QuestionDocumentAiSource",
+    "QuestionSourceTrace",
     "StyleProfile",
     "StyleProfileVersion",
     # paper

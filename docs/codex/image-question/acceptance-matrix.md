@@ -41,6 +41,23 @@
 | V2P2-11 | 管理端知识块审核页增强完成 | PASS | 质量展示/筛选、清洗、批量确认、批量禁用、来源页高亮、四选候选题生成；`npm run build` PASS |
 | V2P2-12 | 后端全量回归通过 | PASS | `pytest -q`：134 passed, 1 skipped；`ruff check app tests alembic` PASS |
 
+## 2026-07-06 PDF Visual Parse V2 Phase 3：正式题发布追溯与证据链闭环
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| V2P3-01 | 从 `CONFIRMED knowledge_block` 生成候选题 | PASS | `test_question_source_trace_publish.py` 调用 `generate-from-knowledge-blocks` |
+| V2P3-02 | 候选题审核通过并发布为正式题 | PASS | 同测试覆盖 approve + publish |
+| V2P3-03 | 发布后创建 `question_source_trace` | PASS | 断言 `QuestionSourceTrace` 记录数为 1 |
+| V2P3-04 | trace 记录 question/version/candidate IDs | PASS | 断言 `question_id`、`question_version_id`、`candidate_id` |
+| V2P3-05 | trace 记录 knowledge block、source document、source page | PASS | 断言 `knowledge_block_id`、`source_document_id`、`source_page` |
+| V2P3-06 | trace 不丢失 visual block IDs 和 source text | PASS | 断言 `visual_block_ids_json != []`、`source_text` 非空 |
+| V2P3-07 | evidence snapshot 包含对象、动作、标准 | PASS | 断言 `inspection_object`、`inspection_action`、`standard` |
+| V2P3-08 | 非 APPROVED 候选题不能发布 | PASS | `test_source_trace_publish_guards_non_approved_binary_and_old_image` |
+| V2P3-09 | 手工题或无来源题查询 trace 不受影响 | PASS | `test_manual_question_without_source_trace_is_not_broken` |
+| V2P3-10 | `option_count=2` 继续返回 422 | PASS | source trace 测试覆盖 |
+| V2P3-11 | 旧图片题 API 未恢复 | PASS | source trace 测试断言 `/api/question-candidates/generate/image` 返回 404 |
+| V2P3-12 | 管理端正式题详情展示来源证据 | PASS | `apps/admin/src/views/question/Edit.vue`；`cd apps/admin; npm run build` PASS |
+
 ## 阶段 0：基线
 
 | 编号 | 验收项 | 结果 | 证据 |

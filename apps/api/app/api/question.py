@@ -28,6 +28,7 @@ from app.models.question import (
     QuestionDocumentAiSource,
     QuestionGenerationTask,
     QuestionReview,
+    QuestionSourceTrace,
     QuestionVersion,
     StyleProfile,
     StyleProfileVersion,
@@ -1219,6 +1220,51 @@ async def get_question_document_ai_source(
     }
     add_audit_log(db, user, "view_document_ai_source", "question", question.id, after={"source_count": len(rows)})
     return success(result)
+
+
+@router.get("/questions/{question_id}/source-traces")
+async def get_question_source_traces(
+    question_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    question = await db.scalar(
+        select(Question).where(
+            Question.id == question_id,
+            Question.tenant_id == user.tenant_id,
+            Question.deleted_at.is_(None),
+        )
+    )
+    if question is None:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    ensure_workshop_access(user, question.workshop_id)
+    rows = (
+        await db.scalars(
+            select(QuestionSourceTrace)
+            .where(QuestionSourceTrace.question_id == question.id, QuestionSourceTrace.tenant_id == user.tenant_id)
+            .order_by(QuestionSourceTrace.created_at.asc())
+        )
+    ).all()
+    traces = [
+        {
+            "id": row.id,
+            "source_kind": row.source_kind,
+            "candidate_id": row.candidate_id,
+            "question_id": row.question_id,
+            "question_version_id": row.question_version_id,
+            "source_document_id": row.source_document_id,
+            "source_page": row.source_page,
+            "knowledge_block_id": row.knowledge_block_id,
+            "visual_block_ids": json_loads(row.visual_block_ids_json, []),
+            "source_text": row.source_text,
+            "source_locator": json_loads(row.source_locator_json, {}),
+            "evidence_snapshot": json_loads(row.evidence_snapshot_json, {}),
+            "created_at": row.created_at,
+        }
+        for row in rows
+    ]
+    add_audit_log(db, user, "view_source_traces", "question", question.id, after={"trace_count": len(traces)})
+    return success({"question_id": question.id, "traces": traces})
 
 
 # ===== 风格校准 =====

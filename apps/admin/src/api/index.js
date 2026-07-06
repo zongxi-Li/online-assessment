@@ -40,6 +40,7 @@ export const batchApproveQuestionGenerationTaskCandidates = (taskId, data) => re
 export const batchRejectQuestionGenerationTaskCandidates = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/batch-reject`, data)
 export const batchPublishQuestionGenerationTaskCandidates = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/batch-publish`, data)
 export const getQuestionDocumentAiSource = (id) => request.get(`/questions/${id}/document-ai-source`)
+export const getQuestionSourceTraces = (id) => request.get(`/questions/${id}/source-traces`)
 export const uploadQuestionGenerationTaskDocument = (id, data) => request.post(`/question-generation-tasks/${id}/documents`, data, {
   headers: { 'Content-Type': 'multipart/form-data' },
   timeout: 120000,
