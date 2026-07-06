@@ -9,6 +9,7 @@ from app.api.exam_tasks import router as exam_tasks_router
 from app.api.grading import router as grading_router
 from app.api.identity import router as identity_router
 from app.api.invitations import router as invitations_router
+from app.api.knowledge_blocks import router as knowledge_blocks_router
 from app.api.learning import router as learning_router
 from app.api.paper import router as paper_router
 from app.api.paper_versions import router as paper_versions_router
@@ -17,6 +18,7 @@ from app.api.statistics import router as statistics_router
 from app.api.storage import router as storage_router
 from app.api.system import router as system_router
 from app.api.training import router as training_router
+from app.api.visual_documents import router as visual_documents_router
 from app.api.workforce import router as workforce_router
 
 __all__ = [
@@ -29,6 +31,7 @@ __all__ = [
     "exam_tasks_router",
     "grading_router",
     "learning_router",
+    "knowledge_blocks_router",
     "invitations_router",
     "system_router",
     "workforce_router",
@@ -38,4 +41,5 @@ __all__ = [
     "paper_versions_router",
     "statistics_router",
     "storage_router",
+    "visual_documents_router",
 ]

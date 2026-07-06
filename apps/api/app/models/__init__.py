@@ -17,7 +17,14 @@ from app.models.document_image import (
     DocumentPageExtraction,
     QuestionCandidateMediaLink,
 )
-from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, DocumentRegion, SourceDocument
+from app.models.document_knowledge import (
+    DocumentKnowledgeBlock,
+    DocumentKnowledgePoint,
+    DocumentPage,
+    DocumentRegion,
+    DocumentVisualBlock,
+    SourceDocument,
+)
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
 from app.models.grading import Appeal, GradingTask, Submission
 from app.models.identity import Class, ClassMember, Organization, Role, Tenant, User
@@ -82,6 +89,8 @@ __all__ = [
     "DocumentPage",
     "DocumentRegion",
     "DocumentKnowledgePoint",
+    "DocumentVisualBlock",
+    "DocumentKnowledgeBlock",
     "DocumentImageAsset",
     "DocumentImageRegion",
     "DocumentPageExtraction",

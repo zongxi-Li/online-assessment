@@ -97,3 +97,51 @@ class DocumentKnowledgePoint(TimestampMixin, TenantMixin, AuditMixin, SoftDelete
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)
+
+
+class DocumentVisualBlock(TimestampMixin, TenantMixin, Base):
+    """V2 visual structure block detected from a rendered source document page."""
+
+    __tablename__ = "document_visual_blocks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=False)
+    page_id: Mapped[str] = mapped_column(String(36), ForeignKey("document_pages.id"), index=True, nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    block_type: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bbox_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    related_block_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    visual_tags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    raw_model_output_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="DETECTED", index=True, nullable=False)
+
+
+class DocumentKnowledgeBlock(TimestampMixin, TenantMixin, AuditMixin, Base):
+    """V2 reviewable knowledge block assembled from visual blocks."""
+
+    __tablename__ = "document_knowledge_blocks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=False)
+    page_id: Mapped[str] = mapped_column(String(36), ForeignKey("document_pages.id"), index=True, nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    source_block_ids_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    knowledge_type: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
+    inspection_object: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    inspection_action: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    standard: Mapped[str | None] = mapped_column(Text, nullable=True)
+    defect_type: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    acceptance_criteria: Mapped[str | None] = mapped_column(Text, nullable=True)
+    risk_level: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    source_text: Mapped[str] = mapped_column(Text, nullable=False)
+    visual_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bbox_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    related_image_asset_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("document_image_assets.id"), nullable=True
+    )
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), default="PENDING_REVIEW", index=True, nullable=False)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)

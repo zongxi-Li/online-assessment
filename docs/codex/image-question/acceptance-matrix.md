@@ -8,6 +8,24 @@
 
 ## 阶段 0：基线
 
+## 2026-07-06 PDF 视觉解析 V2 基础链路
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| V2-01 | PDF 页面可渲染为页面预览图并保存对象键 | PASS | `PdfPageRenderService.render_document_pages()`；`tests/test_pdf_visual_parse_v2.py` |
+| V2-02 | 视觉理解输出先进入 `document_visual_blocks` | PASS | `VisualPageUnderstandingService.understand_page()`；新增迁移 `0023_pdf_visual_parse_v2_blocks.py` |
+| V2-03 | 视觉模型输出执行 JSON schema 校验 | PASS | `VisualUnderstandingPayload` / `VisualBlockPayload`；测试覆盖非法 JSON 返回 `ValueError` |
+| V2-04 | 视觉块可组装为 `document_knowledge_blocks` | PASS | `KnowledgeBlockAssemblerService.assemble_page_blocks()`；测试断言知识块来源页码和 source block ids |
+| V2-05 | 知识块默认 `PENDING_REVIEW`，不自动确认 | PASS | 模型默认值、迁移默认值和测试断言 |
+| V2-06 | 管理端可查看 V2 页面预览、视觉块和知识块 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` PASS |
+| V2-07 | 知识块可人工确认和编辑 | PASS | `PATCH /api/knowledge-blocks/{block_id}`、批量确认接口；测试覆盖 edit/confirm |
+| V2-08 | V2 解析不写候选题和正式题库 | PASS | 测试断言 `GeneratedQuestionCandidate` 与 `Question` 数量不变；代码无 `question_versions` / `paper_questions` 写入 |
+| V2-09 | `optionCount=2` 继续返回 422 | PASS | `tests/test_pdf_visual_parse_v2.py` 覆盖旧二选一防复活 |
+| V2-10 | 旧图片候选题 API 未恢复 | PASS | `tests/test_pdf_visual_parse_v2.py` 断言 `/api/question-candidates/generate/image` 返回 404 |
+| V2-11 | 后端全量回归通过 | PASS | `cd apps/api; pytest -q`：130 passed, 1 skipped；`ruff check app tests alembic` PASS |
+
+## 阶段 0：基线
+
 | 编号 | 验收项 | 结果 | 证据 |
 |---|---|---|---|
 | B-01 | 已检查 Git 状态和用户未提交修改 | PASS | `git status --short`；开始时仅任务控制文件新增 |

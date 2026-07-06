@@ -457,7 +457,7 @@ class KnowledgePointCoverageService:
         user_id: str,
         *,
         knowledge_point_ids: list[str] | None = None,
-        option_count: int = 2,
+        option_count: int = 4,
         force: bool = False,
     ) -> dict[str, Any]:
         rows = await self.matrix(db, task)

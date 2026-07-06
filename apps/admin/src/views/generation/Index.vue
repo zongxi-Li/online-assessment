@@ -233,9 +233,10 @@
               </el-table-column>
               <el-table-column prop="page_count" label="页数" width="80" />
               <el-table-column prop="error_message" label="失败原因" min-width="160" show-overflow-tooltip />
-              <el-table-column label="操作" width="190" align="center">
+              <el-table-column label="操作" width="300" align="center">
                 <template #default="{ row }">
                   <el-button size="small" :icon="Refresh" :loading="parsingDocumentId === row.id" @click="parseTaskDocument(row)">解析</el-button>
+                  <el-button size="small" type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === row.id" @click="parseTaskDocumentV2(row)">视觉解析 V2</el-button>
                   <el-button size="small" :icon="View" @click="openDocumentPages(row)">结果</el-button>
                 </template>
               </el-table-column>
@@ -279,6 +280,59 @@
                     {{ region.region_type }} · {{ region.coordinate_system }}
                   </el-tag>
                   <el-input v-model="selectedPage.normalized_text" type="textarea" :rows="5" readonly />
+                </div>
+              </div>
+            </template>
+          </el-tab-pane>
+
+          <el-tab-pane label="视觉解析 V2" name="visualV2">
+            <div v-if="!selectedDocument" class="document-picker-empty">
+              <el-empty description="选择一份资料查看视觉解析 V2" />
+            </div>
+            <template v-else>
+              <div class="inline-actions">
+                <el-button type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === selectedDocument.id" @click="parseTaskDocumentV2(selectedDocument)">视觉解析 V2</el-button>
+                <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="loadVisualParseV2Results">
+                  <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
+                </el-select>
+                <el-button :icon="Refresh" :loading="loadingVisualBlocks || loadingKnowledgeBlocks" @click="loadVisualParseV2Results">刷新</el-button>
+                <el-button type="success" :disabled="!pendingKnowledgeBlocks.length" @click="confirmAllPendingKnowledgeBlocks">确认全部待审核知识块</el-button>
+              </div>
+              <div class="visual-v2-layout">
+                <div class="visual-v2-preview">
+                  <div v-if="currentVisualPage?.rendered_image_url" class="visual-v2-page-stage" :style="currentVisualPageStyle">
+                    <img :src="currentVisualPage.rendered_image_url" alt="PDF 页面预览" />
+                    <div v-if="selectedVisualBlockStyle" class="visual-v2-bbox" :style="selectedVisualBlockStyle" />
+                  </div>
+                  <el-empty v-else description="暂无页面预览" />
+                </div>
+                <div class="visual-v2-side">
+                  <div class="section-title">Visual Blocks</div>
+                  <el-table v-loading="loadingVisualBlocks" :data="visualBlocks" border height="260" @row-click="row => selectedVisualBlock = row">
+                    <el-table-column prop="page_number" label="页" width="60" />
+                    <el-table-column prop="block_type" label="类型" width="110" />
+                    <el-table-column prop="confidence" label="置信度" width="90" />
+                    <el-table-column label="内容" min-width="180" show-overflow-tooltip>
+                      <template #default="{ row }">{{ row.text || row.summary }}</template>
+                    </el-table-column>
+                  </el-table>
+                  <div class="section-title">知识块</div>
+                  <el-table v-loading="loadingKnowledgeBlocks" :data="knowledgeBlocks" border height="320">
+                    <el-table-column prop="page_number" label="页" width="60" />
+                    <el-table-column prop="knowledge_type" label="类型" width="160" show-overflow-tooltip />
+                    <el-table-column prop="inspection_object" label="检查对象" min-width="150" show-overflow-tooltip />
+                    <el-table-column prop="inspection_action" label="检查动作" min-width="130" show-overflow-tooltip />
+                    <el-table-column prop="standard" label="标准要求" min-width="180" show-overflow-tooltip />
+                    <el-table-column prop="status" label="状态" width="120">
+                      <template #default="{ row }"><el-tag :type="knowledgeBlockStatusTag(row.status)">{{ knowledgeBlockStatusText(row.status) }}</el-tag></template>
+                    </el-table-column>
+                    <el-table-column label="操作" width="140" align="center">
+                      <template #default="{ row }">
+                        <el-button :icon="Check" circle text title="确认" :disabled="row.status === 'CONFIRMED'" @click="confirmKnowledgeBlock(row)" />
+                        <el-button :icon="Edit" circle text title="编辑" @click="openKnowledgeBlockEdit(row)" />
+                      </template>
+                    </el-table-column>
+                  </el-table>
                 </div>
               </div>
             </template>
@@ -611,6 +665,28 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="knowledgeBlockEditVisible" title="编辑知识块" width="680px">
+      <el-form :model="knowledgeBlockForm" label-width="110px">
+        <el-form-item label="状态">
+          <el-select v-model="knowledgeBlockForm.status">
+            <el-option label="待审核" value="PENDING_REVIEW" />
+            <el-option label="已确认" value="CONFIRMED" />
+            <el-option label="已禁用" value="DISABLED" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="类型"><el-input v-model="knowledgeBlockForm.knowledge_type" /></el-form-item>
+        <el-form-item label="检查对象"><el-input v-model="knowledgeBlockForm.inspection_object" /></el-form-item>
+        <el-form-item label="检查动作"><el-input v-model="knowledgeBlockForm.inspection_action" /></el-form-item>
+        <el-form-item label="标准要求"><el-input v-model="knowledgeBlockForm.standard" type="textarea" :rows="3" /></el-form-item>
+        <el-form-item label="验收条件"><el-input v-model="knowledgeBlockForm.acceptance_criteria" type="textarea" :rows="2" /></el-form-item>
+        <el-form-item label="视觉说明"><el-input v-model="knowledgeBlockForm.visual_description" type="textarea" :rows="2" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="knowledgeBlockEditVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveKnowledgeBlock">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="splitVisible" title="拆分考点" width="680px">
       <el-input v-model="splitText" type="textarea" :rows="6" placeholder="每行一个新考点" />
       <template #footer>
@@ -768,6 +844,7 @@ import {
   createQuestionGenerationTask,
   approveQuestionGenerationTaskCandidate,
   batchApproveQuestionGenerationTaskCandidates,
+  batchConfirmKnowledgeBlocks,
   batchPublishQuestionGenerationTaskCandidates,
   batchRejectQuestionGenerationTaskCandidates,
   confirmQuestionGenerationTaskKnowledgePoint,
@@ -788,16 +865,20 @@ import {
   listQuestionGenerationTaskCoveragePoints,
   listQuestionGenerationTaskKnowledgePoints,
   listQuestionGenerationTasks,
+  listSourceDocumentKnowledgeBlocks,
+  listSourceDocumentVisualBlocks,
   listTrainingDocuments,
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
   parseQuestionGenerationTaskDocument,
+  parseSourceDocumentV2,
   publishQuestionGenerationTaskCandidate,
   regenerateQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
   rejectQuestionGenerationTaskCandidateReview,
   splitQuestionGenerationTaskKnowledgePoint,
   updateQuestionGenerationTaskKnowledgePoint,
+  updateKnowledgeBlock,
   uploadQuestionGenerationTaskDocument,
   validateQuestionGenerationTaskCandidate,
 } from '@/api'
@@ -814,6 +895,8 @@ const loadingCandidates = ref(false)
 const loadingDocuments = ref(false)
 const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
+const loadingVisualBlocks = ref(false)
+const loadingKnowledgeBlocks = ref(false)
 const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
 const generatingMissing = ref(false)
@@ -846,7 +929,9 @@ const attachDocumentVisible = ref(false)
 const extractingKnowledge = ref(false)
 const confirmingKnowledge = ref(false)
 const parsingDocumentId = ref('')
+const parsingDocumentV2Id = ref('')
 const knowledgeEditVisible = ref(false)
+const knowledgeBlockEditVisible = ref(false)
 const splitVisible = ref(false)
 const mergeVisible = ref(false)
 const candidateCompareVisible = ref(false)
@@ -861,6 +946,12 @@ const batchResult = ref(null)
 const splitText = ref('')
 const mergeText = ref('')
 const candidateKnowledgePointIds = ref([])
+const visualPages = ref([])
+const visualBlocks = ref([])
+const knowledgeBlocks = ref([])
+const selectedVisualPageNumber = ref(null)
+const selectedVisualBlock = ref(null)
+const knowledgeBlockEditRow = ref(null)
 const taskTotal = ref(0)
 const taskPager = reactive({ page: 1, page_size: 20 })
 const knowledgeFilters = reactive({ document_id: '', status: '', keyword: '' })
@@ -872,6 +963,15 @@ const knowledgeForm = reactive({
   standard: '',
   knowledge_text: '',
   source_text: '',
+})
+const knowledgeBlockForm = reactive({
+  status: 'PENDING_REVIEW',
+  knowledge_type: 'INSPECTION_STANDARD',
+  inspection_object: '',
+  inspection_action: '',
+  standard: '',
+  acceptance_criteria: '',
+  visual_description: '',
 })
 const candidateForm = reactive({
   question_type: 'single_choice',
@@ -919,6 +1019,33 @@ const confirmedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(
 const pendingKnowledgeStatuses = ['AUTO_EXTRACTED', 'PENDING']
 const autoExtractedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => pendingKnowledgeStatuses.includes(item.status)))
 const parsedDocumentCount = computed(() => taskDocuments.value.filter(item => item.status === 'PARSED').length)
+const currentVisualPage = computed(() => {
+  if (!visualPages.value.length) return null
+  if (!selectedVisualPageNumber.value) return visualPages.value[0]
+  return visualPages.value.find(item => item.page_number === selectedVisualPageNumber.value) || visualPages.value[0]
+})
+const currentVisualPageStyle = computed(() => {
+  const page = currentVisualPage.value
+  if (!page?.width || !page?.height) return {}
+  return { aspectRatio: `${page.width} / ${page.height}` }
+})
+const selectedVisualBlockStyle = computed(() => {
+  const page = currentVisualPage.value
+  const block = selectedVisualBlock.value
+  const bbox = block?.bbox || []
+  if (!page || block?.page_number !== page.page_number || bbox.length !== 4) return null
+  const pageWidth = Number(page.width) || Math.max(Number(bbox[2]) || 1, 1)
+  const pageHeight = Number(page.height) || Math.max(Number(bbox[3]) || 1, 1)
+  const [x1, y1, x2, y2] = bbox.map(item => Number(item) || 0)
+  const clamp = value => Math.max(0, Math.min(100, value))
+  return {
+    left: `${clamp((Math.min(x1, x2) / pageWidth) * 100)}%`,
+    top: `${clamp((Math.min(y1, y2) / pageHeight) * 100)}%`,
+    width: `${clamp((Math.abs(x2 - x1) / pageWidth) * 100)}%`,
+    height: `${clamp((Math.abs(y2 - y1) / pageHeight) * 100)}%`,
+  }
+})
+const pendingKnowledgeBlocks = computed(() => knowledgeBlocks.value.filter(item => item.status === 'PENDING_REVIEW'))
 const publishedCoveragePercent = computed(() => coverageSummary.value ? ratePercent(coverageSummary.value.publishedCoverageRate) : 0)
 const selectedApprovableCandidates = computed(() =>
   selectedCandidateRows.value.filter(row => row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED'),
@@ -1600,6 +1727,24 @@ function knowledgeStatusTag(status) {
   return 'warning'
 }
 
+function knowledgeBlockStatusText(status) {
+  const map = {
+    DRAFT: '草稿',
+    PENDING_REVIEW: '待审核',
+    CONFIRMED: '已确认',
+    DISABLED: '已禁用',
+    FAILED: '失败',
+  }
+  return map[status] || status || '-'
+}
+
+function knowledgeBlockStatusTag(status) {
+  if (status === 'CONFIRMED') return 'success'
+  if (status === 'DISABLED') return 'info'
+  if (status === 'FAILED') return 'danger'
+  return 'warning'
+}
+
 async function loadTaskDocuments() {
   if (!selectedTask.value) return
   loadingDocuments.value = true
@@ -1668,6 +1813,20 @@ async function parseTaskDocument(row) {
   }
 }
 
+async function parseTaskDocumentV2(row) {
+  parsingDocumentV2Id.value = row.id
+  try {
+    const res = await parseSourceDocumentV2(row.id, { mode: 'auto', enable_visual: true, force_reparse: false })
+    ElMessage.success(`视觉解析 V2 完成，知识块 ${res.data.knowledge_block_count || 0} 条`)
+    selectedDocument.value = row
+    detailTab.value = 'visualV2'
+    await loadTaskDocuments()
+    await loadVisualParseV2Results()
+  } finally {
+    parsingDocumentV2Id.value = ''
+  }
+}
+
 async function openDocumentPages(row) {
   selectedDocument.value = row
   selectedPage.value = null
@@ -1679,6 +1838,64 @@ async function openDocumentPages(row) {
   } finally {
     loadingPages.value = false
   }
+}
+
+async function loadVisualParseV2Results() {
+  if (!selectedDocument.value) return
+  loadingVisualBlocks.value = true
+  loadingKnowledgeBlocks.value = true
+  try {
+    const params = { page_size: 200 }
+    if (selectedVisualPageNumber.value) params.page_number = selectedVisualPageNumber.value
+    const [visual, knowledge] = await Promise.all([
+      listSourceDocumentVisualBlocks(selectedDocument.value.id, params),
+      listSourceDocumentKnowledgeBlocks(selectedDocument.value.id, params),
+    ])
+    visualPages.value = visual.data.pages || []
+    visualBlocks.value = visual.data.blocks?.items || []
+    knowledgeBlocks.value = knowledge.data.items || []
+    if (!selectedVisualPageNumber.value && visualPages.value.length) {
+      selectedVisualPageNumber.value = visualPages.value[0].page_number
+    }
+  } finally {
+    loadingVisualBlocks.value = false
+    loadingKnowledgeBlocks.value = false
+  }
+}
+
+async function confirmKnowledgeBlock(row) {
+  await updateKnowledgeBlock(row.id, { status: 'CONFIRMED' })
+  ElMessage.success('知识块已确认')
+  await loadVisualParseV2Results()
+}
+
+async function confirmAllPendingKnowledgeBlocks() {
+  if (!selectedDocument.value || !pendingKnowledgeBlocks.value.length) return
+  await batchConfirmKnowledgeBlocks(selectedDocument.value.id, { block_ids: pendingKnowledgeBlocks.value.map(item => item.id) })
+  ElMessage.success('待审核知识块已确认')
+  await loadVisualParseV2Results()
+}
+
+function openKnowledgeBlockEdit(row) {
+  knowledgeBlockEditRow.value = row
+  Object.assign(knowledgeBlockForm, {
+    status: row.status || 'PENDING_REVIEW',
+    knowledge_type: row.knowledge_type || 'INSPECTION_STANDARD',
+    inspection_object: row.inspection_object || '',
+    inspection_action: row.inspection_action || '',
+    standard: row.standard || '',
+    acceptance_criteria: row.acceptance_criteria || '',
+    visual_description: row.visual_description || '',
+  })
+  knowledgeBlockEditVisible.value = true
+}
+
+async function saveKnowledgeBlock() {
+  if (!knowledgeBlockEditRow.value) return
+  await updateKnowledgeBlock(knowledgeBlockEditRow.value.id, { ...knowledgeBlockForm })
+  knowledgeBlockEditVisible.value = false
+  ElMessage.success('知识块已保存')
+  await loadVisualParseV2Results()
 }
 
 async function openPageDetail(row) {
@@ -2022,70 +2239,12 @@ p{margin:6px 0 0;color:#606266}
 .candidate-counts{margin:10px 0 12px}
 .candidate-detail{padding:8px 4px 12px}
 .option-tag{margin:0 8px 8px 0}
-.image-candidate-panel{
-  margin-bottom:14px;
-  padding:14px;
-  border:1px solid #e4e7ed;
-  border-radius:6px;
-  background:#fff;
-}
-.image-candidate-uploader{
-  display:flex;
-  gap:10px;
-  align-items:center;
-  flex-wrap:wrap;
-  margin-bottom:12px;
-}
-.image-candidate-grid{
-  display:grid;
-  grid-template-columns:220px 1fr;
-  gap:14px;
-  align-items:start;
-}
-.image-asset-preview{
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  min-height:160px;
-  overflow:hidden;
-  border:1px solid #dcdfe6;
-  border-radius:6px;
-  background:#f5f7fa;
-}
-.image-asset-preview img{
-  width:100%;
-  height:100%;
-  max-height:220px;
-  object-fit:contain;
-}
-.image-candidate-form :deep(.el-form-item){
-  margin-bottom:10px;
-}
-.image-candidate-controls{
-  display:flex;
-  gap:10px;
-  align-items:flex-start;
-  flex-wrap:wrap;
-}
-.candidate-media-list{
-  display:grid;
-  gap:12px;
-  margin-bottom:12px;
-}
-.candidate-media-item{
-  display:grid;
-  grid-template-columns:220px 1fr;
-  gap:12px;
-  align-items:start;
-}
-.candidate-media-item img{
-  width:100%;
-  max-height:220px;
-  object-fit:contain;
-  border:1px solid #dcdfe6;
-  border-radius:6px;
-  background:#f5f7fa;
-}
+.visual-v2-layout{display:grid;grid-template-columns:minmax(260px,420px) 1fr;gap:16px;align-items:start}
+.visual-v2-preview{min-height:320px;border:1px solid #dcdfe6;border-radius:4px;background:#f5f7fa;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:8px}
+.visual-v2-page-stage{position:relative;width:100%;max-height:640px;background:#fff}
+.visual-v2-page-stage img{display:block;width:100%;height:100%;object-fit:contain}
+.visual-v2-bbox{position:absolute;border:2px solid #f56c6c;background:rgba(245,108,108,.14);box-shadow:0 0 0 1px rgba(255,255,255,.8) inset;pointer-events:none}
+.visual-v2-side{min-width:0;display:grid;gap:12px}
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
 .issue-line{margin-top:6px;font-size:12px;color:#c45656}
@@ -2158,11 +2317,6 @@ p{margin:6px 0 0;color:#606266}
   .workflow-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
   .inline-actions{display:block}
   .inline-actions .el-select,.inline-actions .el-input{width:100%;margin-bottom:10px}
-  .image-candidate-grid,
-  .candidate-media-item{display:block}
-  .image-asset-preview,
-  .candidate-media-item img{margin-bottom:10px}
-  .image-candidate-controls{display:block}
   .page-preview{display:block}
   .page-preview img{margin-bottom:12px}
   .compare-snapshots{display:block}

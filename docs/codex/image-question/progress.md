@@ -1,5 +1,30 @@
 # AI 图片题系统任务进度
 
+## 2026-07-06 PDF 视觉解析 V2 基础链路
+
+- 状态：COMPLETED
+- 提交：本阶段提交
+- 迁移：`apps/api/alembic/versions/0023_pdf_visual_parse_v2_blocks.py`
+- 完成内容：
+  - 新增 `document_visual_blocks`，保存 PDF 页面视觉结构块、bbox、置信度、标签和原始模型输出。
+  - 新增 `document_knowledge_blocks`，从视觉结构块组装待审核知识块，默认 `PENDING_REVIEW`，不自动确认。
+  - 新增 `PdfPageRenderService`，复用现有对象存储，将 PDF 页面渲染为页面预览图并回写 `document_pages`。
+  - 新增 `VisualPageUnderstandingService`，提供可测试的 mock 视觉理解输出和 JSON schema 校验，失败时生成 `FAILED` 视觉块。
+  - 新增 `KnowledgeBlockAssemblerService`，将标题、图片说明、标准文本等视觉块组装为可人工确认的结构化知识块。
+  - 新增 `PdfVisualParseV2Service` 编排：页面渲染 -> 视觉理解 -> 视觉块入库 -> 知识块组装 -> 待审核。
+  - 新增 `POST /api/source-documents/{document_id}/parse-v2`、`GET /api/source-documents/{document_id}/visual-blocks`、`GET /api/source-documents/{document_id}/knowledge-blocks`、`POST /api/source-documents/{document_id}/knowledge-blocks/batch-confirm`、`PATCH /api/knowledge-blocks/{block_id}`。
+  - 管理端 AI 出题页面新增“视觉解析 V2”入口、页面预览、Visual Blocks 列表、知识块列表、确认和编辑能力。
+  - V2 解析链路不写入 `generated_question_candidates`、`questions`、`question_versions`、`paper_questions`。
+  - 未恢复旧图片题生成、旧图片候选题入口、旧二选一生成链路；`optionCount=2` 继续返回 422。
+- 真实测试结果：
+  - `python -m compileall apps/api/app`：PASS
+  - `cd apps/api; ruff check app tests alembic`：PASS
+  - `cd apps/api; pytest -q tests/test_pdf_visual_parse_v2.py`：4 passed
+  - `cd apps/api; pytest -q tests/test_phase2_document_knowledge.py tests/test_phase3_question_generation_validation.py tests/test_phase4_review_publish_coverage.py`：46 passed, 1 skipped
+  - `cd apps/api; pytest -q`：130 passed, 1 skipped
+  - `cd apps/admin; npm run build`：PASS，存在既有 Rollup 注释和 chunk size 警告
+- 已知问题：本次未新增开放已知问题。
+
 ## 2026-07-06 旧二选一题与旧图片题链路清洗
 
 - 状态：COMPLETED

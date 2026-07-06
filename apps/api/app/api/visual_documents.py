@@ -1,0 +1,222 @@
+"""PDF visual parsing V2 source document endpoints."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import CurrentUser, ensure_workshop_access, require_permission, require_roles
+from app.database import get_db
+from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, DocumentVisualBlock, SourceDocument
+from app.models.identity import User
+from app.models.question import QuestionGenerationTask
+from app.schemas.common import paginate, success
+from app.services.audit_service import add_audit_log
+from app.services.pdf_visual_parse_v2_service import (
+    PdfVisualParseV2Service,
+    knowledge_block_out,
+    page_preview_out,
+    visual_block_out,
+)
+
+router = APIRouter(tags=["PDF 视觉解析 V2"])
+
+VISUAL_BLOCK_TYPES = {"TITLE", "PARAGRAPH", "TABLE", "IMAGE", "STANDARD", "WARNING", "FOOTER", "HEADER", "NOISE", "UNKNOWN"}
+KNOWLEDGE_TYPES = {
+    "INSPECTION_STANDARD",
+    "DEFECT_DEFINITION",
+    "OPERATION_REQUIREMENT",
+    "VISUAL_REFERENCE",
+    "PROCESS_STEP",
+    "WARNING",
+    "NOISE",
+    "UNKNOWN",
+}
+KNOWLEDGE_BLOCK_STATUSES = {"DRAFT", "PENDING_REVIEW", "CONFIRMED", "DISABLED", "FAILED"}
+
+
+class ParseV2Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: str = "auto"
+    enable_visual: bool = True
+    force_reparse: bool = False
+
+
+class BatchConfirmKnowledgeBlocksRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_ids: list[str] = Field(min_length=1)
+
+
+async def _get_source_document(db: AsyncSession, user: User, document_id: str) -> tuple[SourceDocument, QuestionGenerationTask]:
+    document = await db.scalar(
+        select(SourceDocument).where(
+            SourceDocument.id == document_id,
+            SourceDocument.tenant_id == user.tenant_id,
+            SourceDocument.deleted_at.is_(None),
+        )
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="资料不存在")
+    task = await db.scalar(
+        select(QuestionGenerationTask).where(
+            QuestionGenerationTask.id == document.generation_task_id,
+            QuestionGenerationTask.tenant_id == user.tenant_id,
+            QuestionGenerationTask.deleted_at.is_(None),
+        )
+    )
+    if task is None:
+        raise HTTPException(status_code=404, detail="出题任务不存在")
+    ensure_workshop_access(user, task.workshop_id)
+    return document, task
+
+
+@router.post("/source-documents/{document_id}/parse-v2")
+async def parse_source_document_v2(
+    document_id: str,
+    payload: ParseV2Request,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, task = await _get_source_document(db, user, document_id)
+    result = await PdfVisualParseV2Service().parse_document(
+        db,
+        task=task,
+        document=document,
+        user_id=user.id,
+        enable_visual=payload.enable_visual,
+        force_reparse=payload.force_reparse,
+    )
+    add_audit_log(db, user, "parse_v2", "source_document", document.id, after=result)
+    return success(result)
+
+
+@router.get("/source-documents/{document_id}/visual-blocks")
+async def list_source_document_visual_blocks(
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    page_number: int | None = Query(None, ge=1),
+    block_type: str | None = None,
+    status: str | None = None,
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    query = select(DocumentVisualBlock).where(
+        DocumentVisualBlock.document_id == document.id,
+        DocumentVisualBlock.tenant_id == user.tenant_id,
+    )
+    if page_number:
+        query = query.where(DocumentVisualBlock.page_number == page_number)
+    if block_type:
+        normalized = block_type.upper()
+        if normalized not in VISUAL_BLOCK_TYPES:
+            raise HTTPException(status_code=422, detail="视觉块类型非法")
+        query = query.where(DocumentVisualBlock.block_type == normalized)
+    if status:
+        query = query.where(DocumentVisualBlock.status == status.upper())
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = (
+        await db.scalars(
+            query.order_by(DocumentVisualBlock.page_number.asc(), DocumentVisualBlock.created_at.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    pages = (
+        await db.scalars(
+            select(DocumentPage)
+            .where(DocumentPage.document_id == document.id, DocumentPage.tenant_id == user.tenant_id)
+            .order_by(DocumentPage.page_number.asc())
+        )
+    ).all()
+    return success(
+        {
+            "pages": [await page_preview_out(item) for item in pages],
+            "blocks": paginate([await visual_block_out(row) for row in rows], total, page, page_size),
+        }
+    )
+
+
+@router.get("/source-documents/{document_id}/knowledge-blocks")
+async def list_source_document_knowledge_blocks(
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    page_number: int | None = Query(None, ge=1),
+    knowledge_type: str | None = None,
+    status: str | None = None,
+    confidence_min: float | None = Query(None, ge=0, le=1),
+    has_image: bool | None = None,
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    query = select(DocumentKnowledgeBlock).where(
+        DocumentKnowledgeBlock.document_id == document.id,
+        DocumentKnowledgeBlock.tenant_id == user.tenant_id,
+    )
+    if page_number:
+        query = query.where(DocumentKnowledgeBlock.page_number == page_number)
+    if knowledge_type:
+        normalized = knowledge_type.upper()
+        if normalized not in KNOWLEDGE_TYPES:
+            raise HTTPException(status_code=422, detail="知识块类型非法")
+        query = query.where(DocumentKnowledgeBlock.knowledge_type == normalized)
+    if status:
+        normalized_status = status.upper()
+        if normalized_status not in KNOWLEDGE_BLOCK_STATUSES:
+            raise HTTPException(status_code=422, detail="知识块状态非法")
+        query = query.where(DocumentKnowledgeBlock.status == normalized_status)
+    if confidence_min is not None:
+        query = query.where(DocumentKnowledgeBlock.confidence >= confidence_min)
+    if has_image is not None:
+        query = query.where(DocumentKnowledgeBlock.related_image_asset_id.is_not(None) if has_image else DocumentKnowledgeBlock.related_image_asset_id.is_(None))
+    total = await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = (
+        await db.scalars(
+            query.order_by(DocumentKnowledgeBlock.page_number.asc(), DocumentKnowledgeBlock.created_at.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return success(paginate([await knowledge_block_out(row) for row in rows], total, page, page_size))
+
+
+@router.post("/source-documents/{document_id}/knowledge-blocks/batch-confirm")
+async def batch_confirm_source_document_knowledge_blocks(
+    document_id: str,
+    payload: BatchConfirmKnowledgeBlocksRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    rows = (
+        await db.scalars(
+            select(DocumentKnowledgeBlock).where(
+                DocumentKnowledgeBlock.id.in_(payload.block_ids),
+                DocumentKnowledgeBlock.document_id == document.id,
+                DocumentKnowledgeBlock.tenant_id == user.tenant_id,
+            )
+        )
+    ).all()
+    if len(rows) != len(set(payload.block_ids)):
+        raise HTTPException(status_code=404, detail="部分知识块不存在")
+    for row in rows:
+        row.status = "CONFIRMED"
+        row.updated_by = user.id
+    await db.flush()
+    add_audit_log(db, user, "batch_confirm", "document_knowledge_block", document.id, after={"block_ids": payload.block_ids})
+    return success({"confirmed": len(rows), "items": [await knowledge_block_out(row) for row in rows]})

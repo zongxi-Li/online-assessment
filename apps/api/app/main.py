@@ -15,6 +15,7 @@ from app.api import (
     grading_router,
     identity_router,
     invitations_router,
+    knowledge_blocks_router,
     learning_router,
     paper_router,
     paper_versions_router,
@@ -23,6 +24,7 @@ from app.api import (
     storage_router,
     system_router,
     training_router,
+    visual_documents_router,
     workforce_router,
 )
 from app.config import settings
@@ -69,6 +71,8 @@ routers = [
     (training_router, "/api"),
     (question_router, "/api"),
     (document_knowledge_router, "/api"),
+    (visual_documents_router, "/api"),
+    (knowledge_blocks_router, "/api"),
     (document_questions_router, "/api"),
     (paper_router, "/api"),
     (paper_versions_router, "/api"),

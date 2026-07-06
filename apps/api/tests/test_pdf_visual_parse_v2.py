@@ -1,0 +1,136 @@
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from app.database import async_session_factory
+from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentVisualBlock
+from app.models.question import GeneratedQuestionCandidate, Question
+from app.services.visual_page_understanding_service import VisualPageUnderstandingService
+
+
+def _pdf_with_visual_standard() -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 82), "A28 product trim inspection standard", fontsize=14)
+    page.insert_text((72, 130), "Scatter opening check: trim has no scatter opening and edge is flat.", fontsize=12)
+    page.insert_text((72, 168), "Zipper switch 5 times smooth; puller direction correct.", fontsize=12)
+    content = doc.write()
+    doc.close()
+    return content
+
+
+async def _create_task(auth_client) -> tuple[str, str]:
+    suffix = uuid4().hex[:8]
+    workshop = await auth_client.post("/api/workshops", json={"name": f"V2 {suffix}", "code": f"V2-{suffix}"})
+    assert workshop.status_code == 200, workshop.text
+    task = await auth_client.post("/api/question-generation-tasks", json={"workshop_id": workshop.json()["data"]["id"]})
+    assert task.status_code == 200, task.text
+    return workshop.json()["data"]["id"], task.json()["data"]["id"]
+
+
+async def _upload_pdf(auth_client, task_id: str) -> dict:
+    upload = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/documents",
+        files={"file": ("visual-v2.pdf", _pdf_with_visual_standard(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    return upload.json()["data"]
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_creates_visual_and_knowledge_blocks_without_questions(auth_client):
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    async with async_session_factory() as session:
+        before_candidates = await session.scalar(select(func.count()).select_from(GeneratedQuestionCandidate))
+        before_questions = await session.scalar(select(func.count()).select_from(Question))
+
+    parsed = await auth_client.post(
+        f"/api/source-documents/{document['id']}/parse-v2",
+        json={"mode": "auto", "enable_visual": True, "force_reparse": False},
+    )
+    assert parsed.status_code == 200, parsed.text
+    data = parsed.json()["data"]
+    assert data["document_id"] == document["id"]
+    assert data["status"] == "COMPLETED"
+    assert data["page_count"] == 1
+    assert data["visual_block_count"] >= 2
+    assert data["knowledge_block_count"] >= 1
+
+    visual = await auth_client.get(f"/api/source-documents/{document['id']}/visual-blocks")
+    assert visual.status_code == 200, visual.text
+    visual_data = visual.json()["data"]
+    assert visual_data["pages"][0]["rendered_image_url"].startswith("memory://question-generation/")
+    visual_blocks = visual_data["blocks"]["items"]
+    assert any(block["block_type"] == "TITLE" for block in visual_blocks)
+    assert any(block["block_type"] == "STANDARD" for block in visual_blocks)
+    assert all(block["page_number"] == 1 for block in visual_blocks)
+
+    knowledge = await auth_client.get(f"/api/source-documents/{document['id']}/knowledge-blocks")
+    assert knowledge.status_code == 200, knowledge.text
+    knowledge_blocks = knowledge.json()["data"]["items"]
+    assert knowledge_blocks
+    assert all(block["status"] == "PENDING_REVIEW" for block in knowledge_blocks)
+    assert all(block["source_block_ids"] for block in knowledge_blocks)
+    assert all(block["page_number"] >= 1 for block in knowledge_blocks)
+
+    async with async_session_factory() as session:
+        visual_count = await session.scalar(select(func.count()).select_from(DocumentVisualBlock))
+        knowledge_count = await session.scalar(select(func.count()).select_from(DocumentKnowledgeBlock))
+        after_candidates = await session.scalar(select(func.count()).select_from(GeneratedQuestionCandidate))
+        after_questions = await session.scalar(select(func.count()).select_from(Question))
+    assert visual_count == data["visual_block_count"]
+    assert knowledge_count == data["knowledge_block_count"]
+    assert after_candidates == before_candidates
+    assert after_questions == before_questions
+
+
+@pytest.mark.asyncio
+async def test_knowledge_block_can_be_confirmed_and_edited(auth_client):
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    assert parsed.status_code == 200, parsed.text
+    blocks = (await auth_client.get(f"/api/source-documents/{document['id']}/knowledge-blocks")).json()["data"]["items"]
+    block = blocks[0]
+
+    updated = await auth_client.patch(
+        f"/api/knowledge-blocks/{block['id']}",
+        json={
+            "status": "CONFIRMED",
+            "inspection_object": "A28 product trim",
+            "inspection_action": "scatter opening check",
+            "standard": "trim has no scatter opening and edge is flat",
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["status"] == "CONFIRMED"
+    assert updated.json()["data"]["inspection_object"] == "A28 product trim"
+
+    batch = await auth_client.post(
+        f"/api/source-documents/{document['id']}/knowledge-blocks/batch-confirm",
+        json={"block_ids": [block["id"]]},
+    )
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["data"]["confirmed"] == 1
+
+
+def test_visual_understanding_rejects_invalid_json_without_persisting_blocks():
+    with pytest.raises(ValueError):
+        VisualPageUnderstandingService().parse_model_output("not-json")
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_guards_old_binary_and_image_question_apis(auth_client):
+    _, task_id = await _create_task(auth_client)
+    binary = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-candidates",
+        json={"knowledgePointIds": [], "optionCount": 2},
+    )
+    assert binary.status_code == 422
+
+    old_image = await auth_client.post("/api/question-candidates/generate/image", json={})
+    assert old_image.status_code == 404
