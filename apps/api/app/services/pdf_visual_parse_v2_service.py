@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, DocumentVisualBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionGenerationTask
 from app.services.knowledge_block_assembler_service import KnowledgeBlockAssemblerService
+from app.services.model_providers.base import ProviderResponseError
 from app.services.pdf_page_render_service import PdfPageRenderService
 from app.services.storage_service import presigned_get_object
 from app.services.visual_page_understanding_service import VisualPageUnderstandingService
@@ -30,6 +31,13 @@ def json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _error_text(exc: BaseException) -> str:
+    message = str(exc).strip()
+    if message:
+        return message[:2000]
+    return type(exc).__name__
+
+
 class PdfVisualParseV2Service:
     def __init__(self) -> None:
         self.renderer = PdfPageRenderService()
@@ -45,23 +53,85 @@ class PdfVisualParseV2Service:
         user_id: str,
         enable_visual: bool = True,
         force_reparse: bool = False,
+        parse_task: Any | None = None,
+        parse_task_service: Any | None = None,
     ) -> dict[str, Any]:
         started_at = datetime.now(UTC)
+        await self._update_parse_task(
+            db,
+            parse_task,
+            parse_task_service,
+            stage="LOADING_DOCUMENT",
+            progress_percent=5,
+            status="RUNNING",
+            message="正在加载 PDF 资料",
+            commit=True,
+        )
         task.status = "PARSING"
         task.stage = "visual_v2_rendering"
         task.progress = 35
+        document.status = "PARSING"
+        document.error_message = None
+        task.error_message = None
         await db.flush()
         if force_reparse:
             await self.clear_v2_outputs(db, document.id)
 
-        pages = await self.renderer.render_document_pages(db, document, force_reparse=force_reparse)
+        await self._update_parse_task(
+            db,
+            parse_task,
+            parse_task_service,
+            stage="RENDERING_PAGES",
+            progress_percent=5,
+            message="正在渲染 PDF 页面",
+            commit=True,
+        )
+
+        async def on_render_progress(processed_pages: int, total_pages: int) -> None:
+            await self._update_parse_task(
+                db,
+                parse_task,
+                parse_task_service,
+                stage="RENDERING_PAGES",
+                progress_percent=self._page_weighted_progress(5, 25, processed_pages, total_pages),
+                total_pages=total_pages,
+                processed_pages=processed_pages,
+                message=f"已渲染 {processed_pages}/{total_pages} 页",
+                commit=True,
+            )
+
+        pages = await self.renderer.render_document_pages(
+            db,
+            document,
+            force_reparse=force_reparse,
+            progress_callback=on_render_progress,
+        )
+        # Real provider calls can be slow. Commit render progress before model IO
+        # so task/document rows are not locked while waiting on an external API.
+        await db.commit()
         visual_blocks: list[DocumentVisualBlock] = []
         knowledge_blocks: list[DocumentKnowledgeBlock] = []
         if enable_visual:
+            task = await self._get_task(db, task.id, task.tenant_id)
+            document = await self._get_document(db, document.id, document.tenant_id)
+            if parse_task is not None:
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
             task.stage = "visual_v2_understanding"
             task.progress = 55
             await db.flush()
-            for page in pages:
+            await self._update_parse_task(
+                db,
+                parse_task,
+                parse_task_service,
+                stage="VISUAL_UNDERSTANDING",
+                progress_percent=25,
+                total_pages=len(pages),
+                processed_pages=0,
+                message="正在执行视觉理解",
+            )
+            await db.commit()
+            for page_index, page in enumerate(pages, start=1):
+                page = await self._get_page(db, page.id, page.tenant_id)
                 existing_page_blocks = (
                     await db.scalars(
                         select(DocumentVisualBlock).where(
@@ -74,22 +144,81 @@ class PdfVisualParseV2Service:
                 if existing_page_blocks and not force_reparse:
                     page_blocks = list(existing_page_blocks)
                 else:
+                    await db.commit()
                     try:
                         page_blocks = await self.understanding.understand_page(page)
-                    except ValueError as exc:
-                        page_blocks = [self.understanding.failure_block(page, "", str(exc))]
+                    except (ProviderResponseError, ValueError) as exc:
+                        page_blocks = [self.understanding.failure_block(page, "", _error_text(exc))]
+                    except Exception as exc:  # noqa: BLE001 - provider boundary must not leak locks
+                        page_blocks = [self.understanding.failure_block(page, "", _error_text(exc))]
+                    task = await self._get_task(db, task.id, task.tenant_id)
+                    document = await self._get_document(db, document.id, document.tenant_id)
+                    if parse_task is not None:
+                        parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
                     db.add_all(page_blocks)
                     await db.flush()
+                    await db.commit()
                 visual_blocks.extend(page_blocks)
+                if parse_task is not None:
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                await self._update_parse_task(
+                    db,
+                    parse_task,
+                    parse_task_service,
+                    stage="VISUAL_UNDERSTANDING",
+                    progress_percent=self._page_weighted_progress(25, 70, page_index, len(pages)),
+                    total_pages=len(pages),
+                    processed_pages=page_index,
+                    message=f"已完成 {page_index}/{len(pages)} 页视觉理解",
+                    commit=True,
+                )
 
+            task = await self._get_task(db, task.id, task.tenant_id)
+            document = await self._get_document(db, document.id, document.tenant_id)
+            if parse_task is not None:
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+            await self._update_parse_task(
+                db,
+                parse_task,
+                parse_task_service,
+                stage="SAVING_VISUAL_BLOCKS",
+                progress_percent=80,
+                total_pages=len(pages),
+                processed_pages=len(pages),
+                message=f"已保存视觉块 {len(visual_blocks)} 条",
+                commit=True,
+            )
+            task = await self._get_task(db, task.id, task.tenant_id)
+            document = await self._get_document(db, document.id, document.tenant_id)
+            if parse_task is not None:
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
             task.stage = "visual_v2_knowledge_assembly"
             task.progress = 75
+            await self._update_parse_task(
+                db,
+                parse_task,
+                parse_task_service,
+                stage="ASSEMBLING_KNOWLEDGE_BLOCKS",
+                progress_percent=80,
+                total_pages=len(pages),
+                processed_pages=0,
+                message="正在组装知识块",
+            )
             await db.flush()
-            pages_by_id = {page.id: page for page in pages}
+            current_pages = (
+                await db.scalars(
+                    select(DocumentPage).where(
+                        DocumentPage.document_id == document.id,
+                        DocumentPage.tenant_id == document.tenant_id,
+                    )
+                )
+            ).all()
+            pages_by_id = {page.id: page for page in current_pages}
             blocks_by_page: dict[str, list[DocumentVisualBlock]] = {}
             for block in visual_blocks:
                 blocks_by_page.setdefault(block.page_id, []).append(block)
-            for page_blocks in blocks_by_page.values():
+            page_block_groups = list(blocks_by_page.values())
+            for group_index, page_blocks in enumerate(page_block_groups, start=1):
                 page = pages_by_id.get(page_blocks[0].page_id)
                 existing_knowledge = (
                     await db.scalars(
@@ -112,6 +241,32 @@ class PdfVisualParseV2Service:
                 db.add_all(assembled)
                 knowledge_blocks.extend(assembled)
                 await db.flush()
+                if parse_task is not None:
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                await self._update_parse_task(
+                    db,
+                    parse_task,
+                    parse_task_service,
+                    stage="ASSEMBLING_KNOWLEDGE_BLOCKS",
+                    progress_percent=self._page_weighted_progress(80, 95, group_index, len(page_block_groups)),
+                    total_pages=len(pages),
+                    processed_pages=min(group_index, len(pages)),
+                    message=f"已组装 {group_index}/{len(page_block_groups)} 页知识块",
+                    commit=True,
+                )
+
+        if parse_task is not None:
+            parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+        await self._update_parse_task(
+            db,
+            parse_task,
+            parse_task_service,
+            stage="VALIDATING_BLOCKS",
+            progress_percent=99,
+            total_pages=len(pages),
+            processed_pages=len(pages),
+            message="正在校验解析结果",
+        )
 
         metadata = json_loads(document.metadata_json, {})
         metadata["last_visual_parse_v2"] = {
@@ -129,10 +284,27 @@ class PdfVisualParseV2Service:
         task.stage = "visual_v2_pending_review"
         task.progress = 85
         task.error_message = None
+        await self._update_parse_task(
+            db,
+            parse_task,
+            parse_task_service,
+            stage="COMPLETED",
+            progress_percent=100,
+            status="SUCCEEDED",
+            total_pages=len(pages),
+            processed_pages=len(pages),
+            message=f"解析完成，视觉块 {len(visual_blocks)} 条，知识块 {len(knowledge_blocks)} 条",
+            metadata={
+                "visual_block_count": len(visual_blocks),
+                "knowledge_block_count": len(knowledge_blocks),
+                "page_count": len(pages),
+            },
+        )
         await db.flush()
         return {
             "document_id": document.id,
-            "parse_task_id": task.id,
+            "parse_task_id": parse_task.id if parse_task is not None else task.id,
+            "generation_task_id": task.id,
             "status": "COMPLETED",
             "page_count": len(pages),
             "visual_block_count": len(visual_blocks),
@@ -142,6 +314,91 @@ class PdfVisualParseV2Service:
     async def clear_v2_outputs(self, db: AsyncSession, document_id: str) -> None:
         await db.execute(delete(DocumentKnowledgeBlock).where(DocumentKnowledgeBlock.document_id == document_id))
         await db.execute(delete(DocumentVisualBlock).where(DocumentVisualBlock.document_id == document_id))
+
+    async def _get_task(self, db: AsyncSession, task_id: str, tenant_id: str) -> QuestionGenerationTask:
+        task = await db.scalar(
+            select(QuestionGenerationTask).where(
+                QuestionGenerationTask.id == task_id,
+                QuestionGenerationTask.tenant_id == tenant_id,
+                QuestionGenerationTask.deleted_at.is_(None),
+            )
+        )
+        if task is None:
+            raise RuntimeError("question generation task disappeared during visual parse v2")
+        return task
+
+    async def _get_document(self, db: AsyncSession, document_id: str, tenant_id: str) -> SourceDocument:
+        document = await db.scalar(
+            select(SourceDocument).where(
+                SourceDocument.id == document_id,
+                SourceDocument.tenant_id == tenant_id,
+                SourceDocument.deleted_at.is_(None),
+            )
+        )
+        if document is None:
+            raise RuntimeError("source document disappeared during visual parse v2")
+        return document
+
+    async def _get_page(self, db: AsyncSession, page_id: str, tenant_id: str) -> DocumentPage:
+        page = await db.scalar(
+            select(DocumentPage).where(
+                DocumentPage.id == page_id,
+                DocumentPage.tenant_id == tenant_id,
+            )
+        )
+        if page is None:
+            raise RuntimeError("document page disappeared during visual parse v2")
+        return page
+
+    async def _get_parse_task(self, db: AsyncSession, parse_task_id: str, tenant_id: str) -> Any:
+        from app.models.document_knowledge import DocumentParseTask
+
+        parse_task = await db.scalar(
+            select(DocumentParseTask).where(
+                DocumentParseTask.id == parse_task_id,
+                DocumentParseTask.tenant_id == tenant_id,
+            )
+        )
+        if parse_task is None:
+            raise RuntimeError("document parse task disappeared during visual parse v2")
+        return parse_task
+
+    @staticmethod
+    def _page_weighted_progress(start: int, end: int, processed_pages: int, total_pages: int) -> int:
+        if total_pages <= 0:
+            return start
+        ratio = max(0.0, min(1.0, processed_pages / total_pages))
+        return int(round(start + (end - start) * ratio))
+
+    async def _update_parse_task(
+        self,
+        db: AsyncSession,
+        parse_task: Any | None,
+        parse_task_service: Any | None,
+        *,
+        stage: str,
+        progress_percent: int,
+        status: str | None = None,
+        total_pages: int | None = None,
+        processed_pages: int | None = None,
+        message: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        commit: bool = False,
+    ) -> None:
+        if parse_task is None or parse_task_service is None:
+            return
+        await parse_task_service.update_progress(
+            db,
+            parse_task,
+            stage=stage,
+            progress_percent=progress_percent,
+            status=status,
+            total_pages=total_pages,
+            processed_pages=processed_pages,
+            message=message,
+            metadata=metadata,
+            commit=commit,
+        )
 
 
 async def visual_block_out(block: DocumentVisualBlock) -> dict[str, Any]:

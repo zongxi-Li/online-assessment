@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,9 +16,13 @@ from app.models.identity import User
 from app.models.question import QuestionGenerationTask
 from app.schemas.common import paginate, success
 from app.services.audit_service import add_audit_log
+from app.services.document_parse_task_service import (
+    DocumentParseTaskService,
+    parse_task_out,
+    run_visual_parse_v2_task_sync,
+)
 from app.services.knowledge_block_cleaning_service import KnowledgeBlockCleaningService
 from app.services.pdf_visual_parse_v2_service import (
-    PdfVisualParseV2Service,
     knowledge_block_out,
     page_preview_out,
     visual_block_out,
@@ -88,22 +92,53 @@ async def _get_source_document(db: AsyncSession, user: User, document_id: str) -
 async def parse_source_document_v2(
     document_id: str,
     payload: ParseV2Request,
+    background_tasks: BackgroundTasks,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
     __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     document, task = await _get_source_document(db, user, document_id)
-    result = await PdfVisualParseV2Service().parse_document(
+    service = DocumentParseTaskService()
+    parse_task = await service.create_parse_task(
         db,
-        task=task,
-        document=document,
+        tenant_id=user.tenant_id,
+        document_id=document.id,
         user_id=user.id,
+        metadata={
+            "generation_task_id": task.id,
+            "mode": payload.mode,
+            "enable_visual": payload.enable_visual,
+            "force_reparse": payload.force_reparse,
+        },
+    )
+    add_audit_log(db, user, "parse_v2_task_create", "source_document", document.id, after=parse_task_out(parse_task))
+    await db.commit()
+    background_tasks.add_task(
+        run_visual_parse_v2_task_sync,
+        parse_task.id,
         enable_visual=payload.enable_visual,
         force_reparse=payload.force_reparse,
     )
-    add_audit_log(db, user, "parse_v2", "source_document", document.id, after=result)
-    return success(result)
+    return success(parse_task_out(parse_task))
+
+
+@router.get("/source-documents/parse-tasks/{task_id}")
+async def get_source_document_parse_task(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    parse_task = await DocumentParseTaskService().get_parse_task_for_user(
+        db,
+        task_id=task_id,
+        tenant_id=user.tenant_id,
+    )
+    document, _ = await _get_source_document(db, user, parse_task.document_id)
+    if document.id != parse_task.document_id:
+        raise HTTPException(status_code=404, detail="解析任务不存在")
+    return success(parse_task_out(parse_task))
 
 
 @router.get("/source-documents/{document_id}/visual-blocks")

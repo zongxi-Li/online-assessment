@@ -1,11 +1,14 @@
+import asyncio
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
-from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentVisualBlock
+from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentParseTask, DocumentVisualBlock
 from app.models.question import GeneratedQuestionCandidate, Question
+from app.services.model_providers.base import ProviderResponseError
+from app.services.pdf_visual_parse_v2_service import PdfVisualParseV2Service
 from app.services.visual_page_understanding_service import VisualPageUnderstandingService
 
 
@@ -40,6 +43,17 @@ async def _upload_pdf(auth_client, task_id: str) -> dict:
     return upload.json()["data"]
 
 
+async def _wait_parse_task(auth_client, task_id: str) -> dict:
+    for _ in range(40):
+        response = await auth_client.get(f"/api/source-documents/parse-tasks/{task_id}")
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        if data["status"] in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            return data
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"parse task {task_id} did not finish")
+
+
 @pytest.mark.asyncio
 async def test_pdf_visual_parse_v2_creates_visual_and_knowledge_blocks_without_questions(auth_client):
     _, task_id = await _create_task(auth_client)
@@ -53,12 +67,21 @@ async def test_pdf_visual_parse_v2_creates_visual_and_knowledge_blocks_without_q
         json={"mode": "auto", "enable_visual": True, "force_reparse": False},
     )
     assert parsed.status_code == 200, parsed.text
-    data = parsed.json()["data"]
+    task_data = parsed.json()["data"]
+    assert task_data["taskId"]
+    assert task_data["document_id"] == document["id"]
+    assert task_data["current_stage"] == "CREATED"
+
+    data = await _wait_parse_task(auth_client, task_data["taskId"])
     assert data["document_id"] == document["id"]
-    assert data["status"] == "COMPLETED"
-    assert data["page_count"] == 1
-    assert data["visual_block_count"] >= 2
-    assert data["knowledge_block_count"] >= 1
+    assert data["status"] == "SUCCEEDED"
+    assert data["progress_percent"] == 100
+    assert data["current_stage"] == "COMPLETED"
+    assert data["total_pages"] == 1
+    assert data["processed_pages"] == 1
+    assert data["metadata"]["page_count"] == 1
+    assert data["metadata"]["visual_block_count"] >= 2
+    assert data["metadata"]["knowledge_block_count"] >= 1
 
     visual = await auth_client.get(f"/api/source-documents/{document['id']}/visual-blocks")
     assert visual.status_code == 200, visual.text
@@ -82,10 +105,57 @@ async def test_pdf_visual_parse_v2_creates_visual_and_knowledge_blocks_without_q
         knowledge_count = await session.scalar(select(func.count()).select_from(DocumentKnowledgeBlock))
         after_candidates = await session.scalar(select(func.count()).select_from(GeneratedQuestionCandidate))
         after_questions = await session.scalar(select(func.count()).select_from(Question))
-    assert visual_count == data["visual_block_count"]
-    assert knowledge_count == data["knowledge_block_count"]
+    assert visual_count == data["metadata"]["visual_block_count"]
+    assert knowledge_count == data["metadata"]["knowledge_block_count"]
     assert after_candidates == before_candidates
     assert after_questions == before_questions
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_back_pages(auth_client, monkeypatch):
+    class FailingVisualProvider:
+        provider_name = "doubao"
+        model_name = "doubao-test"
+        prompt_version = "test"
+
+        async def understand_page(self, page):  # noqa: ANN001
+            raise ProviderResponseError("doubao visual provider failed: ReadTimeout")
+
+    monkeypatch.setattr(
+        "app.services.model_providers.provider_factory.create_visual_understanding_provider",
+        lambda: FailingVisualProvider(),
+    )
+    monkeypatch.setattr(
+        "app.services.visual_page_understanding_service.create_visual_understanding_provider",
+        lambda: FailingVisualProvider(),
+    )
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    parsed = await auth_client.post(
+        f"/api/source-documents/{document['id']}/parse-v2",
+        json={"mode": "auto", "enable_visual": True, "force_reparse": False},
+    )
+    assert parsed.status_code == 200, parsed.text
+    data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+    assert data["status"] == "SUCCEEDED"
+    assert data["metadata"]["page_count"] == 1
+    assert data["metadata"]["visual_block_count"] == 1
+    assert data["metadata"]["knowledge_block_count"] == 0
+
+    async with async_session_factory() as session:
+        visual_blocks = (
+            await session.scalars(
+                select(DocumentVisualBlock).where(DocumentVisualBlock.document_id == document["id"])
+            )
+        ).all()
+        assert len(visual_blocks) == 1
+        assert visual_blocks[0].status == "FAILED"
+        assert "ReadTimeout" in (visual_blocks[0].summary or "")
+
+    pages = await auth_client.get(f"/api/question-generation-tasks/{task_id}/documents/{document['id']}/pages")
+    assert pages.status_code == 200, pages.text
+    assert len(pages.json()["data"]) == 1
 
 
 @pytest.mark.asyncio
@@ -94,6 +164,8 @@ async def test_knowledge_block_can_be_confirmed_and_edited(auth_client):
     document = await _upload_pdf(auth_client, task_id)
     parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
     assert parsed.status_code == 200, parsed.text
+    task_data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+    assert task_data["status"] == "SUCCEEDED"
     blocks = (await auth_client.get(f"/api/source-documents/{document['id']}/knowledge-blocks")).json()["data"]["items"]
     block = blocks[0]
 
@@ -134,3 +206,26 @@ async def test_pdf_visual_parse_v2_guards_old_binary_and_image_question_apis(aut
 
     old_image = await auth_client.post("/api/question-candidates/generate/image", json={})
     assert old_image.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_marks_parse_task_failed_on_exception(auth_client, monkeypatch):
+    async def fail_parse_document(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ARG001
+        raise RuntimeError("simulated parse failure")
+
+    monkeypatch.setattr(PdfVisualParseV2Service, "parse_document", fail_parse_document)
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    assert parsed.status_code == 200, parsed.text
+    task_data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+    assert task_data["status"] == "FAILED"
+    assert task_data["current_stage"] == "FAILED"
+    assert "simulated parse failure" in task_data["error_message"]
+
+    async with async_session_factory() as session:
+        parse_task = await session.get(DocumentParseTask, task_data["taskId"])
+        assert parse_task is not None
+        assert parse_task.status == "FAILED"
+        assert "simulated parse failure" in (parse_task.error_message or "")

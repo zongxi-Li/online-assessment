@@ -53,6 +53,16 @@ def _normalize_text(text: str | None) -> str:
     return "\n".join(line.strip() for line in str(text or "").splitlines() if line.strip())
 
 
+def _error_message(exc: Exception | None) -> str:
+    if exc is None:
+        return "unknown error"
+    if isinstance(exc, httpx.HTTPStatusError):
+        response_text = exc.response.text[:500] if exc.response is not None else ""
+        return f"{type(exc).__name__}: HTTP {exc.response.status_code} {response_text}"
+    message = str(exc).strip()
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
+
+
 def _normalized_bbox_from_page(index: int) -> list[float]:
     top = min(0.12 + index * 0.08, 0.86)
     return [0.1, top, 0.9, min(top + 0.05, 0.96)]
@@ -275,7 +285,7 @@ class DoubaoVisualUnderstandingProvider:
         return f"{self.base_url}/v1/chat/completions"
 
     async def understand_page(self, page: DocumentPage) -> VisualPageResult:
-        prompt = self._build_prompt(page)
+        prompt = self._build_text_layer_prompt(page)
         request_payload = {
             "model": self.model_name,
             "messages": [
@@ -283,6 +293,7 @@ class DoubaoVisualUnderstandingProvider:
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.1,
+            "max_tokens": 2048,
             "response_format": {"type": "json_object"},
         }
         started_at = time.perf_counter()
@@ -310,10 +321,29 @@ class DoubaoVisualUnderstandingProvider:
                 return parse_visual_provider_json(content, provider=self.provider_name, model_name=self.model_name, metadata=metadata)
             except Exception as exc:  # noqa: BLE001 - retry boundary
                 last_error = exc
-        raise ProviderResponseError(f"doubao visual provider failed: {last_error}") from last_error
+        raise ProviderResponseError(f"doubao visual provider failed: {_error_message(last_error)}") from last_error
 
     def parse_model_output(self, raw_output: str) -> VisualPageResult:
         return parse_visual_provider_json(raw_output, provider=self.provider_name, model_name=self.model_name)
+
+    def _build_text_layer_prompt(self, page: DocumentPage) -> str:
+        text_layer = _normalize_text(page.raw_text or page.normalized_text)[:2500]
+        return (
+            "Extract reviewable visual structure and inspection knowledge drafts from the provided PDF text layer.\n"
+            "Output strict JSON only with keys: page_index, visual_blocks, knowledge_blocks.\n"
+            "Each visual block bbox must be normalized [x1,y1,x2,y2] within 0..1. Do not generate questions.\n"
+            "Keep output concise: at most 12 visual_blocks and at most 8 knowledge_blocks.\n"
+            "Only include useful inspection requirements; skip headers, footers, page numbers, and revision tables.\n"
+            "Example: {\"page_index\":1,\"visual_blocks\":[{\"block_type\":\"standard_text\","
+            "\"bbox\":[0.12,0.18,0.82,0.31],\"title\":\"Inspection requirement\","
+            "\"text\":\"Trim inspection requires no scatter opening and flat edge.\",\"confidence\":0.91,"
+            "\"relations\":[],\"quality_flags\":[]}],\"knowledge_blocks\":[{\"knowledge_type\":\"inspection_requirement\","
+            "\"subject\":\"trim area\",\"condition\":\"finished product inspection\","
+            "\"requirement\":\"no scatter opening and flat edge\",\"source_visual_block_indexes\":[0],"
+            "\"confidence\":0.88}]}\n"
+            f"Page number: {page.page_number}\n"
+            f"Text layer:\n{text_layer}"
+        )
 
     def _build_prompt(self, page: DocumentPage) -> str:
         return (

@@ -236,7 +236,7 @@
               <el-table-column label="操作" width="300" align="center">
                 <template #default="{ row }">
                   <el-button size="small" :icon="Refresh" :loading="parsingDocumentId === row.id" @click="parseTaskDocument(row)">解析</el-button>
-                  <el-button size="small" type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === row.id" @click="parseTaskDocumentV2(row)">视觉解析 V2</el-button>
+                  <el-button size="small" type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === row.id || (visualParseTask?.documentId === row.id && isVisualParseTaskRunning(visualParseTask))" @click="parseTaskDocumentV2(row)">视觉解析 V2</el-button>
                   <el-button size="small" :icon="View" @click="openDocumentPages(row)">结果</el-button>
                 </template>
               </el-table-column>
@@ -291,7 +291,7 @@
             </div>
             <template v-else>
               <div class="inline-actions">
-                <el-button type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === selectedDocument.id" @click="parseTaskDocumentV2(selectedDocument)">视觉解析 V2</el-button>
+                <el-button type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === selectedDocument.id || isVisualParseTaskRunning(visualParseTask)" @click="parseTaskDocumentV2(selectedDocument)">视觉解析 V2</el-button>
                 <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="loadVisualParseV2Results">
                   <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
                 </el-select>
@@ -305,6 +305,29 @@
                 <el-button type="success" :disabled="!pendingKnowledgeBlocks.length" @click="confirmAllPendingKnowledgeBlocks">确认全部待审核知识块</el-button>
                 <el-button type="warning" :disabled="!selectedKnowledgeBlockRows.length" @click="disableSelectedKnowledgeBlocks">批量禁用</el-button>
                 <el-button type="primary" :disabled="!confirmedKnowledgeBlocks.length" @click="generateCandidatesFromConfirmedBlocks">生成四选候选题</el-button>
+              </div>
+              <div v-if="visualParseTask" class="visual-parse-progress">
+                <div class="visual-parse-progress-head">
+                  <strong>{{ visualParseStageLabel }}</strong>
+                  <el-tag :type="parseTaskStatusTag(visualParseTask.status)">{{ visualParseTask.status }}</el-tag>
+                </div>
+                <el-progress :percentage="visualParsePercent" :status="visualParseProgressStatus" />
+                <div class="visual-parse-progress-meta">
+                  <span>页数 {{ visualParseProcessedPages }} / {{ visualParseTotalPages }}</span>
+                  <span>{{ visualParseTask.message || '-' }}</span>
+                </div>
+                <el-alert
+                  v-if="visualParseTask.status === 'FAILED'"
+                  type="error"
+                  show-icon
+                  :closable="false"
+                  :title="visualParseTask.errorMessage || visualParseTask.error_message || '视觉解析 V2 失败'"
+                >
+                  <template #default>
+                    <div>失败阶段：{{ visualParseStageLabel }}</div>
+                    <pre v-if="visualParseTask.metadata" class="visual-parse-error-meta">{{ JSON.stringify(visualParseTask.metadata, null, 2) }}</pre>
+                  </template>
+                </el-alert>
               </div>
               <div class="visual-v2-layout">
                 <div class="visual-v2-preview">
@@ -875,6 +898,7 @@ import {
   generateMissingQuestionGenerationTaskCandidates,
   generateQuestionGenerationTaskCandidates,
   generateFromDocuments,
+  getSourceDocumentParseTask,
   getQuestionGenerationTaskCoverage,
   getQuestionGenerationTask,
   getQuestionGenerationTaskDocumentPage,
@@ -950,6 +974,8 @@ const extractingKnowledge = ref(false)
 const confirmingKnowledge = ref(false)
 const parsingDocumentId = ref('')
 const parsingDocumentV2Id = ref('')
+const visualParseTask = ref(null)
+const visualParsePollingTimer = ref(null)
 const knowledgeEditVisible = ref(false)
 const knowledgeBlockEditVisible = ref(false)
 const splitVisible = ref(false)
@@ -1050,6 +1076,21 @@ const currentVisualPageStyle = computed(() => {
   const page = currentVisualPage.value
   if (!page?.width || !page?.height) return {}
   return { aspectRatio: `${page.width} / ${page.height}` }
+})
+const visualParsePercent = computed(() => Number(visualParseTask.value?.progressPercent ?? visualParseTask.value?.progress_percent ?? 0))
+const visualParseStageLabel = computed(() =>
+  visualParseTask.value?.currentStageLabel
+  || visualParseTask.value?.current_stage_label
+  || visualParseTask.value?.currentStage
+  || visualParseTask.value?.current_stage
+  || '-',
+)
+const visualParseProcessedPages = computed(() => Number(visualParseTask.value?.processedPages ?? visualParseTask.value?.processed_pages ?? 0))
+const visualParseTotalPages = computed(() => Number(visualParseTask.value?.totalPages ?? visualParseTask.value?.total_pages ?? 0))
+const visualParseProgressStatus = computed(() => {
+  if (visualParseTask.value?.status === 'SUCCEEDED') return 'success'
+  if (visualParseTask.value?.status === 'FAILED') return 'exception'
+  return undefined
 })
 const selectedVisualBlockStyle = computed(() => {
   const page = currentVisualPage.value
@@ -1183,6 +1224,13 @@ function clearCandidatePolling() {
   candidatePollingActive.value = false
 }
 
+function clearVisualParsePolling() {
+  if (visualParsePollingTimer.value) {
+    clearTimeout(visualParsePollingTimer.value)
+    visualParsePollingTimer.value = null
+  }
+}
+
 function startCandidatePolling() {
   clearCandidatePolling()
   candidatePollingActive.value = true
@@ -1228,6 +1276,13 @@ function documentStatusTag(status) {
   return 'info'
 }
 
+function parseTaskStatusTag(status) {
+  if (status === 'FAILED') return 'danger'
+  if (status === 'SUCCEEDED') return 'success'
+  if (['PENDING', 'RUNNING'].includes(status)) return 'warning'
+  return 'info'
+}
+
 function formatSize(value) {
   if (!value) return '0 B'
   if (value < 1024) return `${value} B`
@@ -1262,6 +1317,7 @@ function removeTaskFromView(taskId) {
 
 function resetTaskScopedState() {
   clearCandidatePolling()
+  clearVisualParsePolling()
   candidates.value = []
   coverageSummary.value = null
   coveragePoints.value = []
@@ -1276,6 +1332,7 @@ function resetTaskScopedState() {
   selectedCandidateRows.value = []
   selectedCoverageRows.value = []
   candidateKnowledgePointIds.value = []
+  visualParseTask.value = null
   knowledgeFilters.document_id = ''
   knowledgeFilters.status = ''
   knowledgeFilters.keyword = ''
@@ -1855,17 +1912,53 @@ async function parseTaskDocument(row) {
 }
 
 async function parseTaskDocumentV2(row) {
+  clearVisualParsePolling()
   parsingDocumentV2Id.value = row.id
   try {
     const res = await parseSourceDocumentV2(row.id, { mode: 'auto', enable_visual: true, force_reparse: false })
-    ElMessage.success(`视觉解析 V2 完成，知识块 ${res.data.knowledge_block_count || 0} 条`)
     selectedDocument.value = row
     detailTab.value = 'visualV2'
-    await loadTaskDocuments()
-    await loadVisualParseV2Results()
+    visualParseTask.value = res.data
+    ElMessage.success('视觉解析 V2 已启动')
+    startVisualParsePolling(res.data.taskId || res.data.task_id)
   } finally {
     parsingDocumentV2Id.value = ''
   }
+}
+
+function isVisualParseTaskRunning(task) {
+  return ['PENDING', 'RUNNING'].includes(task?.status)
+}
+
+function startVisualParsePolling(taskId) {
+  if (!taskId) return
+  clearVisualParsePolling()
+
+  const tick = async () => {
+    try {
+      const res = await getSourceDocumentParseTask(taskId)
+      visualParseTask.value = res.data
+      if (res.data.status === 'SUCCEEDED') {
+        clearVisualParsePolling()
+        ElMessage.success('视觉解析 V2 完成')
+        await loadTaskDocuments()
+        await loadVisualParseV2Results()
+        return
+      }
+      if (['FAILED', 'CANCELLED'].includes(res.data.status)) {
+        clearVisualParsePolling()
+        ElMessage.error(res.data.errorMessage || res.data.error_message || '视觉解析 V2 失败')
+        return
+      }
+      if (isVisualParseTaskRunning(res.data)) {
+        visualParsePollingTimer.value = setTimeout(tick, 1000)
+      }
+    } catch (error) {
+      clearVisualParsePolling()
+    }
+  }
+
+  visualParsePollingTimer.value = setTimeout(tick, 1000)
 }
 
 async function openDocumentPages(row) {
@@ -2161,6 +2254,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   clearCandidatePolling()
+  clearVisualParsePolling()
 })
 </script>
 
@@ -2324,6 +2418,40 @@ p{margin:6px 0 0;color:#606266}
 .candidate-counts{margin:10px 0 12px}
 .candidate-detail{padding:8px 4px 12px}
 .option-tag{margin:0 8px 8px 0}
+.visual-parse-progress{
+  margin:0 0 14px;
+  padding:12px 14px;
+  border:1px solid #e4e7ed;
+  border-radius:6px;
+  background:#fff;
+}
+.visual-parse-progress-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  margin-bottom:10px;
+}
+.visual-parse-progress-head strong{
+  min-width:0;
+  color:#303133;
+  font-size:14px;
+}
+.visual-parse-progress-meta{
+  display:flex;
+  justify-content:space-between;
+  gap:12px;
+  margin-top:8px;
+  color:#606266;
+  font-size:12px;
+}
+.visual-parse-error-meta{
+  max-height:120px;
+  overflow:auto;
+  margin:8px 0 0;
+  white-space:pre-wrap;
+  word-break:break-word;
+}
 .visual-v2-layout{display:grid;grid-template-columns:minmax(260px,420px) 1fr;gap:16px;align-items:start}
 .visual-v2-preview{min-height:320px;border:1px solid #dcdfe6;border-radius:4px;background:#f5f7fa;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:8px}
 .visual-v2-page-stage{position:relative;width:100%;max-height:640px;background:#fff}

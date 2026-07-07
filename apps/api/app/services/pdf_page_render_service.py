@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import HTTPException
@@ -39,6 +40,7 @@ class PdfPageRenderService:
         document: SourceDocument,
         *,
         force_reparse: bool = False,
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> list[DocumentPage]:
         if document.document_type != "PDF":
             raise HTTPException(status_code=422, detail="PDF 视觉解析 V2 仅支持 PDF 资料")
@@ -50,6 +52,8 @@ class PdfPageRenderService:
             )
         ).all()
         if existing and not force_reparse and all(page.rendered_image_key for page in existing):
+            if progress_callback:
+                await progress_callback(len(existing), len(existing))
             return list(existing)
 
         try:
@@ -103,6 +107,9 @@ class PdfPageRenderService:
                 }
                 page.metadata_json = _json_dumps(metadata)
                 rendered.append(page)
+                await db.flush()
+                if progress_callback:
+                    await progress_callback(page_number, pdf_doc.page_count)
             document.page_count = pdf_doc.page_count
             await db.flush()
             return rendered

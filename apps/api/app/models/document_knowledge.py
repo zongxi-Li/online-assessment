@@ -151,3 +151,27 @@ class DocumentKnowledgeBlock(TimestampMixin, TenantMixin, AuditMixin, Base):
     normalized_key: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
     cleaned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)
+
+
+class DocumentParseTask(TimestampMixin, TenantMixin, Base):
+    """Async PDF visual parse V2 progress task."""
+
+    __tablename__ = "document_parse_tasks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_documents.id"), index=True, nullable=False)
+    parse_type: Mapped[str] = mapped_column(String(50), default="PDF_VISUAL_PARSE_V2", index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="PENDING", index=True, nullable=False)
+    progress_percent: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    current_stage: Mapped[str] = mapped_column(String(60), default="CREATED", index=True, nullable=False)
+    current_stage_label: Mapped[str] = mapped_column(String(100), default="已创建解析任务", nullable=False)
+    total_pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    processed_pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_steps: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
+    current_step: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[str] = mapped_column("metadata", Text, default="{}", nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
