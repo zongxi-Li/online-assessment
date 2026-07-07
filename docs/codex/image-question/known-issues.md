@@ -20,6 +20,8 @@
 
 ## 阶段更新
 
+- 2026-07-07 PDF Visual Parse V2 Phase 4：未新增开放已知问题。真实模型 provider adapter 和 mock provider 已接入；真实 API 不可用或未配置 API Key 不阻塞 mock 测试。管理端 provider 展示留作后续 UI 稳定增强。
+
 - 2026-07-06 PDF Visual Parse V2 Phase 3：未新增开放已知问题。正式题发布追溯链路已完成，`question_source_traces` 保存候选题、knowledge block、visual blocks、source document、PDF 页码/bbox 与发布时证据快照；未恢复旧图片题 API 或旧二选一链路。
 
 - 2026-07-06 PDF Visual Parse V2 Phase 2：未新增开放已知问题。知识块清洗与四选候选题生成闭环已完成；生成入口只接受 `option_count=4` 和 `CONFIRMED` 知识块，只写 `generated_question_candidates`，未恢复旧图片题或旧二选一链路。

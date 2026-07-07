@@ -1,5 +1,26 @@
 # AI 图片题系统任务进度
 
+## 2026-07-07 PDF Visual Parse V2 Phase 4：真实模型 Provider 接入与质量验收
+
+- 状态：COMPLETED
+- 提交：本阶段提交
+- 迁移：无新增 Alembic 迁移
+- 完成内容：
+  - 新增 `apps/api/app/services/model_providers/`，包含 provider 抽象、mock provider、Doubao visual adapter、DeepSeek question/review adapter 和 factory。
+  - 新增配置项 `VISUAL_MODEL_*`、`QUESTION_MODEL_*`、`REVIEW_MODEL_*`，默认全部为 `mock`，真实 provider 需要显式配置 base url 和 API key。
+  - `VisualPageUnderstandingService` 改为 provider facade，mock 继续可用；Doubao adapter 负责 JSON 解析、schema 校验、bbox 归一化校验和空文本拒绝，不直接生成题。
+  - `KnowledgeBlockCandidateGenerationService` 改为通过 question provider 生成四选候选题；默认 mock，配置 DeepSeek 后走 DeepSeek adapter；仍只读取 `CONFIRMED document_knowledge_blocks`，只写 `generated_question_candidates`。
+  - 强化 knowledge block 候选题校验：四选项、题干非空、选项长度、重复、弱干扰项、题干泄露答案、source_knowledge_block_ids 和 CONFIRMED 来源约束。
+  - provider 失败、非法 JSON 或截断 JSON 进入失败候选题/失败分支，并写入 `validation_result` / `model_metadata`。
+  - 未恢复旧二选一、旧图片题 API 或旧图片审核页面；`option_count=2` / `optionCount=2` 继续拒绝。
+- 真实测试结果：
+  - `python -m compileall apps/api/app`：PASS
+  - `cd apps/api; ruff check app tests alembic`：PASS
+  - `cd apps/api; pytest -q tests/test_model_providers.py tests/test_pdf_visual_parse_v2.py tests/test_knowledge_block_cleaning.py tests/test_generate_from_knowledge_blocks.py tests/test_question_source_trace_publish.py tests/test_phase4_review_publish_coverage.py`：25 passed, 1 skipped
+  - `cd apps/api; pytest -q`：144 passed, 1 skipped
+  - `cd apps/admin; npm run build`：PASS，存在既有 Rollup 注释和 chunk size 警告
+  - 旧链路防复活扫描：PASS，仅命中文档历史、保护性测试和 `option_count=4` 普通候选题逻辑；未发现旧服务 import、旧图片题 API 注册或二选一成功生成逻辑
+- 已知问题：本次未新增开放已知问题。管理端本轮未强行修改 V2 表格，provider/model/prompt/failure 已写入后端 metadata，后续可在 UI 中稳定展示。
 ## 2026-07-06 PDF Visual Parse V2 Phase 3：正式题发布追溯与证据链闭环
 
 - 状态：COMPLETED

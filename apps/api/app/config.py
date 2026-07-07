@@ -1,4 +1,4 @@
-"""应用配置 - 使用 pydantic-settings 管理环境变量"""
+"""Application settings."""
 
 from functools import lru_cache
 
@@ -12,7 +12,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # 应用
+    # Application
     APP_ENV: str = "dev"
     APP_NAME: str = "smart-exam-platform"
     APP_HOST: str = "0.0.0.0"
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     APP_SECRET_KEY: str = "change-me-in-production"
     CORS_ALLOWED_ORIGINS: str = "http://localhost,http://localhost:5173,http://127.0.0.1,http://127.0.0.1:5173"
 
-    # 数据库
+    # Database
     DATABASE_URL: str = "postgresql+psycopg://smartexam:smartexam@localhost:5432/smartexam"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
@@ -43,11 +43,11 @@ class Settings(BaseSettings):
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    # 微信
+    # WeChat
     WECHAT_APP_ID: str = ""
     WECHAT_APP_SECRET: str = ""
 
-    # AI 模型网关
+    # AI model gateway
     MODEL_GATEWAY_URL: str = ""
     MODEL_GATEWAY_TOKEN: str = ""
     DEFAULT_CHAT_MODEL: str = "mock-gpt-4"
@@ -56,8 +56,28 @@ class Settings(BaseSettings):
     DEFAULT_EMBEDDING_MODEL: str = "mock-embedding"
     AI_BUDGET_DAILY: float = 100.0
     AI_REQUEST_TIMEOUT: int = 60
+    VISUAL_MODEL_PROVIDER: str = "mock"
+    VISUAL_MODEL_BASE_URL: str = ""
+    VISUAL_MODEL_API_KEY: str = ""
+    VISUAL_MODEL_NAME: str = "doubao-seed-2-1-turbo-260628"
+    VISUAL_MODEL_TIMEOUT_SECONDS: int = 60
+    VISUAL_MODEL_MAX_RETRIES: int = 2
 
-    # 文件
+    QUESTION_MODEL_PROVIDER: str = "mock"
+    QUESTION_MODEL_BASE_URL: str = "https://api.deepseek.com"
+    QUESTION_MODEL_API_KEY: str = ""
+    QUESTION_MODEL_NAME: str = "deepseek-chat"
+    QUESTION_MODEL_TIMEOUT_SECONDS: int = 60
+    QUESTION_MODEL_MAX_RETRIES: int = 2
+
+    REVIEW_MODEL_PROVIDER: str = "mock"
+    REVIEW_MODEL_BASE_URL: str = "https://api.deepseek.com"
+    REVIEW_MODEL_API_KEY: str = ""
+    REVIEW_MODEL_NAME: str = "deepseek-chat"
+    REVIEW_MODEL_TIMEOUT_SECONDS: int = 60
+    REVIEW_MODEL_MAX_RETRIES: int = 2
+
+    # Files
     FILE_MAX_SIZE_MB: int = 100
     PDF_PARSE_MODE: str = "auto"  # auto/text/ocr
     PDF_OCR_SCALE: float = 2.5
@@ -65,19 +85,18 @@ class Settings(BaseSettings):
     DOCUMENT_IMAGE_RENDER_DPI: int = 220
     DOCUMENT_IMAGE_MAX_PAGES: int = 300
     DOCUMENT_IMAGE_MAX_PIXELS: int = 25_000_000
-
-    # 考试
+    # Exam
     EXAM_SAVE_INTERVAL_SECONDS: int = 5
 
-    # 审计
+    # Audit
     AUDIT_RETENTION_DAYS: int = 365
 
-    # 首个系统管理员仅由 CLI 初始化，禁止提供弱默认值
+    # Initial admin is created only by CLI; no weak default credentials.
     INITIAL_ADMIN_USERNAME: str = ""
     INITIAL_ADMIN_PHONE: str = ""
     INITIAL_ADMIN_PASSWORD: str = ""
 
-    # 监控
+    # Observability
     SENTRY_DSN: str = ""
     OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
 

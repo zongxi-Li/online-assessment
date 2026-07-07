@@ -85,10 +85,12 @@ class PdfVisualParseV2Service:
             task.stage = "visual_v2_knowledge_assembly"
             task.progress = 75
             await db.flush()
+            pages_by_id = {page.id: page for page in pages}
             blocks_by_page: dict[str, list[DocumentVisualBlock]] = {}
             for block in visual_blocks:
                 blocks_by_page.setdefault(block.page_id, []).append(block)
             for page_blocks in blocks_by_page.values():
+                page = pages_by_id.get(page_blocks[0].page_id)
                 existing_knowledge = (
                     await db.scalars(
                         select(DocumentKnowledgeBlock).where(
@@ -101,7 +103,12 @@ class PdfVisualParseV2Service:
                 if existing_knowledge and not force_reparse:
                     knowledge_blocks.extend(existing_knowledge)
                     continue
-                assembled = self.assembler.assemble_page_blocks(page_blocks, user_id=user_id)
+                provider_assembled = self.understanding.knowledge_blocks_from_last_result(
+                    page,
+                    page_blocks,
+                    user_id=user_id,
+                ) if page is not None else []
+                assembled = provider_assembled or self.assembler.assemble_page_blocks(page_blocks, user_id=user_id)
                 db.add_all(assembled)
                 knowledge_blocks.extend(assembled)
                 await db.flush()

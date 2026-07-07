@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import UTC, datetime
@@ -14,9 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document_knowledge import DocumentKnowledgeBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
+from app.services.model_providers.base import GeneratedQuestionDraft, ProviderResponseError
+from app.services.model_providers.provider_factory import create_question_generation_provider
 
-PROMPT_VERSION = "knowledge-block-candidate-v1"
-VALIDATOR_VERSION = "knowledge-block-validator-v1"
+PROMPT_VERSION = "knowledge-block-candidate-v2"
+VALIDATOR_VERSION = "knowledge-block-validator-v2"
 
 
 def json_dumps(value: Any) -> str:
@@ -33,7 +36,7 @@ def json_loads(value: str | None, default: Any) -> Any:
 
 
 def normalize_text(value: str | None) -> str:
-    return re.sub(r"[\s\t\r\n,，。；;：:\-—_()（）\[\]【】]+", "", str(value or "").lower())
+    return re.sub(r"[\s\t\r\n,，。；;:：\-—_()（）\[\]【】]+", "", str(value or "").lower())
 
 
 def issue(code: str, field: str, reason: str) -> dict[str, Any]:
@@ -41,29 +44,31 @@ def issue(code: str, field: str, reason: str) -> dict[str, Any]:
 
 
 def candidate_hash(payload: dict[str, Any]) -> str:
-    import hashlib
-
     text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def compact_label(value: str | None, *, fallback: str) -> str:
-    text = re.sub(r"\s+", "", str(value or "").strip(" ；;。"))
+def compact_label(value: str | None, *, fallback: str, max_len: int = 40) -> str:
+    text = re.sub(r"\s+", "", str(value or "").strip(" ，,。；;"))
     if not text:
         return fallback
-    if "；" in text:
-        text = text.split("；", 1)[0]
-    if ";" in text:
-        text = text.split(";", 1)[0]
-    if "，" in text and len(text) > 16:
-        text = text.split("，", 1)[0]
-    if "," in text and len(text) > 16:
-        text = text.split(",", 1)[0]
-    return text[:24]
+    for sep in ("；", ";", "，", ","):
+        if sep in text and len(text) > 16:
+            text = text.split(sep, 1)[0]
+    return text[:max_len]
 
 
 class WeakQuestionValidator:
-    blocked_terms = ("允许断线", "允许松线", "允许散口", "允许破损", "无需检查", "不用检查", "可以忽略", "无要求")
+    blocked_terms = (
+        "允许断线",
+        "允许松线",
+        "允许散口",
+        "允许破损",
+        "无需检查",
+        "不用检查",
+        "可以忽略",
+        "无要求",
+    )
 
     def validate(self, payload: dict[str, Any], block_by_id: dict[str, DocumentKnowledgeBlock]) -> list[dict[str, Any]]:
         issues: list[dict[str, Any]] = []
@@ -79,16 +84,22 @@ class SourceGroundingValidator:
         evidence = payload.get("sourceEvidence") or []
         evidence_by_block = {item.get("knowledgeBlockId"): item for item in evidence}
         issues: list[dict[str, Any]] = []
+        for block_id in payload.get("knowledgeBlockIds", []):
+            block = block_by_id.get(block_id)
+            if not block:
+                issues.append(issue("SOURCE_KNOWLEDGE_BLOCK_NOT_FOUND", "knowledgeBlockIds", "来源知识块不存在"))
+                continue
+            if block.status != "CONFIRMED":
+                issues.append(issue("SOURCE_KNOWLEDGE_BLOCK_NOT_CONFIRMED", "knowledgeBlockIds", "来源知识块必须是 CONFIRMED"))
+            item = evidence_by_block.get(block_id)
+            if not item or not (item.get("sourceText") or item.get("standard")):
+                issues.append(issue("SOURCE_GROUNDING_MISSING", f"sourceEvidence.{block_id}", "缺少来源依据"))
         for option in payload.get("options", []):
             if option.get("correct") is not True:
                 continue
             block_id = option.get("knowledgeBlockId")
-            block = block_by_id.get(block_id)
-            item = evidence_by_block.get(block_id)
-            if not block or not item:
-                issues.append(issue("SOURCE_GROUNDING_MISSING", f"options.{option.get('key')}", "正确答案缺少来源依据"))
-            elif not (item.get("sourceText") or item.get("standard")):
-                issues.append(issue("SOURCE_GROUNDING_MISSING", f"sourceEvidence.{block_id}", "来源依据缺少标准文本"))
+            if not block_id or block_id not in block_by_id:
+                issues.append(issue("CORRECT_ANSWER_SOURCE_MISSING", f"options.{option.get('key')}", "正确答案没有来源知识块"))
         return issues
 
 
@@ -96,30 +107,48 @@ class OptionQualityValidator:
     def validate(self, payload: dict[str, Any], block_by_id: dict[str, DocumentKnowledgeBlock]) -> list[dict[str, Any]]:
         options = payload.get("options") or []
         issues: list[dict[str, Any]] = []
-        if [item.get("key") for item in options] != ["A", "B", "C", "D"]:
+        if payload.get("optionCount") != 4 or [item.get("key") for item in options] != ["A", "B", "C", "D"]:
             issues.append(issue("OPTION_COUNT_INVALID", "options", "候选题必须是 A/B/C/D 四个选项"))
         stem_norm = normalize_text(payload.get("stem"))
-        type_markers: set[str] = set()
+        if not stem_norm:
+            issues.append(issue("QUESTION_TEXT_EMPTY", "stem", "题干不能为空"))
+        elif len(stem_norm) > 100:
+            issues.append(issue("QUESTION_TEXT_TOO_LONG", "stem", "题干长度不得超过 100 个中文字符"))
+
         seen: set[str] = set()
+        type_markers: set[str] = set()
+        correct_options = [option for option in options if option.get("correct")]
         for option in options:
             text = str(option.get("content") or "").strip()
             norm = normalize_text(text)
-            if len(norm) < 2:
+            if len(norm) < 4:
                 issues.append(issue("OPTION_TOO_SHORT", f"options.{option.get('key')}", "选项过短"))
+            if len(norm) > 40:
+                issues.append(issue("OPTION_TOO_LONG", f"options.{option.get('key')}", "选项长度建议控制在 4 到 40 个中文字符"))
             if norm in seen:
                 issues.append(issue("OPTION_DUPLICATE", f"options.{option.get('key')}", "选项重复"))
             seen.add(norm)
             if norm and norm in stem_norm:
                 issues.append(issue("OPTION_COPIES_STEM", f"options.{option.get('key')}", "选项复制题干内容"))
+            for block in block_by_id.values():
+                source_norm = normalize_text(block.source_text)
+                if norm and source_norm and norm == source_norm and len(source_norm) > 40:
+                    issues.append(issue("OPTION_COPIES_SOURCE_TEXT", f"options.{option.get('key')}", "选项不得整句复制 source_text"))
             type_markers.add(self._option_type(text))
+
         if len(type_markers - {"generic"}) > 1:
             issues.append(issue("OPTION_TYPE_MISMATCH", "options", "选项类型不一致"))
+        if len(correct_options) == 1 and len(options) == 4:
+            correct_len = len(normalize_text(correct_options[0].get("content")))
+            wrong_lengths = [len(normalize_text(option.get("content"))) for option in options if not option.get("correct")]
+            if wrong_lengths and correct_len > max(wrong_lengths) * 2 and correct_len - max(wrong_lengths) > 8:
+                issues.append(issue("CORRECT_OPTION_LENGTH_BIAS", "options", "正确选项不得明显比错误选项长很多"))
         return issues
 
     def _option_type(self, text: str) -> str:
         if re.search(r"\d", text):
             return "numeric"
-        if any(token in text for token in ("无", "不", "平", "顺", "正确", "良好", "完整")):
+        if any(token in text for token in ("无", "不", "正确", "完整", "平整", "顺直", "洁净", "符合")):
             return "standard"
         if any(token in text for token in ("检查", "检验", "复核", "测量")):
             return "action"
@@ -131,8 +160,10 @@ class KnowledgeBlockGroundingValidator:
         issues: list[dict[str, Any]] = []
         stem_norm = normalize_text(payload.get("stem"))
         correct_options = [option for option in payload.get("options", []) if option.get("correct")]
-        if not correct_options:
-            issues.append(issue("ANSWER_MISSING", "correctAnswers", "缺少正确答案"))
+        if len(correct_options) != 1:
+            issues.append(issue("ANSWER_COUNT_INVALID", "correctAnswers", "正确答案必须唯一"))
+        if not payload.get("knowledgeBlockIds"):
+            issues.append(issue("SOURCE_KNOWLEDGE_BLOCK_IDS_MISSING", "knowledgeBlockIds", "必须包含来源知识块 ID"))
         for option in correct_options:
             block = block_by_id.get(option.get("knowledgeBlockId"))
             if not block or block.status != "CONFIRMED":
@@ -171,6 +202,7 @@ class KnowledgeBlockCandidateValidationService:
 class KnowledgeBlockCandidateGenerationService:
     def __init__(self) -> None:
         self.validator = KnowledgeBlockCandidateValidationService()
+        self.provider = create_question_generation_provider()
 
     async def generate_for_task(
         self,
@@ -193,46 +225,42 @@ class KnowledgeBlockCandidateGenerationService:
         task.stage = "knowledge_block_candidate_generation"
         task.error_message = None
         await db.flush()
-        for block in blocks[:max_candidates]:
-            payload = self._payload_from_block(block, blocks)
-            validation = self.validator.validate(payload, [block])
-            candidate = GeneratedQuestionCandidate(
-                tenant_id=task.tenant_id,
-                generation_task_id=task.id,
-                source_document_id=None,
-                question_type=payload["questionType"],
-                stem=payload["stem"],
-                options=json_dumps(payload["options"]),
-                correct_answers=json_dumps(payload["correctAnswers"]),
-                status="PENDING_REVIEW" if validation["passed"] else "FAILED",
-                validation_status="PASSED" if validation["passed"] else "FAILED",
-                validation_result=json_dumps({"knowledgeBlockValidation": validation}),
-                generation_attempts=1,
-                knowledge_point_ids="[]",
-                source_evidence=json_dumps(payload["sourceEvidence"]),
-                generation_prompt_version=PROMPT_VERSION,
-                review_prompt_version=VALIDATOR_VERSION,
-                model_metadata=json_dumps(
-                    {
-                        "provider": "mock",
-                        "source": "document_knowledge_blocks",
-                        "knowledgeBlockIds": [block.id],
-                        "optionCount": 4,
-                    }
-                ),
-                generated_at=datetime.now(UTC),
-                validated_at=datetime.now(UTC),
-                content_hash=candidate_hash(payload),
-                validated_content_hash=candidate_hash(payload) if validation["passed"] else None,
-                created_by=user_id,
-            )
+
+        try:
+            generation = await self.provider.generate_questions(blocks, option_count=option_count, max_candidates=max_candidates)
+            drafts = generation.questions
+            provider_metadata = generation.metadata.model_dump() if generation.metadata else {}
+        except ProviderResponseError as exc:
+            drafts = []
+            provider_metadata = {
+                "provider": getattr(self.provider, "provider_name", "unknown"),
+                "model_name": getattr(self.provider, "model_name", "unknown"),
+                "prompt_version": getattr(self.provider, "prompt_version", PROMPT_VERSION),
+                "error": str(exc),
+            }
+
+        if not drafts:
+            failure_payload = self._failure_payload(blocks[0], str(provider_metadata.get("error") or "provider returned no questions"))
+            candidate = self._candidate_from_payload(task, user_id, failure_payload, {"passed": False, "issues": [issue("PROVIDER_FAILED", "provider", failure_payload["stem"])]}, provider_metadata)
             db.add(candidate)
             created.append(candidate)
             await db.flush()
+        else:
+            block_by_id = {block.id: block for block in blocks}
+            for draft in drafts[:max_candidates]:
+                payload = self._payload_from_draft(draft, block_by_id)
+                validation_blocks = [block_by_id[block_id] for block_id in payload["knowledgeBlockIds"] if block_id in block_by_id]
+                validation = self.validator.validate(payload, validation_blocks)
+                candidate = self._candidate_from_payload(task, user_id, payload, validation, provider_metadata)
+                db.add(candidate)
+                created.append(candidate)
+                await db.flush()
+
         await self._recalculate_counts(db, task)
-        task.status = "PENDING_REVIEW" if created else "FAILED"
-        task.stage = "pending_manual_review" if created else "knowledge_block_candidate_generation_failed"
-        task.error_message = None if created else "未能从已确认知识块生成候选题"
+        passed = [candidate for candidate in created if candidate.validation_status == "PASSED"]
+        task.status = "PENDING_REVIEW" if passed else "FAILED"
+        task.stage = "pending_manual_review" if passed else "knowledge_block_candidate_generation_failed"
+        task.error_message = None if passed else "未能从已确认知识块生成可审核候选题"
         return created
 
     async def _load_blocks(
@@ -259,65 +287,102 @@ class KnowledgeBlockCandidateGenerationService:
         ).all()
         if len(rows) != len(set(knowledge_block_ids)):
             raise HTTPException(status_code=422, detail="指定知识块必须全部属于当前任务资料")
-        invalid = [row.id for row in rows if row.status != "CONFIRMED"]
-        if invalid:
+        if any(row.status != "CONFIRMED" for row in rows):
             raise HTTPException(status_code=422, detail="只能使用已确认知识块生成候选题")
         return list(rows)
 
-    def _payload_from_block(self, block: DocumentKnowledgeBlock, peers: list[DocumentKnowledgeBlock]) -> dict[str, Any]:
-        correct = compact_label(block.standard or block.source_text, fallback="标准要求")
-        distractors = self._distractors(correct, block, peers)
+    def _candidate_from_payload(
+        self,
+        task: QuestionGenerationTask,
+        user_id: str,
+        payload: dict[str, Any],
+        validation: dict[str, Any],
+        provider_metadata: dict[str, Any],
+    ) -> GeneratedQuestionCandidate:
+        metadata = {
+            **provider_metadata,
+            "provider": provider_metadata.get("provider") or getattr(self.provider, "provider_name", "mock"),
+            "source": "document_knowledge_blocks",
+            "knowledgeBlockIds": payload.get("knowledgeBlockIds", []),
+            "optionCount": 4,
+        }
+        passed = validation["passed"]
+        payload_hash = candidate_hash(payload)
+        return GeneratedQuestionCandidate(
+            tenant_id=task.tenant_id,
+            generation_task_id=task.id,
+            source_document_id=None,
+            question_type=payload["questionType"],
+            stem=payload["stem"],
+            options=json_dumps(payload["options"]),
+            correct_answers=json_dumps(payload["correctAnswers"]),
+            status="PENDING_REVIEW" if passed else "FAILED",
+            validation_status="PASSED" if passed else "FAILED",
+            validation_result=json_dumps({"knowledgeBlockValidation": validation}),
+            generation_attempts=1,
+            knowledge_point_ids="[]",
+            source_evidence=json_dumps(payload["sourceEvidence"]),
+            generation_prompt_version=metadata.get("prompt_version") or PROMPT_VERSION,
+            review_prompt_version=VALIDATOR_VERSION,
+            model_metadata=json_dumps(metadata),
+            generated_at=datetime.now(UTC),
+            validated_at=datetime.now(UTC),
+            content_hash=payload_hash,
+            validated_content_hash=payload_hash if passed else None,
+            created_by=user_id,
+        )
+
+    def _payload_from_draft(self, draft: GeneratedQuestionDraft, block_by_id: dict[str, DocumentKnowledgeBlock]) -> dict[str, Any]:
+        source_ids = [str(item) for item in draft.source_knowledge_block_ids]
+        correct_key = draft.correct_option_key.upper()
         options = [
-            {"key": "A", "content": correct, "correct": True, "knowledgeBlockId": block.id},
-            {"key": "B", "content": distractors[0], "correct": False, "knowledgeBlockId": None},
-            {"key": "C", "content": distractors[1], "correct": False, "knowledgeBlockId": None},
-            {"key": "D", "content": distractors[2], "correct": False, "knowledgeBlockId": None},
+            {
+                "key": option["key"],
+                "content": option["text"],
+                "correct": option["key"] == correct_key,
+                "knowledgeBlockId": source_ids[0] if option["key"] == correct_key and source_ids else None,
+            }
+            for option in draft.options
         ]
-        stem = self._stem(block)
         return {
             "questionType": "SINGLE_CHOICE",
-            "stem": stem,
+            "stem": draft.question_text,
+            "optionCount": draft.option_count,
             "options": options,
-            "correctAnswers": ["A"],
-            "knowledgeBlockIds": [block.id],
-            "sourceEvidence": [
-                {
-                    "knowledgeBlockId": block.id,
-                    "sourceText": block.source_text,
-                    "standard": block.standard,
-                    "documentId": block.document_id,
-                    "pageId": block.page_id,
-                    "sourcePage": block.page_number,
-                    "sourceBlockIds": json_loads(block.source_block_ids_json, []),
-                }
-            ],
+            "correctAnswers": [correct_key],
+            "knowledgeBlockIds": source_ids,
+            "sourceEvidence": [self._evidence_for_block(block_by_id[block_id]) for block_id in source_ids if block_id in block_by_id],
+            "analysis": draft.explanation,
+            "qualityScore": draft.quality_score,
+            "riskFlags": draft.risk_flags,
         }
 
-    def _stem(self, block: DocumentKnowledgeBlock) -> str:
-        obj = compact_label(block.inspection_object or "该检验对象", fallback="该检验对象")
-        action = compact_label(block.inspection_action or "检验", fallback="检验")
-        return f"{obj}在{action}时应符合哪项要求？"
+    def _failure_payload(self, block: DocumentKnowledgeBlock, reason: str) -> dict[str, Any]:
+        return {
+            "questionType": "SINGLE_CHOICE",
+            "stem": reason,
+            "optionCount": 4,
+            "options": [
+                {"key": "A", "content": "生成失败", "correct": True, "knowledgeBlockId": block.id},
+                {"key": "B", "content": "无有效输出", "correct": False, "knowledgeBlockId": None},
+                {"key": "C", "content": "结构不合法", "correct": False, "knowledgeBlockId": None},
+                {"key": "D", "content": "需要重试", "correct": False, "knowledgeBlockId": None},
+            ],
+            "correctAnswers": ["A"],
+            "knowledgeBlockIds": [block.id],
+            "sourceEvidence": [self._evidence_for_block(block)],
+        }
 
-    def _distractors(self, correct: str, block: DocumentKnowledgeBlock, peers: list[DocumentKnowledgeBlock]) -> list[str]:
-        used = {normalize_text(correct)}
-        distractors: list[str] = []
-        for peer in peers:
-            if peer.id == block.id:
-                continue
-            text = compact_label(peer.standard or peer.source_text, fallback="相邻标准")
-            if normalize_text(text) not in used:
-                distractors.append(text)
-                used.add(normalize_text(text))
-            if len(distractors) >= 3:
-                return distractors
-        templates = ["边位平整", "线路顺直", "表面洁净", "位置正确", "尺寸符合", "无明显变形"]
-        for text in templates:
-            if normalize_text(text) not in used:
-                distractors.append(text)
-                used.add(normalize_text(text))
-            if len(distractors) >= 3:
-                return distractors
-        return distractors[:3]
+    def _evidence_for_block(self, block: DocumentKnowledgeBlock) -> dict[str, Any]:
+        return {
+            "knowledgeBlockId": block.id,
+            "sourceText": block.source_text,
+            "standard": block.standard,
+            "documentId": block.document_id,
+            "pageId": block.page_id,
+            "sourcePage": block.page_number,
+            "sourceBlockIds": json_loads(block.source_block_ids_json, []),
+        }
 
     async def _recalculate_counts(self, db: AsyncSession, task: QuestionGenerationTask) -> None:
         total = await db.scalar(
