@@ -52,6 +52,8 @@ export const listQuestionGenerationTaskDocumentPages = (taskId, documentId) => r
 export const getQuestionGenerationTaskDocumentPage = (taskId, documentId, pageId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages/${pageId}`)
 export const parseSourceDocumentV2 = (documentId, data = {}) => request.post(`/source-documents/${documentId}/parse-v2`, data)
 export const getSourceDocumentParseTask = (taskId) => request.get(`/source-documents/parse-tasks/${taskId}`)
+export const extractSourceDocumentImageAssets = (documentId, data = {}) => request.post(`/source-documents/${documentId}/image-assets/extract`, data, { timeout: 120000 })
+export const listSourceDocumentImageAssets = (documentId, params) => request.get(`/source-documents/${documentId}/image-assets`, { params })
 export const listSourceDocumentVisualBlocks = (documentId, params) => request.get(`/source-documents/${documentId}/visual-blocks`, { params })
 export const listSourceDocumentKnowledgeBlocks = (documentId, params) => request.get(`/source-documents/${documentId}/knowledge-blocks`, { params })
 export const updateKnowledgeBlock = (blockId, data) => request.patch(`/knowledge-blocks/${blockId}`, data)

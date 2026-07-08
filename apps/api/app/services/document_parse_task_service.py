@@ -20,7 +20,7 @@ from app.services.pdf_visual_parse_v2_service import PdfVisualParseV2Service, js
 
 logger = logging.getLogger(__name__)
 
-TERMINAL_PARSE_TASK_STATUSES = {"SUCCEEDED", "FAILED", "CANCELLED"}
+TERMINAL_PARSE_TASK_STATUSES = {"SUCCEEDED", "PARTIAL_SUCCEEDED", "FAILED", "CANCELLED"}
 
 STAGE_STEPS = {
     "CREATED": 1,

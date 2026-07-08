@@ -233,9 +233,8 @@
               </el-table-column>
               <el-table-column prop="page_count" label="页数" width="80" />
               <el-table-column prop="error_message" label="失败原因" min-width="160" show-overflow-tooltip />
-              <el-table-column label="操作" width="300" align="center">
+              <el-table-column label="操作" width="250" align="center">
                 <template #default="{ row }">
-                  <el-button size="small" :icon="Refresh" :loading="parsingDocumentId === row.id" @click="parseTaskDocument(row)">解析</el-button>
                   <el-button size="small" type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === row.id || (visualParseTask?.documentId === row.id && isVisualParseTaskRunning(visualParseTask))" @click="parseTaskDocumentV2(row)">视觉解析 V2</el-button>
                   <el-button size="small" :icon="View" @click="openDocumentPages(row)">结果</el-button>
                 </template>
@@ -292,6 +291,8 @@
             <template v-else>
               <div class="inline-actions">
                 <el-button type="primary" :icon="DataAnalysis" :loading="parsingDocumentV2Id === selectedDocument.id || isVisualParseTaskRunning(visualParseTask)" @click="parseTaskDocumentV2(selectedDocument)">视觉解析 V2</el-button>
+                <el-button :icon="Refresh" :disabled="isVisualParseTaskRunning(visualParseTask)" @click="parseTaskDocumentV2(selectedDocument)">重新解析失败页</el-button>
+                <el-button type="warning" :disabled="isVisualParseTaskRunning(visualParseTask)" @click="parseTaskDocumentV2(selectedDocument, true)">强制重跑 V2</el-button>
                 <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="loadVisualParseV2Results">
                   <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
                 </el-select>
@@ -301,6 +302,7 @@
                   <el-option label="失败" value="FAILED" />
                 </el-select>
                 <el-button :icon="Refresh" :loading="loadingVisualBlocks || loadingKnowledgeBlocks" @click="loadVisualParseV2Results">刷新</el-button>
+                <el-button :icon="Picture" :loading="extractingImageAssets" @click="extractSelectedDocumentImageAssets(false)">提取 PDF 原图</el-button>
                 <el-button :icon="MagicStick" :loading="cleaningKnowledgeBlocks" @click="cleanSelectedDocumentKnowledgeBlocks">清洗知识块</el-button>
                 <el-button type="success" :disabled="!pendingKnowledgeBlocks.length" @click="confirmAllPendingKnowledgeBlocks">确认全部待审核知识块</el-button>
                 <el-button type="warning" :disabled="!selectedKnowledgeBlockRows.length" @click="disableSelectedKnowledgeBlocks">批量禁用</el-button>
@@ -317,11 +319,11 @@
                   <span>{{ visualParseTask.message || '-' }}</span>
                 </div>
                 <el-alert
-                  v-if="visualParseTask.status === 'FAILED'"
-                  type="error"
+                  v-if="['FAILED', 'PARTIAL_SUCCEEDED'].includes(visualParseTask.status)"
+                  :type="visualParseTask.status === 'FAILED' ? 'error' : 'warning'"
                   show-icon
                   :closable="false"
-                  :title="visualParseTask.errorMessage || visualParseTask.error_message || '视觉解析 V2 失败'"
+                  :title="visualParseTask.errorMessage || visualParseTask.error_message || (visualParseTask.status === 'PARTIAL_SUCCEEDED' ? '部分页面解析失败，知识块可能不完整' : '视觉解析 V2 失败')"
                 >
                   <template #default>
                     <div>失败阶段：{{ visualParseStageLabel }}</div>
@@ -338,6 +340,32 @@
                   <el-empty v-else description="暂无页面预览" />
                 </div>
                 <div class="visual-v2-side">
+                  <div class="section-title">PDF 原图资产</div>
+                  <el-table v-loading="loadingImageAssets" :data="currentPageImageAssets" border height="220">
+                    <el-table-column label="预览" width="92">
+                      <template #default="{ row }">
+                        <el-image
+                          class="source-image-thumb"
+                          :src="row.imageUrl || row.image_url"
+                          fit="cover"
+                          :preview-src-list="[row.imageUrl || row.image_url]"
+                          preview-teleported
+                        />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="页码" width="90">
+                      <template #default="{ row }">{{ (row.pageNumbers || row.page_numbers || []).join(', ') || '-' }}</template>
+                    </el-table-column>
+                    <el-table-column label="尺寸" width="110">
+                      <template #default="{ row }">{{ row.width || '-' }} × {{ row.height || '-' }}</template>
+                    </el-table-column>
+                    <el-table-column label="大小" width="100">
+                      <template #default="{ row }">{{ formatSize(row.fileSize || row.file_size) }}</template>
+                    </el-table-column>
+                    <el-table-column label="状态" width="120">
+                      <template #default="{ row }"><el-tag>{{ row.reviewStatus || row.review_status }}</el-tag></template>
+                    </el-table-column>
+                  </el-table>
                   <div class="section-title">Visual Blocks</div>
                   <el-table v-loading="loadingVisualBlocks" :data="visualBlocks" border height="260" @row-click="row => selectedVisualBlock = row">
                     <el-table-column prop="page_number" label="页" width="60" />
@@ -852,7 +880,7 @@
         type="info"
         :closable="false"
         show-icon
-        title="选择资料后会关联到当前 AI 出题任务，无需重复上传文件。关联后仍需点击解析。"
+        title="选择资料后会关联到当前 AI 出题任务，无需重复上传文件。关联后仍需点击视觉解析 V2。"
       />
       <el-table class="attach-document-table" :data="attachableDocuments" border>
         <el-table-column prop="title" label="资料名称" min-width="180" show-overflow-tooltip />
@@ -875,7 +903,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { Check, CircleClose, DataAnalysis, Delete, Edit, MagicStick, Plus, Refresh, Upload, View } from '@element-plus/icons-vue'
+import { Check, CircleClose, DataAnalysis, Delete, Edit, MagicStick, Picture, Plus, Refresh, Upload, View } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
@@ -892,6 +920,7 @@ import {
   deleteQuestionGenerationTaskKnowledgePoint,
   disableQuestionGenerationTaskKnowledgePoint,
   editQuestionGenerationTaskCandidate,
+  extractSourceDocumentImageAssets,
   extractQuestionGenerationTaskKnowledgePoints,
   cleanKnowledgeBlocks,
   generateFromKnowledgeBlocks,
@@ -908,12 +937,12 @@ import {
   listQuestionGenerationTaskCoveragePoints,
   listQuestionGenerationTaskKnowledgePoints,
   listQuestionGenerationTasks,
+  listSourceDocumentImageAssets,
   listSourceDocumentKnowledgeBlocks,
   listSourceDocumentVisualBlocks,
   listTrainingDocuments,
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
-  parseQuestionGenerationTaskDocument,
   parseSourceDocumentV2,
   publishQuestionGenerationTaskCandidate,
   regenerateQuestionGenerationTaskCandidate,
@@ -940,6 +969,8 @@ const loadingPages = ref(false)
 const loadingKnowledge = ref(false)
 const loadingVisualBlocks = ref(false)
 const loadingKnowledgeBlocks = ref(false)
+const loadingImageAssets = ref(false)
+const extractingImageAssets = ref(false)
 const cleaningKnowledgeBlocks = ref(false)
 const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
@@ -972,7 +1003,6 @@ const attachingDocumentId = ref('')
 const attachDocumentVisible = ref(false)
 const extractingKnowledge = ref(false)
 const confirmingKnowledge = ref(false)
-const parsingDocumentId = ref('')
 const parsingDocumentV2Id = ref('')
 const visualParseTask = ref(null)
 const visualParsePollingTimer = ref(null)
@@ -995,6 +1025,7 @@ const candidateKnowledgePointIds = ref([])
 const visualPages = ref([])
 const visualBlocks = ref([])
 const knowledgeBlocks = ref([])
+const sourceDocumentImageAssets = ref([])
 const selectedVisualPageNumber = ref(null)
 const selectedVisualBlock = ref(null)
 const selectedKnowledgeBlockRows = ref([])
@@ -1089,6 +1120,7 @@ const visualParseProcessedPages = computed(() => Number(visualParseTask.value?.p
 const visualParseTotalPages = computed(() => Number(visualParseTask.value?.totalPages ?? visualParseTask.value?.total_pages ?? 0))
 const visualParseProgressStatus = computed(() => {
   if (visualParseTask.value?.status === 'SUCCEEDED') return 'success'
+  if (visualParseTask.value?.status === 'PARTIAL_SUCCEEDED') return 'warning'
   if (visualParseTask.value?.status === 'FAILED') return 'exception'
   return undefined
 })
@@ -1110,6 +1142,13 @@ const selectedVisualBlockStyle = computed(() => {
 })
 const pendingKnowledgeBlocks = computed(() => knowledgeBlocks.value.filter(item => item.status === 'PENDING_REVIEW'))
 const confirmedKnowledgeBlocks = computed(() => selectedKnowledgeBlockRows.value.filter(item => item.status === 'CONFIRMED'))
+const currentPageImageAssets = computed(() => {
+  if (!selectedVisualPageNumber.value) return sourceDocumentImageAssets.value
+  return sourceDocumentImageAssets.value.filter(item => {
+    const pages = item.pageNumbers || item.page_numbers || []
+    return pages.includes(selectedVisualPageNumber.value)
+  })
+})
 const publishedCoveragePercent = computed(() => coverageSummary.value ? ratePercent(coverageSummary.value.publishedCoverageRate) : 0)
 const selectedApprovableCandidates = computed(() =>
   selectedCandidateRows.value.filter(row => row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED'),
@@ -1188,10 +1227,10 @@ const detailSteps = computed(() => [
 ])
 const taskHint = computed(() => {
   if (!taskDocuments.value.length) {
-    return { type: 'info', title: '先上传资料。上传后点击资料行右侧的启动解析，解析完成后会自动进入解析结果。' }
+    return { type: 'info', title: '先上传资料。上传后点击资料行右侧的视觉解析 V2，解析完成后会自动刷新视觉块和知识块。' }
   }
   if (!parsedDocumentCount.value) {
-    return { type: 'warning', title: '资料已上传，尚未完成解析。请在资料页点击启动解析。' }
+    return { type: 'warning', title: '资料已上传，尚未完成视觉解析。请在资料页点击视觉解析 V2。' }
   }
   if (!confirmedKnowledgePoints.value.length) {
     return { type: 'warning', title: '资料已解析。下一步进入考点库提取并确认可用于出题的原子考点。' }
@@ -1279,6 +1318,7 @@ function documentStatusTag(status) {
 function parseTaskStatusTag(status) {
   if (status === 'FAILED') return 'danger'
   if (status === 'SUCCEEDED') return 'success'
+  if (status === 'PARTIAL_SUCCEEDED') return 'warning'
   if (['PENDING', 'RUNNING'].includes(status)) return 'warning'
   return 'info'
 }
@@ -1894,28 +1934,11 @@ async function attachExistingDocument(row) {
   }
 }
 
-async function parseTaskDocument(row) {
-  parsingDocumentId.value = row.id
-  try {
-    await parseQuestionGenerationTaskDocument(selectedTask.value.id, row.id)
-    ElMessage.success('解析完成')
-    await loadTaskDocuments()
-    await openDocumentPages(row)
-    const res = await extractQuestionGenerationTaskKnowledgePoints(selectedTask.value.id)
-    ElMessage.success(`已提取 ${res.data.created || 0} 个考点`)
-    detailTab.value = 'knowledge'
-    knowledgeFilters.status = ''
-    await refreshKnowledgeState()
-  } finally {
-    parsingDocumentId.value = ''
-  }
-}
-
-async function parseTaskDocumentV2(row) {
+async function parseTaskDocumentV2(row, forceReparse = false) {
   clearVisualParsePolling()
   parsingDocumentV2Id.value = row.id
   try {
-    const res = await parseSourceDocumentV2(row.id, { mode: 'auto', enable_visual: true, force_reparse: false })
+    const res = await parseSourceDocumentV2(row.id, { mode: 'auto', enable_visual: true, force_reparse: forceReparse })
     selectedDocument.value = row
     detailTab.value = 'visualV2'
     visualParseTask.value = res.data
@@ -1941,6 +1964,13 @@ function startVisualParsePolling(taskId) {
       if (res.data.status === 'SUCCEEDED') {
         clearVisualParsePolling()
         ElMessage.success('视觉解析 V2 完成')
+        await loadTaskDocuments()
+        await loadVisualParseV2Results()
+        return
+      }
+      if (res.data.status === 'PARTIAL_SUCCEEDED') {
+        clearVisualParsePolling()
+        ElMessage.warning(res.data.errorMessage || res.data.error_message || '部分页面解析失败，已刷新可用知识块')
         await loadTaskDocuments()
         await loadVisualParseV2Results()
         return
@@ -1978,17 +2008,22 @@ async function loadVisualParseV2Results() {
   if (!selectedDocument.value) return
   loadingVisualBlocks.value = true
   loadingKnowledgeBlocks.value = true
+  loadingImageAssets.value = true
   try {
     const params = { page_size: 200 }
     if (selectedVisualPageNumber.value) params.page_number = selectedVisualPageNumber.value
     if (visualQualityFilter.value) params.quality_status = visualQualityFilter.value
-    const [visual, knowledge] = await Promise.all([
+    const imageParams = {}
+    if (selectedVisualPageNumber.value) imageParams.page_number = selectedVisualPageNumber.value
+    const [visual, knowledge, imageAssets] = await Promise.all([
       listSourceDocumentVisualBlocks(selectedDocument.value.id, params),
       listSourceDocumentKnowledgeBlocks(selectedDocument.value.id, params),
+      listSourceDocumentImageAssets(selectedDocument.value.id, imageParams),
     ])
     visualPages.value = visual.data.pages || []
     visualBlocks.value = visual.data.blocks?.items || []
     knowledgeBlocks.value = knowledge.data.items || []
+    sourceDocumentImageAssets.value = imageAssets.data.items || []
     if (!selectedVisualPageNumber.value && visualPages.value.length) {
       selectedVisualPageNumber.value = visualPages.value[0].page_number
     }
@@ -1996,6 +2031,19 @@ async function loadVisualParseV2Results() {
   } finally {
     loadingVisualBlocks.value = false
     loadingKnowledgeBlocks.value = false
+    loadingImageAssets.value = false
+  }
+}
+
+async function extractSelectedDocumentImageAssets(force = false) {
+  if (!selectedDocument.value) return
+  extractingImageAssets.value = true
+  try {
+    const res = await extractSourceDocumentImageAssets(selectedDocument.value.id, { force })
+    ElMessage.success(`PDF 原图提取完成：图片 ${res.data.imageAssetCount || 0} 张，位置 ${res.data.imageOccurrenceCount || 0} 处`)
+    await loadVisualParseV2Results()
+  } finally {
+    extractingImageAssets.value = false
   }
 }
 
@@ -2458,6 +2506,7 @@ p{margin:6px 0 0;color:#606266}
 .visual-v2-page-stage img{display:block;width:100%;height:100%;object-fit:contain}
 .visual-v2-bbox{position:absolute;border:2px solid #f56c6c;background:rgba(245,108,108,.14);box-shadow:0 0 0 1px rgba(255,255,255,.8) inset;pointer-events:none}
 .visual-v2-side{min-width:0;display:grid;gap:12px}
+.source-image-thumb{width:58px;height:58px;border:1px solid #e4e7ed;border-radius:4px;background:#f5f7fa}
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
 .issue-line{margin-top:6px;font-size:12px;color:#c45656}

@@ -9,7 +9,12 @@ from app.config import settings
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentParseTask, DocumentVisualBlock
 from app.models.question import GeneratedQuestionCandidate, Question
-from app.services.model_providers.base import ProviderResponseError
+from app.services.model_providers.base import (
+    ProviderCallMetadata,
+    ProviderResponseError,
+    VisualBlockResult,
+    VisualPageResult,
+)
 from app.services.pdf_visual_parse_v2_service import PdfVisualParseV2Service
 from app.services.visual_page_understanding_service import VisualPageUnderstandingService
 
@@ -72,7 +77,7 @@ async def _wait_parse_task(auth_client, task_id: str) -> dict:
         response = await auth_client.get(f"/api/source-documents/parse-tasks/{task_id}")
         assert response.status_code == 200, response.text
         data = response.json()["data"]
-        if data["status"] in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+        if data["status"] in {"SUCCEEDED", "PARTIAL_SUCCEEDED", "FAILED", "CANCELLED"}:
             return data
         await asyncio.sleep(0.05)
     raise AssertionError(f"parse task {task_id} did not finish")
@@ -165,7 +170,7 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
     )
     assert parsed.status_code == 200, parsed.text
     data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
-    assert data["status"] == "SUCCEEDED"
+    assert data["status"] == "PARTIAL_SUCCEEDED"
     assert data["metadata"]["page_count"] == 1
     assert data["metadata"]["visual_block_count"] == 1
     assert data["metadata"]["knowledge_block_count"] == 0
@@ -192,6 +197,65 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
 
 
 @pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(auth_client, monkeypatch):
+    calls = 0
+
+    class FlakyVisualProvider:
+        provider_name = "doubao"
+        model_name = "doubao-test"
+        prompt_version = "test"
+
+        async def understand_page(self, page):  # noqa: ANN001
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ProviderResponseError(
+                    "doubao visual provider failed: ReadTimeout",
+                    metadata={"retry_count": 2, "provider_timeout_count": 3, "attempts": [{"error_type": "ReadTimeout"}]},
+                )
+            return VisualPageResult(
+                page_index=page.page_number,
+                visual_blocks=[
+                    VisualBlockResult(
+                        block_type="STANDARD",
+                        bbox=[0.1, 0.2, 0.9, 0.3],
+                        text="复核要求：剪口无散口，边位平整",
+                        confidence=0.9,
+                    )
+                ],
+                knowledge_blocks=[],
+                metadata=ProviderCallMetadata(provider="doubao", model_name="doubao-test", prompt_version="test"),
+            )
+
+    monkeypatch.setattr(
+        "app.services.visual_page_understanding_service.create_visual_understanding_provider",
+        lambda: FlakyVisualProvider(),
+    )
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    first = await auth_client.post(
+        f"/api/source-documents/{document['id']}/parse-v2",
+        json={"mode": "auto", "enable_visual": True, "force_reparse": False},
+    )
+    assert first.status_code == 200, first.text
+    first_data = await _wait_parse_task(auth_client, first.json()["data"]["taskId"])
+    assert first_data["status"] == "PARTIAL_SUCCEEDED"
+    assert first_data["metadata"]["failed_page_count"] == 1
+
+    second = await auth_client.post(
+        f"/api/source-documents/{document['id']}/parse-v2",
+        json={"mode": "auto", "enable_visual": True, "force_reparse": False},
+    )
+    assert second.status_code == 200, second.text
+    second_data = await _wait_parse_task(auth_client, second.json()["data"]["taskId"])
+    assert calls == 2
+    assert second_data["status"] == "SUCCEEDED"
+    assert second_data["metadata"]["failed_page_count"] == 0
+    assert second_data["metadata"]["visual_block_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_pdf_visual_parse_v2_respects_page_concurrency_one(auth_client, monkeypatch):
     active_calls = 0
     max_active_calls = 0
@@ -215,7 +279,7 @@ async def test_pdf_visual_parse_v2_respects_page_concurrency_one(auth_client, mo
     )
     assert parsed.status_code == 200, parsed.text
     data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
-    assert data["status"] == "SUCCEEDED"
+    assert data["status"] == "PARTIAL_SUCCEEDED"
     assert data["metadata"]["page_count"] == 2
     assert max_active_calls == 1
 

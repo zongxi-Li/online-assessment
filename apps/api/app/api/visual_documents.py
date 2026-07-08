@@ -22,6 +22,7 @@ from app.services.document_parse_task_service import (
     run_visual_parse_v2_task_sync,
 )
 from app.services.knowledge_block_cleaning_service import KnowledgeBlockCleaningService
+from app.services.pdf_embedded_image_extraction_service import PdfEmbeddedImageExtractionService
 from app.services.pdf_visual_parse_v2_service import (
     knowledge_block_out,
     page_preview_out,
@@ -63,6 +64,12 @@ class CleanKnowledgeBlocksRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     force: bool = True
+
+
+class ExtractImageAssetsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    force: bool = False
 
 
 async def _get_source_document(db: AsyncSession, user: User, document_id: str) -> tuple[SourceDocument, QuestionGenerationTask]:
@@ -139,6 +146,44 @@ async def get_source_document_parse_task(
     if document.id != parse_task.document_id:
         raise HTTPException(status_code=404, detail="解析任务不存在")
     return success(parse_task_out(parse_task))
+
+
+@router.post("/source-documents/{document_id}/image-assets/extract")
+async def extract_source_document_image_assets(
+    document_id: str,
+    payload: ExtractImageAssetsRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, task = await _get_source_document(db, user, document_id)
+    result = await PdfEmbeddedImageExtractionService().extract_for_document(
+        db,
+        document,
+        task,
+        force=payload.force,
+    )
+    add_audit_log(db, user, "extract_embedded_images", "source_document", document.id, after=result)
+    return success(result)
+
+
+@router.get("/source-documents/{document_id}/image-assets")
+async def list_source_document_image_assets(
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    page_number: int | None = Query(None, ge=1),
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    items = await PdfEmbeddedImageExtractionService().list_assets(
+        db,
+        tenant_id=user.tenant_id,
+        document_id=document.id,
+        page_number=page_number,
+    )
+    return success({"items": items, "total": len(items)})
 
 
 @router.get("/source-documents/{document_id}/visual-blocks")
@@ -298,8 +343,18 @@ async def batch_confirm_source_document_knowledge_blocks(
         row.status = "CONFIRMED"
         row.updated_by = user.id
     await db.flush()
+    rows = (
+        await db.scalars(
+            select(DocumentKnowledgeBlock).where(
+                DocumentKnowledgeBlock.id.in_(payload.block_ids),
+                DocumentKnowledgeBlock.document_id == document.id,
+                DocumentKnowledgeBlock.tenant_id == user.tenant_id,
+            )
+        )
+    ).all()
+    items = [await knowledge_block_out(row) for row in rows]
     add_audit_log(db, user, "batch_confirm", "document_knowledge_block", document.id, after={"block_ids": payload.block_ids})
-    return success({"confirmed": len(rows), "items": [await knowledge_block_out(row) for row in rows]})
+    return success({"confirmed": len(rows), "items": items})
 
 
 @router.post("/source-documents/{document_id}/knowledge-blocks/batch-disable")
@@ -327,5 +382,15 @@ async def batch_disable_source_document_knowledge_blocks(
         row.status = "DISABLED"
         row.updated_by = user.id
     await db.flush()
+    rows = (
+        await db.scalars(
+            select(DocumentKnowledgeBlock).where(
+                DocumentKnowledgeBlock.id.in_(payload.block_ids),
+                DocumentKnowledgeBlock.document_id == document.id,
+                DocumentKnowledgeBlock.tenant_id == user.tenant_id,
+            )
+        )
+    ).all()
+    items = [await knowledge_block_out(row) for row in rows]
     add_audit_log(db, user, "batch_disable", "document_knowledge_block", document.id, after={"block_ids": payload.block_ids})
-    return success({"disabled": len(rows), "items": [await knowledge_block_out(row) for row in rows]})
+    return success({"disabled": len(rows), "items": items})

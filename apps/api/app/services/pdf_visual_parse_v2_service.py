@@ -15,6 +15,7 @@ from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, 
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionGenerationTask
 from app.services.knowledge_block_assembler_service import KnowledgeBlockAssemblerService
 from app.services.model_providers.base import ProviderResponseError
+from app.services.pdf_embedded_image_extraction_service import PdfEmbeddedImageExtractionService
 from app.services.pdf_page_render_service import PdfPageRenderService
 from app.services.storage_service import presigned_get_object
 from app.services.visual_page_understanding_service import VisualPageUnderstandingService
@@ -78,6 +79,13 @@ class PdfVisualParseV2Service:
         await db.flush()
         if force_reparse:
             await self.clear_v2_outputs(db, document.id)
+
+        embedded_image_stats = await self._extract_embedded_images(
+            db,
+            task=task,
+            document=document,
+            force_reparse=force_reparse,
+        )
 
         await self._update_parse_task(
             db,
@@ -145,9 +153,26 @@ class PdfVisualParseV2Service:
                         )
                     )
                 ).all()
-                if existing_page_blocks and not force_reparse:
+                existing_page_failed = bool(existing_page_blocks) and all(block.status == "FAILED" for block in existing_page_blocks)
+                if existing_page_blocks and not force_reparse and not existing_page_failed:
                     page_blocks = list(existing_page_blocks)
                 else:
+                    if existing_page_failed and not force_reparse:
+                        await db.execute(
+                            delete(DocumentVisualBlock).where(
+                                DocumentVisualBlock.document_id == document.id,
+                                DocumentVisualBlock.page_id == page.id,
+                                DocumentVisualBlock.tenant_id == document.tenant_id,
+                            )
+                        )
+                        await db.execute(
+                            delete(DocumentKnowledgeBlock).where(
+                                DocumentKnowledgeBlock.document_id == document.id,
+                                DocumentKnowledgeBlock.page_id == page.id,
+                                DocumentKnowledgeBlock.tenant_id == document.tenant_id,
+                            )
+                        )
+                        await db.flush()
                     await db.commit()
                     try:
                         async with visual_semaphore:
@@ -290,28 +315,41 @@ class PdfVisualParseV2Service:
             "page_count": len(pages),
             "visual_block_count": len(visual_blocks),
             "knowledge_block_count": len(knowledge_blocks),
+            **embedded_image_stats,
             **parse_stats,
         }
         document.metadata_json = json_dumps(metadata)
         document.status = "PARSED"
+        partial_success = parse_stats["failed_page_count"] > 0
         task.status = "PENDING_REVIEW"
         task.stage = "visual_v2_pending_review"
         task.progress = 85
-        task.error_message = None
+        task.error_message = (
+            f"PDF Visual Parse V2 partially succeeded: {parse_stats['failed_page_count']} page(s) failed"
+            if partial_success
+            else None
+        )
+        parse_task_status = "PARTIAL_SUCCEEDED" if partial_success else "SUCCEEDED"
+        parse_message = (
+            f"解析部分完成，失败页 {parse_stats['failed_page_count']} 页，视觉块 {len(visual_blocks)} 条，知识块 {len(knowledge_blocks)} 条"
+            if partial_success
+            else f"解析完成，视觉块 {len(visual_blocks)} 条，知识块 {len(knowledge_blocks)} 条"
+        )
         await self._update_parse_task(
             db,
             parse_task,
             parse_task_service,
             stage="COMPLETED",
             progress_percent=100,
-            status="SUCCEEDED",
+            status=parse_task_status,
             total_pages=len(pages),
             processed_pages=len(pages),
-            message=f"解析完成，视觉块 {len(visual_blocks)} 条，知识块 {len(knowledge_blocks)} 条",
+            message=parse_message,
             metadata={
                 "visual_block_count": len(visual_blocks),
                 "knowledge_block_count": len(knowledge_blocks),
                 "page_count": len(pages),
+                **embedded_image_stats,
                 **parse_stats,
             },
         )
@@ -320,16 +358,57 @@ class PdfVisualParseV2Service:
             "document_id": document.id,
             "parse_task_id": parse_task.id if parse_task is not None else task.id,
             "generation_task_id": task.id,
-            "status": "COMPLETED",
+            "status": "PARTIAL_SUCCEEDED" if partial_success else "COMPLETED",
             "page_count": len(pages),
             "visual_block_count": len(visual_blocks),
             "knowledge_block_count": len(knowledge_blocks),
+            **embedded_image_stats,
             **parse_stats,
         }
 
     async def clear_v2_outputs(self, db: AsyncSession, document_id: str) -> None:
         await db.execute(delete(DocumentKnowledgeBlock).where(DocumentKnowledgeBlock.document_id == document_id))
         await db.execute(delete(DocumentVisualBlock).where(DocumentVisualBlock.document_id == document_id))
+
+    async def _extract_embedded_images(
+        self,
+        db: AsyncSession,
+        *,
+        task: QuestionGenerationTask,
+        document: SourceDocument,
+        force_reparse: bool,
+    ) -> dict[str, Any]:
+        try:
+            result = await PdfEmbeddedImageExtractionService().extract_for_document(
+                db,
+                document,
+                task,
+                force=force_reparse,
+            )
+            image_asset_count = int(result.get("image_asset_count") or result.get("imageAssetCount") or 0)
+            image_occurrence_count = int(result.get("image_occurrence_count") or result.get("imageOccurrenceCount") or 0)
+            return {
+                "image_asset_count": image_asset_count,
+                "imageAssetCount": image_asset_count,
+                "image_occurrence_count": image_occurrence_count,
+                "imageOccurrenceCount": image_occurrence_count,
+                "skipped_small_image_count": int(result.get("skipped_small_image_count") or 0),
+                "duplicate_image_count": int(result.get("duplicate_image_count") or 0),
+                "embedded_image_extraction_status": result.get("embedded_image_extraction_status") or "SUCCEEDED",
+                "embeddedImageExtractionStatus": result.get("embeddedImageExtractionStatus") or "SUCCEEDED",
+            }
+        except Exception as exc:  # noqa: BLE001 - embedded assets are auxiliary to V2 parsing
+            error = _error_text(exc)
+            return {
+                "image_asset_count": 0,
+                "imageAssetCount": 0,
+                "image_occurrence_count": 0,
+                "imageOccurrenceCount": 0,
+                "embedded_image_extraction_status": "FAILED",
+                "embeddedImageExtractionStatus": "FAILED",
+                "embedded_image_extraction_error": error,
+                "embeddedImageExtractionError": error,
+            }
 
     async def _get_task(self, db: AsyncSession, task_id: str, tenant_id: str) -> QuestionGenerationTask:
         task = await db.scalar(
