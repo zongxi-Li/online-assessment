@@ -125,7 +125,13 @@ class VisualPageUnderstandingService:
                 source.append(visual_blocks[index])
         return source
 
-    def failure_block(self, page: DocumentPage, raw_output: str, reason: str) -> DocumentVisualBlock:
+    def failure_block(
+        self,
+        page: DocumentPage,
+        raw_output: str,
+        reason: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> DocumentVisualBlock:
         provider = getattr(self.provider, "provider_name", "mock")
         model_name = getattr(self.provider, "model_name", "unknown")
         return DocumentVisualBlock(
@@ -146,6 +152,7 @@ class VisualPageUnderstandingService:
                     "failure_reason": reason,
                     "provider": provider,
                     "model_name": model_name,
+                    "metadata": metadata or {},
                 }
             ),
             status="FAILED",

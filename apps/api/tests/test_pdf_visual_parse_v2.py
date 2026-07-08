@@ -1,9 +1,11 @@
 import asyncio
+import json
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
 
+from app.config import settings
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentParseTask, DocumentVisualBlock
 from app.models.question import GeneratedQuestionCandidate, Question
@@ -25,6 +27,19 @@ def _pdf_with_visual_standard() -> bytes:
     return content
 
 
+def _pdf_with_two_visual_pages() -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    for page_number in range(1, 3):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 82), f"A28 product trim inspection standard page {page_number}", fontsize=14)
+        page.insert_text((72, 130), "Scatter opening check: trim has no scatter opening and edge is flat.", fontsize=12)
+    content = doc.write()
+    doc.close()
+    return content
+
+
 async def _create_task(auth_client) -> tuple[str, str]:
     suffix = uuid4().hex[:8]
     workshop = await auth_client.post("/api/workshops", json={"name": f"V2 {suffix}", "code": f"V2-{suffix}"})
@@ -38,6 +53,15 @@ async def _upload_pdf(auth_client, task_id: str) -> dict:
     upload = await auth_client.post(
         f"/api/question-generation-tasks/{task_id}/documents",
         files={"file": ("visual-v2.pdf", _pdf_with_visual_standard(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    return upload.json()["data"]
+
+
+async def _upload_two_page_pdf(auth_client, task_id: str) -> dict:
+    upload = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/documents",
+        files={"file": ("visual-v2-two-pages.pdf", _pdf_with_two_visual_pages(), "application/pdf")},
     )
     assert upload.status_code == 200, upload.text
     return upload.json()["data"]
@@ -119,7 +143,10 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
         prompt_version = "test"
 
         async def understand_page(self, page):  # noqa: ANN001
-            raise ProviderResponseError("doubao visual provider failed: ReadTimeout")
+            raise ProviderResponseError(
+                "doubao visual provider failed: ReadTimeout",
+                metadata={"retry_count": 2, "provider_timeout_count": 3, "attempts": [{"error_type": "ReadTimeout"}]},
+            )
 
     monkeypatch.setattr(
         "app.services.model_providers.provider_factory.create_visual_understanding_provider",
@@ -142,6 +169,10 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
     assert data["metadata"]["page_count"] == 1
     assert data["metadata"]["visual_block_count"] == 1
     assert data["metadata"]["knowledge_block_count"] == 0
+    assert data["metadata"]["success_page_count"] == 0
+    assert data["metadata"]["failed_page_count"] == 1
+    assert data["metadata"]["retry_count"] == 2
+    assert data["metadata"]["provider_timeout_count"] == 3
 
     async with async_session_factory() as session:
         visual_blocks = (
@@ -152,10 +183,41 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
         assert len(visual_blocks) == 1
         assert visual_blocks[0].status == "FAILED"
         assert "ReadTimeout" in (visual_blocks[0].summary or "")
+        raw_output = json.loads(visual_blocks[0].raw_model_output_json)
+        assert raw_output["metadata"]["provider_timeout_count"] == 3
 
     pages = await auth_client.get(f"/api/question-generation-tasks/{task_id}/documents/{document['id']}/pages")
     assert pages.status_code == 200, pages.text
     assert len(pages.json()["data"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_respects_page_concurrency_one(auth_client, monkeypatch):
+    active_calls = 0
+    max_active_calls = 0
+
+    async def fake_understand_page(self, page):  # noqa: ANN001
+        nonlocal active_calls, max_active_calls
+        active_calls += 1
+        max_active_calls = max(max_active_calls, active_calls)
+        await asyncio.sleep(0.02)
+        active_calls -= 1
+        return [self.failure_block(page, "", "simulated page result")]
+
+    monkeypatch.setattr(settings, "VISUAL_MODEL_PAGE_CONCURRENCY", 1)
+    monkeypatch.setattr(VisualPageUnderstandingService, "understand_page", fake_understand_page)
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_two_page_pdf(auth_client, task_id)
+    parsed = await auth_client.post(
+        f"/api/source-documents/{document['id']}/parse-v2",
+        json={"mode": "auto", "enable_visual": True, "force_reparse": False},
+    )
+    assert parsed.status_code == 200, parsed.text
+    data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+    assert data["status"] == "SUCCEEDED"
+    assert data["metadata"]["page_count"] == 2
+    assert max_active_calls == 1
 
 
 @pytest.mark.asyncio

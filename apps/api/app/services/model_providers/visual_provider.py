@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -10,6 +13,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.config import settings
 from app.models.document_knowledge import DocumentPage
 from app.services.model_providers.base import (
     KnowledgeBlockDraft,
@@ -18,8 +22,12 @@ from app.services.model_providers.base import (
     VisualBlockResult,
     VisualPageResult,
 )
+from app.services.storage_service import get_object
+from app.services.visual_image_utils import PreparedVisualImage, prepare_visual_image_from_bytes
 
-VISUAL_PROMPT_VERSION = "visual-page-understanding-v2-json-1"
+logger = logging.getLogger(__name__)
+
+VISUAL_PROMPT_VERSION = "visual-page-understanding-v2-json-2"
 VISUAL_BLOCK_TYPES = {
     "TITLE",
     "PARAGRAPH",
@@ -66,6 +74,16 @@ def _error_message(exc: Exception | None) -> str:
 def _normalized_bbox_from_page(index: int) -> list[float]:
     top = min(0.12 + index * 0.08, 0.86)
     return [0.1, top, 0.9, min(top + 0.05, 0.96)]
+
+
+def _is_transient_network_error(exc: Exception) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in {408, 409, 425, 429, 500, 502, 503, 504}
+    return isinstance(exc, httpx.TimeoutException | httpx.TransportError)
+
+
+def _is_timeout_error(exc: Exception | None) -> bool:
+    return isinstance(exc, httpx.TimeoutException) or "timeout" in type(exc).__name__.lower() if exc else False
 
 
 class VisualBlockPayload(BaseModel):
@@ -174,7 +192,10 @@ class VisualPagePayload(BaseModel):
     def to_result(self, metadata: ProviderCallMetadata | None = None) -> VisualPageResult:
         return VisualPageResult(
             page_index=int(self.page_index or self.page_number or 1),
-            visual_blocks=[item.to_result() for item in (self.visual_blocks if self.visual_blocks is not None else self.blocks or [])],
+            visual_blocks=[
+                item.to_result()
+                for item in (self.visual_blocks if self.visual_blocks is not None else self.blocks or [])
+            ],
             knowledge_blocks=[item.to_result() for item in self.knowledge_blocks],
             metadata=metadata,
         )
@@ -251,10 +272,9 @@ class MockVisualUnderstandingProvider:
         lowered = line.lower()
         if re.search(r"\d+(?:\.\d+)?\s*(times?|mm|cm|m|%|pcs)", lowered):
             return True
-        return any(
-            token in lowered
-            for token in ("standard", "inspection", "requirement", "smooth", "correct", "must", "should", "no ")
-        ) or any(token in line for token in ("检查", "检验", "标准", "要求", "正确", "不得", "无", "不"))
+        english_tokens = ("standard", "inspection", "requirement", "smooth", "correct", "must", "should", "no ")
+        chinese_tokens = ("检查", "检验", "标准", "要求", "正确", "不得", "无", "不")
+        return any(token in lowered for token in english_tokens) or any(token in line for token in chinese_tokens)
 
 
 class DoubaoVisualUnderstandingProvider:
@@ -268,39 +288,68 @@ class DoubaoVisualUnderstandingProvider:
         api_key: str,
         model_name: str,
         timeout_seconds: int = 60,
+        connect_timeout_seconds: int | None = None,
+        write_timeout_seconds: int | None = None,
+        read_timeout_seconds: int | None = None,
+        pool_timeout_seconds: int | None = None,
         max_retries: int = 2,
+        retry_backoff_seconds: int | float | None = None,
+        image_max_side: int | None = None,
+        image_quality: int | None = None,
+        image_format: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
+        self.connect_timeout_seconds = connect_timeout_seconds or settings.VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS
+        self.write_timeout_seconds = write_timeout_seconds or settings.VISUAL_MODEL_WRITE_TIMEOUT_SECONDS
+        self.read_timeout_seconds = read_timeout_seconds or settings.VISUAL_MODEL_READ_TIMEOUT_SECONDS
+        self.pool_timeout_seconds = pool_timeout_seconds or settings.VISUAL_MODEL_POOL_TIMEOUT_SECONDS
         self.max_retries = max_retries
+        self.retry_backoff_seconds = float(
+            retry_backoff_seconds
+            if retry_backoff_seconds is not None
+            else settings.VISUAL_MODEL_RETRY_BACKOFF_SECONDS
+        )
+        self.image_max_side = image_max_side or settings.PDF_VISUAL_IMAGE_MAX_SIDE
+        self.image_quality = image_quality or settings.PDF_VISUAL_IMAGE_QUALITY
+        self.image_format = image_format or settings.PDF_VISUAL_IMAGE_FORMAT
+        self.max_output_tokens = max_output_tokens or settings.VISUAL_MODEL_MAX_OUTPUT_TOKENS
 
     @property
     def chat_completions_url(self) -> str:
         if self.base_url.endswith("/chat/completions"):
             return self.base_url
-        if self.base_url.endswith("/v1"):
-            return f"{self.base_url}/chat/completions"
-        return f"{self.base_url}/v1/chat/completions"
+        return f"{self.base_url}/chat/completions"
+
+    @property
+    def timeout(self) -> httpx.Timeout:
+        return httpx.Timeout(
+            timeout=self.timeout_seconds,
+            connect=self.connect_timeout_seconds,
+            write=self.write_timeout_seconds,
+            read=self.read_timeout_seconds,
+            pool=self.pool_timeout_seconds,
+        )
 
     async def understand_page(self, page: DocumentPage) -> VisualPageResult:
-        prompt = self._build_text_layer_prompt(page)
-        request_payload = {
-            "model": self.model_name,
-            "messages": [
-                {"role": "system", "content": "Return strict JSON only."},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.1,
-            "max_tokens": 2048,
-            "response_format": {"type": "json_object"},
-        }
+        if not page.rendered_image_key:
+            raise ProviderResponseError("rendered image is required for doubao visual provider")
+        original_image = await get_object(page.rendered_image_key)
+        attempts: list[dict[str, Any]] = []
         started_at = time.perf_counter()
         last_error: Exception | None = None
-        for _ in range(max(self.max_retries, 0) + 1):
+        total_attempts = max(self.max_retries, 0) + 1
+
+        for attempt in range(1, total_attempts + 1):
+            prompt = self._build_prompt(page, attempt=attempt)
+            prepared = self.prepare_image_for_attempt(original_image, attempt=attempt)
+            request_payload = self._build_request_payload(prompt, prepared, attempt=attempt)
+            attempt_started_at = time.perf_counter()
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                async with httpx.AsyncClient(timeout=self.timeout) as client:
                     response = await client.post(
                         self.chat_completions_url,
                         headers={"Authorization": f"Bearer {self.api_key}"},
@@ -308,6 +357,11 @@ class DoubaoVisualUnderstandingProvider:
                     )
                     response.raise_for_status()
                     raw_response = response.json()
+                latency_ms = int((time.perf_counter() - attempt_started_at) * 1000)
+                attempt_meta = self._attempt_metadata(page, attempt, prepared, latency_ms=latency_ms)
+                attempt_meta["status"] = "SUCCEEDED"
+                attempts.append(attempt_meta)
+                logger.info("doubao visual request succeeded", extra=attempt_meta)
                 content = raw_response["choices"][0]["message"]["content"]
                 metadata = ProviderCallMetadata(
                     provider=self.provider_name,
@@ -315,49 +369,169 @@ class DoubaoVisualUnderstandingProvider:
                     prompt_version=self.prompt_version,
                     latency_ms=int((time.perf_counter() - started_at) * 1000),
                     token_usage=raw_response.get("usage", {}),
-                    raw_request=request_payload,
-                    raw_response=raw_response,
+                    raw_request=self._redacted_request_metadata(request_payload, prepared),
+                    raw_response=self._redacted_response_metadata(raw_response),
                 )
-                return parse_visual_provider_json(content, provider=self.provider_name, model_name=self.model_name, metadata=metadata)
-            except Exception as exc:  # noqa: BLE001 - retry boundary
+                metadata.raw_request["attempts"] = attempts
+                metadata.raw_request["retry_count"] = max(0, len(attempts) - 1)
+                metadata.raw_request["provider_timeout_count"] = sum(1 for item in attempts if item.get("is_timeout"))
+                return parse_visual_provider_json(
+                    content,
+                    provider=self.provider_name,
+                    model_name=self.model_name,
+                    metadata=metadata,
+                )
+            except Exception as exc:  # noqa: BLE001 - provider retry boundary
+                latency_ms = int((time.perf_counter() - attempt_started_at) * 1000)
                 last_error = exc
-        raise ProviderResponseError(f"doubao visual provider failed: {_error_message(last_error)}") from last_error
+                attempt_meta = self._attempt_metadata(page, attempt, prepared, latency_ms=latency_ms)
+                attempt_meta["status"] = "FAILED"
+                attempt_meta["error_type"] = type(exc).__name__
+                attempt_meta["error_message"] = str(exc)[:1000]
+                attempt_meta["is_timeout"] = _is_timeout_error(exc)
+                attempts.append(attempt_meta)
+                logger.warning("doubao visual request failed", extra=attempt_meta)
+                should_retry = attempt < total_attempts and _is_transient_network_error(exc)
+                if not should_retry:
+                    break
+                await asyncio.sleep(self.retry_backoff_seconds * attempt)
+
+        failure_metadata = {
+            "provider": self.provider_name,
+            "model_name": self.model_name,
+            "prompt_version": self.prompt_version,
+            "attempts": attempts,
+            "retry_count": max(0, len(attempts) - 1),
+            "provider_timeout_count": sum(1 for item in attempts if item.get("is_timeout")),
+            "timeout_read_seconds": self.read_timeout_seconds,
+        }
+        raise ProviderResponseError(
+            f"doubao visual provider failed: {_error_message(last_error)}",
+            metadata=failure_metadata,
+        ) from last_error
 
     def parse_model_output(self, raw_output: str) -> VisualPageResult:
         return parse_visual_provider_json(raw_output, provider=self.provider_name, model_name=self.model_name)
 
-    def _build_text_layer_prompt(self, page: DocumentPage) -> str:
-        text_layer = _normalize_text(page.raw_text or page.normalized_text)[:2500]
-        return (
-            "Extract reviewable visual structure and inspection knowledge drafts from the provided PDF text layer.\n"
-            "Output strict JSON only with keys: page_index, visual_blocks, knowledge_blocks.\n"
-            "Each visual block bbox must be normalized [x1,y1,x2,y2] within 0..1. Do not generate questions.\n"
-            "Keep output concise: at most 12 visual_blocks and at most 8 knowledge_blocks.\n"
-            "Only include useful inspection requirements; skip headers, footers, page numbers, and revision tables.\n"
-            "Example: {\"page_index\":1,\"visual_blocks\":[{\"block_type\":\"standard_text\","
-            "\"bbox\":[0.12,0.18,0.82,0.31],\"title\":\"Inspection requirement\","
-            "\"text\":\"Trim inspection requires no scatter opening and flat edge.\",\"confidence\":0.91,"
-            "\"relations\":[],\"quality_flags\":[]}],\"knowledge_blocks\":[{\"knowledge_type\":\"inspection_requirement\","
-            "\"subject\":\"trim area\",\"condition\":\"finished product inspection\","
-            "\"requirement\":\"no scatter opening and flat edge\",\"source_visual_block_indexes\":[0],"
-            "\"confidence\":0.88}]}\n"
-            f"Page number: {page.page_number}\n"
-            f"Text layer:\n{text_layer}"
+    def prepare_image_for_attempt(self, image_bytes: bytes, *, attempt: int) -> PreparedVisualImage:
+        step = max(0, attempt - 1)
+        max_side = max(900, int(self.image_max_side) - step * 200)
+        quality = max(60, int(self.image_quality) - step * 5)
+        return prepare_visual_image_from_bytes(
+            image_bytes,
+            max_side=max_side,
+            quality=quality,
+            image_format=self.image_format,
         )
 
-    def _build_prompt(self, page: DocumentPage) -> str:
+    def _build_request_payload(self, prompt: str, image: PreparedVisualImage, *, attempt: int = 1) -> dict[str, Any]:
+        data_url = f"data:{image.content_type};base64,{base64.b64encode(image.content).decode('ascii')}"
+        max_tokens = self._max_tokens_for_attempt(attempt)
+        return {
+            "model": self.model_name,
+            "messages": [
+                {"role": "system", "content": "Return strict JSON only. Do not generate questions."},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+            "temperature": 0.1,
+            "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"},
+        }
+
+    def _build_prompt(self, page: DocumentPage, *, attempt: int = 1) -> str:
+        visual_limit = max(4, 8 - (attempt - 1) * 2)
+        knowledge_limit = max(3, 5 - (attempt - 1))
+        text_limit = max(100, 180 - (attempt - 1) * 40)
+        text_layer = _normalize_text(page.raw_text or page.normalized_text)[:900]
         return (
-            "Analyze this rendered PDF page and extract visual blocks and inspection knowledge block drafts.\n"
-            "Output JSON with keys: page_index, visual_blocks, knowledge_blocks.\n"
-            "Each bbox must be normalized [x1,y1,x2,y2] within 0..1. Do not generate questions.\n"
-            "Example: {\"page_index\":1,\"visual_blocks\":[{\"block_type\":\"standard_text\",\"bbox\":[0.12,0.18,0.82,0.31],"
-            "\"title\":\"检验要求\",\"text\":\"剪口部位成品检视时，应无散口，边位平整。\",\"confidence\":0.91,"
-            "\"relations\":[],\"quality_flags\":[]}],\"knowledge_blocks\":[{\"knowledge_type\":\"inspection_requirement\","
-            "\"subject\":\"剪口部位\",\"condition\":\"成品检视时\",\"requirement\":\"无散口，边位平整\","
-            "\"source_visual_block_indexes\":[0],\"confidence\":0.88}]}\n"
+            "Analyze this rendered PDF page image and extract only reviewable visual semantic blocks.\n"
+            "Output strict JSON only with keys: page_index, visual_blocks, knowledge_blocks.\n"
+            "Do not generate questions. Do not invent content that is not visible on the page.\n"
+            "Each visual block bbox must be normalized [x1,y1,x2,y2] within 0..1.\n"
+            f"Keep output small: at most {visual_limit} visual_blocks and at most {knowledge_limit} knowledge_blocks.\n"
+            f"Each visual block text must be no more than {text_limit} Chinese characters.\n"
+            "Do not exhaustively OCR the page. Use the text-layer hint as the primary text source when it matches the image.\n"
+            "Skip product photos unless they contain inspection labels. Skip headers, footers, page numbers, catalog text, revision tables, and decorative noise.\n"
+            "For dense pages, merge nearby inspection requirements by region instead of listing every numbered clause.\n"
+            "For inspection requirements, create concise knowledge_blocks and reference visual block indexes.\n"
+            "Required JSON example: "
+            '{"page_index":1,"visual_blocks":[{"block_type":"standard_text","bbox":[0.12,0.18,0.82,0.31],'
+            '"title":"Inspection requirement","text":"Trim inspection requires no scatter opening and flat edge.",'
+            '"confidence":0.91,"relations":[],"quality_flags":[]}],"knowledge_blocks":[{"knowledge_type":'
+            '"inspection_requirement","subject":"trim area","condition":"finished product inspection",'
+            '"requirement":"no scatter opening and flat edge","source_visual_block_indexes":[0],"confidence":0.88}]}\n'
             f"Page number: {page.page_number}\n"
-            f"Text layer:\n{_normalize_text(page.raw_text or page.normalized_text)[:4000]}"
+            f"Optional OCR/text-layer hint, use only when it matches the image:\n{text_layer}"
         )
+
+    def _max_tokens_for_attempt(self, attempt: int) -> int:
+        if attempt <= 1:
+            return self.max_output_tokens
+        if attempt == 2:
+            return min(self.max_output_tokens, 2048)
+        return min(self.max_output_tokens, 1536)
+
+    def _attempt_metadata(
+        self,
+        page: DocumentPage,
+        attempt: int,
+        image: PreparedVisualImage,
+        *,
+        latency_ms: int,
+    ) -> dict[str, Any]:
+        return {
+            "document_id": page.document_id,
+            "page_number": page.page_number,
+            "attempt": attempt,
+            "image_width": image.width,
+            "image_height": image.height,
+            "image_bytes": image.image_bytes,
+            "image_format": image.format,
+            "image_quality": image.quality,
+            "image_max_side": image.max_side,
+            "timeout_read_seconds": self.read_timeout_seconds,
+            "latency_ms": latency_ms,
+            "provider": self.provider_name,
+            "model_name": self.model_name,
+            "error_type": None,
+            "error_message": None,
+            "is_timeout": False,
+        }
+
+    def _redacted_request_metadata(self, request_payload: dict[str, Any], image: PreparedVisualImage) -> dict[str, Any]:
+        return {
+            "model": request_payload.get("model"),
+            "temperature": request_payload.get("temperature"),
+            "max_tokens": request_payload.get("max_tokens"),
+            "response_format": request_payload.get("response_format"),
+            "image": {
+                "width": image.width,
+                "height": image.height,
+                "image_bytes": image.image_bytes,
+                "format": image.format,
+                "quality": image.quality,
+                "max_side": image.max_side,
+            },
+            "messages": [
+                {"role": "system", "content": "Return strict JSON only. Do not generate questions."},
+                {"role": "user", "content": [{"type": "text"}, {"type": "image_url", "image_url": {"url": "<redacted>"}}]},
+            ],
+        }
+
+    def _redacted_response_metadata(self, raw_response: dict[str, Any]) -> dict[str, Any]:
+        choices = raw_response.get("choices") or []
+        return {
+            "id": raw_response.get("id"),
+            "model": raw_response.get("model"),
+            "usage": raw_response.get("usage", {}),
+            "choice_count": len(choices) if isinstance(choices, list) else 0,
+        }
 
 
 def parse_visual_provider_json(

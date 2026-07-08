@@ -1,5 +1,27 @@
-# AI 图片题系统任务进度
+﻿# AI 图片题系统任务进度
 
+## 2026-07-08 PDF Visual Parse V2 Doubao timeout hardening
+- Status: COMPLETED_WITH_PARTIAL_REAL_ACCEPTANCE
+- Migration: none.
+- Scope:
+  - Added split visual model timeout settings: connect/write/read/pool, retry backoff, page concurrency, max output tokens.
+  - Changed V2 page rendering to compressed JPEG using `PDF_VISUAL_RENDER_DPI`, `PDF_VISUAL_IMAGE_MAX_SIDE`, `PDF_VISUAL_IMAGE_FORMAT`, and `PDF_VISUAL_IMAGE_QUALITY`.
+  - Doubao visual provider now sends rendered page images as multimodal `image_url` payloads, uses split `httpx.Timeout`, and records per-attempt observability metadata.
+  - Retry attempts progressively reduce image max side/quality and reduce prompt/output budget on later attempts.
+  - `PdfVisualParseV2Service` now guards page model calls with `asyncio.Semaphore` and records `success_page_count`, `failed_page_count`, `retry_count`, and `provider_timeout_count`.
+  - Failed pages still create `FAILED` visual blocks; no fallback and no false success pages.
+  - Old binary choice and old image question chains remain removed; `option_count=2` remains rejected.
+- Verification:
+  - `python -m compileall apps/api/app`: PASS
+  - `cd apps/api; ruff check app tests alembic`: PASS
+  - `cd apps/api; pytest -q`: 150 passed, 1 skipped
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only
+  - Old-chain scan: PASS, only docs/history and protective `option_count=2` tests matched
+- Real A28 run:
+  - First pre-prompt-tightening run reproduced page 2 `ReadTimeout` after three 180s attempts, while pages 1 and 3 produced DETECTED visual blocks.
+  - After prompt/output tightening, one full A28 run completed with 4/4 successful pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, 0 provider timeouts.
+  - Rendered JPEG sizes were about 60KB to 302KB per page, below the 1.5MB target.
+  - Three consecutive real A28 runs were not completed in this turn because one full real Doubao run takes about 6-7 minutes; an earlier 3-run script exceeded the tool timeout before the final fix.
 ## 2026-07-07 PDF Visual Parse V2 Phase 4：真实模型 Provider 接入与质量验收
 
 - 状态：COMPLETED
@@ -314,3 +336,4 @@
   - Mock Provider 自动化端到端已覆盖候选题、覆盖补齐、审核、发布、题库、组卷和判分。
   - 甲方真实资料现场人工演示需按 `docs/phase4-demo-script.md` 执行后补充真实数据；当前未伪造人工现场数字。
 - 本阶段未新增开放已知问题。
+

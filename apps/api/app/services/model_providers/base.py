@@ -11,6 +11,10 @@ from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage
 class ProviderResponseError(ValueError):
     """Raised when a model provider returns unusable structured output."""
 
+    def __init__(self, message: str, metadata: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.metadata = metadata or {}
+
 
 @dataclass(slots=True)
 class ProviderCallMetadata:

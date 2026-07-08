@@ -31,7 +31,16 @@ def create_visual_understanding_provider() -> VisualUnderstandingProvider:
             api_key=settings.VISUAL_MODEL_API_KEY,
             model_name=settings.VISUAL_MODEL_NAME,
             timeout_seconds=settings.VISUAL_MODEL_TIMEOUT_SECONDS,
+            connect_timeout_seconds=settings.VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS,
+            write_timeout_seconds=settings.VISUAL_MODEL_WRITE_TIMEOUT_SECONDS,
+            read_timeout_seconds=settings.VISUAL_MODEL_READ_TIMEOUT_SECONDS,
+            pool_timeout_seconds=settings.VISUAL_MODEL_POOL_TIMEOUT_SECONDS,
             max_retries=settings.VISUAL_MODEL_MAX_RETRIES,
+            retry_backoff_seconds=settings.VISUAL_MODEL_RETRY_BACKOFF_SECONDS,
+            image_max_side=settings.PDF_VISUAL_IMAGE_MAX_SIDE,
+            image_quality=settings.PDF_VISUAL_IMAGE_QUALITY,
+            image_format=settings.PDF_VISUAL_IMAGE_FORMAT,
+            max_output_tokens=settings.VISUAL_MODEL_MAX_OUTPUT_TOKENS,
         )
     return MockVisualUnderstandingProvider()
 

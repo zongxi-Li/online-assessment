@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, DocumentVisualBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionGenerationTask
 from app.services.knowledge_block_assembler_service import KnowledgeBlockAssemblerService
@@ -130,6 +132,8 @@ class PdfVisualParseV2Service:
                 message="正在执行视觉理解",
             )
             await db.commit()
+            page_concurrency = max(1, int(settings.VISUAL_MODEL_PAGE_CONCURRENCY or 1))
+            visual_semaphore = asyncio.Semaphore(page_concurrency)
             for page_index, page in enumerate(pages, start=1):
                 page = await self._get_page(db, page.id, page.tenant_id)
                 existing_page_blocks = (
@@ -146,9 +150,17 @@ class PdfVisualParseV2Service:
                 else:
                     await db.commit()
                     try:
-                        page_blocks = await self.understanding.understand_page(page)
+                        async with visual_semaphore:
+                            page_blocks = await self.understanding.understand_page(page)
                     except (ProviderResponseError, ValueError) as exc:
-                        page_blocks = [self.understanding.failure_block(page, "", _error_text(exc))]
+                        page_blocks = [
+                            self.understanding.failure_block(
+                                page,
+                                "",
+                                _error_text(exc),
+                                getattr(exc, "metadata", None),
+                            )
+                        ]
                     except Exception as exc:  # noqa: BLE001 - provider boundary must not leak locks
                         page_blocks = [self.understanding.failure_block(page, "", _error_text(exc))]
                     task = await self._get_task(db, task.id, task.tenant_id)
@@ -268,6 +280,7 @@ class PdfVisualParseV2Service:
             message="正在校验解析结果",
         )
 
+        parse_stats = self._visual_parse_stats(visual_blocks)
         metadata = json_loads(document.metadata_json, {})
         metadata["last_visual_parse_v2"] = {
             "started_at": started_at.isoformat(),
@@ -277,6 +290,7 @@ class PdfVisualParseV2Service:
             "page_count": len(pages),
             "visual_block_count": len(visual_blocks),
             "knowledge_block_count": len(knowledge_blocks),
+            **parse_stats,
         }
         document.metadata_json = json_dumps(metadata)
         document.status = "PARSED"
@@ -298,6 +312,7 @@ class PdfVisualParseV2Service:
                 "visual_block_count": len(visual_blocks),
                 "knowledge_block_count": len(knowledge_blocks),
                 "page_count": len(pages),
+                **parse_stats,
             },
         )
         await db.flush()
@@ -309,6 +324,7 @@ class PdfVisualParseV2Service:
             "page_count": len(pages),
             "visual_block_count": len(visual_blocks),
             "knowledge_block_count": len(knowledge_blocks),
+            **parse_stats,
         }
 
     async def clear_v2_outputs(self, db: AsyncSession, document_id: str) -> None:
@@ -369,6 +385,49 @@ class PdfVisualParseV2Service:
             return start
         ratio = max(0.0, min(1.0, processed_pages / total_pages))
         return int(round(start + (end - start) * ratio))
+
+    @classmethod
+    def _visual_parse_stats(cls, visual_blocks: list[DocumentVisualBlock]) -> dict[str, int]:
+        blocks_by_page: dict[int, list[DocumentVisualBlock]] = {}
+        for block in visual_blocks:
+            blocks_by_page.setdefault(block.page_number, []).append(block)
+
+        success_page_count = 0
+        failed_page_count = 0
+        retry_count = 0
+        provider_timeout_count = 0
+        for page_blocks in blocks_by_page.values():
+            if page_blocks and all(block.status == "FAILED" for block in page_blocks):
+                failed_page_count += 1
+            else:
+                success_page_count += 1
+            page_metadata = cls._page_provider_metadata(page_blocks)
+            retry_count += int(page_metadata.get("retry_count") or 0)
+            provider_timeout_count += int(page_metadata.get("provider_timeout_count") or 0)
+        return {
+            "success_page_count": success_page_count,
+            "failed_page_count": failed_page_count,
+            "retry_count": retry_count,
+            "provider_timeout_count": provider_timeout_count,
+        }
+
+    @staticmethod
+    def _page_provider_metadata(page_blocks: list[DocumentVisualBlock]) -> dict[str, Any]:
+        for block in page_blocks:
+            raw_output = json_loads(block.raw_model_output_json, {})
+            metadata = raw_output.get("metadata") if isinstance(raw_output, dict) else {}
+            if isinstance(metadata, dict) and (
+                "retry_count" in metadata or "provider_timeout_count" in metadata or "attempts" in metadata
+            ):
+                return metadata
+            result = raw_output.get("result") if isinstance(raw_output, dict) else {}
+            result_metadata = result.get("metadata") if isinstance(result, dict) else {}
+            raw_request = result_metadata.get("raw_request") if isinstance(result_metadata, dict) else {}
+            if isinstance(raw_request, dict) and (
+                "retry_count" in raw_request or "provider_timeout_count" in raw_request or "attempts" in raw_request
+            ):
+                return raw_request
+        return {}
 
     async def _update_parse_task(
         self,

@@ -1,4 +1,4 @@
-# AI 图片题系统已知问题
+﻿# AI 图片题系统已知问题
 
 ## 使用规则
 
@@ -14,6 +14,9 @@
 
 | 编号 | 阶段 | 状态 | 问题 | 根因判断 | 已处理 | 影响范围 | 临时规避 | 后续建议 |
 |---|---:|---|---|---|---|---|---|---|
+
+## 2026-07-08 Notes
+- IQ-0004 | PDF Visual Parse V2 timeout hardening | OPEN_VERIFICATION | Three consecutive real A28 Doubao runs were requested as an acceptance target, but one full real run takes about 6-7 minutes. After prompt/output tightening, one real A28 run passed with 4/4 successful pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, and 0 provider timeouts. Continue manual or scheduled 3-run verification after rebuilding the API container.
 | IQ-0001 | 0 | OPEN | 旧学习/阅卷接口仍引用已清理旧表 | `learning.py`、`grading.py`、旧 `paper.py` 仍引用 `wrong_questions`、`favorite_questions`、`grading_tasks`、`submissions`、`paper_items` 等旧表 | 阶段 0 只做基线审计；图片题链路避开旧接口 | 调用旧学习/阅卷接口可能 500；当前图片题主链路不依赖 | 使用 `questions`、`paper_versions`、`exam_tasks` 主链路 | 删除旧路由或补迁移恢复必要表，并补接口测试 |
 | IQ-0002 | 4 | OPEN | 通道 B 尚未运行在独立 layout-worker | 当前实现选择可维护的 CPU fallback，没有引入重型版面模型和单独 worker 镜像 | 已提供 `/api/admin/documents/layout-worker/health` 明确返回 `cpu-fallback` 与 `shared-worker` | 不影响当前扫描页 fallback、审核和 AI 出题；影响生产环境高并发/复杂版面能力 | 使用人工裁剪修正不准的通道 B 结果；控制并发和 DPI | 后续新增独立 `layout-worker` 服务、专用队列和专业版面模型 |
 | IQ-0003 | 5 | OPEN | 任务取消、单页重试和 MinIO 孤儿对象巡检未完整实现 | 当前阶段优先完成可运行闭环；已有整文档 force 重跑、删除对象清理和任务状态查询，但缺少细粒度任务控制 | 已增加 route_counts、页数/像素限制、损坏 PDF 防护和健康检查 | 不影响当前主流程；影响大文件失败后的运维便利性 | 使用整文档强制重跑；异常资源可通过审核页删除 | 增加单页重试、取消接口、对象巡检命令和补偿任务 |
@@ -39,3 +42,4 @@
 - 2026-07-01 第三阶段规范化候选题生成与自动校验：未新增开放已知问题；连续两次修复仍失败的问题为无。PowerShell `&&` 组合迁移命令失败属于命令分隔符使用问题，迁移改为单条命令后全部通过，未登记为代码问题。
 - 2026-07-02 第四阶段考点覆盖、人工审核、正式入库与验收演示：未新增开放已知问题；连续两次修复仍失败的问题为无。真实甲方资料现场演示尚需按 `docs/phase4-demo-script.md` 执行并补录真实验收数字，当前自动化 Mock Provider 端到端已通过。
 - 2026-07-05 图片选择题候选生成 MVP 增量：未新增开放已知问题；连续两次修复仍失败的问题为无。当前 API 若未通过 `/api/system/ai-config/probe-vision` 识图探测，系统要求管理员提供人工 `visualSummary` 后再生成图片候选题，该行为为明确降级路径，不伪造模型识图结果。
+

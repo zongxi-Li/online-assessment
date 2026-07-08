@@ -1,4 +1,4 @@
-# AI 图片题系统验收矩阵
+﻿# AI 图片题系统验收矩阵
 
 使用说明：
 
@@ -8,6 +8,18 @@
 
 ## 阶段 0：基线
 
+## 2026-07-08 PDF Visual Parse V2 Doubao timeout hardening
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| V2T-01 | Split visual model timeout settings exist with defaults | PASS | `apps/api/app/config.py` |
+| V2T-02 | Page render outputs compressed JPEG with max side/quality metadata | PASS | `PdfPageRenderService`; `test_pdf_visual_parse_v2.py` |
+| V2T-03 | Doubao provider uses rendered image payload, split timeout, max output tokens | PASS | `DoubaoVisualUnderstandingProvider`; `test_model_providers.py` |
+| V2T-04 | ReadTimeout retries and retry images degrade size/quality | PASS | `test_doubao_visual_read_timeout_retries_and_succeeds`; `test_doubao_visual_retry_image_degrades_quality_and_size` |
+| V2T-05 | Page model calls are concurrency guarded | PASS | `test_pdf_visual_parse_v2_respects_page_concurrency_one` |
+| V2T-06 | Final provider failure still creates FAILED visual block and metadata | PASS | `test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_back_pages` |
+| V2T-07 | A28 single real run has no ReadTimeout and knowledge blocks > 1 | PASS | Real run: 4 pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, 0 provider timeouts |
+| V2T-08 | A28 3 consecutive real runs | NOT_RUN | One real run takes about 6-7 minutes; earlier 3-run script timed out before final prompt tightening |
 ## 2026-07-06 PDF 视觉解析 V2 基础链路
 
 | 编号 | 验收项 | 结果 | 证据 |
@@ -228,3 +240,4 @@
 | IMG-MVP-10 | 查询候选题返回图片信息 | PASS | `candidate_out_with_media()`；测试断言候选题列表和详情均返回 `mediaLinks` |
 | IMG-MVP-11 | 管理端审核页展示图片、视觉证据和标准依据 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` PASS |
 | IMG-MVP-12 | 后端回归和静态检查已执行 | PASS | `pytest` 组合 `69 passed, 1 skipped`；`ruff check app tests alembic` PASS |
+
