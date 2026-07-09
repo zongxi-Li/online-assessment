@@ -26,6 +26,7 @@ export const listQuestionGenerationTasks = (params) => request.get('/question-ge
 export const getQuestionGenerationTask = (id) => request.get(`/question-generation-tasks/${id}`)
 export const listQuestionGenerationTaskCandidates = (id, params) => request.get(`/question-generation-tasks/${id}/candidates`, { params })
 export const generateQuestionGenerationTaskCandidates = (id, data) => request.post(`/question-generation-tasks/${id}/generate-candidates`, data, { timeout: 180000 })
+export const generateImageCandidatesFromAssets = (id, data) => request.post(`/question-generation-tasks/${id}/generate-image-candidates-from-assets`, data, { timeout: 180000 })
 export const validateQuestionGenerationTaskCandidate = (taskId, candidateId) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/validate`, {}, { timeout: 120000 })
 export const repairQuestionGenerationTaskCandidate = (taskId, candidateId) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/repair`, {}, { timeout: 120000 })
 export const getQuestionGenerationTaskCoverage = (id) => request.get(`/question-generation-tasks/${id}/coverage`)

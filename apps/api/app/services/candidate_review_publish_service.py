@@ -33,6 +33,7 @@ from app.services.candidate_generation_service import (
     knowledge_point_snapshot,
     recalculate_generation_task_counts,
 )
+from app.services.storage_service import presigned_get_object
 
 BLOCKING_DUPLICATE_LEVELS = {"EXACT_DUPLICATE", "NEAR_DUPLICATE"}
 PUNCT_TABLE = str.maketrans("", "", string.punctuation + "，。！？、；：“”‘’（）【】《》—－-~～ \t\r\n")
@@ -146,7 +147,38 @@ def candidate_out(candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
 
 
 async def candidate_out_with_media(db: AsyncSession, candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
-    return candidate_out(candidate)
+    data = candidate_out(candidate)
+    evidence_items = data.get("source_evidence") or []
+    image_item = next(
+        (
+            item
+            for item in evidence_items
+            if item.get("imageQuestionMode") == "IMAGE_TO_TEXT" and item.get("imageStorageKey")
+        ),
+        None,
+    )
+    if image_item:
+        image_url = await presigned_get_object(str(image_item["imageStorageKey"]))
+        preview = {
+            "image_url": image_url,
+            "imageUrl": image_url,
+            "storage_key": image_item.get("imageStorageKey"),
+            "storageKey": image_item.get("imageStorageKey"),
+            "source_image_asset_id": image_item.get("sourceImageAssetId"),
+            "sourceImageAssetId": image_item.get("sourceImageAssetId"),
+            "source_image_reference_id": image_item.get("sourceImageReferenceId"),
+            "sourceImageReferenceId": image_item.get("sourceImageReferenceId"),
+            "source_image_occurrence_id": image_item.get("sourceImageOccurrenceId"),
+            "sourceImageOccurrenceId": image_item.get("sourceImageOccurrenceId"),
+            "page_number": image_item.get("pageNumber"),
+            "pageNumber": image_item.get("pageNumber"),
+            "bbox_norm": image_item.get("bboxNorm") or [],
+            "bboxNorm": image_item.get("bboxNorm") or [],
+        }
+        data["image_preview"] = preview
+        data["imagePreview"] = preview
+        data["media"] = {"type": "IMAGE_TO_TEXT", "imagePreview": preview}
+    return data
 
 
 def candidate_answer_json(candidate: GeneratedQuestionCandidate) -> str:

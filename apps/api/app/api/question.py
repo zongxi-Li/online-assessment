@@ -61,6 +61,7 @@ from app.services.candidate_review_publish_service import (
     ensure_candidate_hash,
     json_loads,
 )
+from app.services.image_knowledge_candidate_generation_service import ImageKnowledgeCandidateGenerationService
 from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateGenerationService
 from app.services.question_service import (
     get_current_question_version,
@@ -115,6 +116,21 @@ class KnowledgeBlockCandidateGenerationRequest(BaseModel):
     def validate_question_types(cls, value: list[str]) -> list[str]:
         if not value or any(item != "single_choice" for item in value):
             raise ValueError("知识块候选题当前仅支持 single_choice")
+        return value
+
+
+class ImageKnowledgeCandidateGenerationRequest(BaseModel):
+    document_id: str | None = None
+    knowledge_block_ids: list[str] | None = None
+    image_reference_ids: list[str] | None = None
+    option_count: int = 4
+    max_candidates: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("option_count")
+    @classmethod
+    def validate_option_count(cls, value: int) -> int:
+        if value != 4:
+            raise ValueError("旧二选一生成链路已清理，option_count 仅支持 4")
         return value
 
 
@@ -776,6 +792,65 @@ async def generate_generation_task_candidates_from_knowledge_blocks(
     await db.flush()
     await db.refresh(task)
     return success({"task": generation_task_to_out(task), "created": [await candidate_out_with_media(db, row) for row in created]})
+
+
+@router.post("/question-generation-tasks/{task_id}/generate-image-candidates-from-assets")
+async def generate_generation_task_image_candidates_from_assets(
+    task_id: str,
+    payload: ImageKnowledgeCandidateGenerationRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    add_audit_log(
+        db,
+        user,
+        "start_image_knowledge_candidate_generation",
+        "question_generation_task",
+        task.id,
+        after=payload.model_dump(),
+    )
+    before_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
+    before_versions = await db.scalar(select(func.count()).select_from(QuestionVersion).where(QuestionVersion.tenant_id == user.tenant_id)) or 0
+    before_paper_questions = await db.scalar(select(func.count()).select_from(PaperQuestion).where(PaperQuestion.tenant_id == user.tenant_id)) or 0
+    result = await ImageKnowledgeCandidateGenerationService().generate_for_task(
+        db,
+        task,
+        document_id=payload.document_id,
+        knowledge_block_ids=payload.knowledge_block_ids,
+        image_reference_ids=payload.image_reference_ids,
+        option_count=payload.option_count,
+        max_candidates=payload.max_candidates,
+        created_by=user.id,
+    )
+    after_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
+    after_versions = await db.scalar(select(func.count()).select_from(QuestionVersion).where(QuestionVersion.tenant_id == user.tenant_id)) or 0
+    after_paper_questions = await db.scalar(select(func.count()).select_from(PaperQuestion).where(PaperQuestion.tenant_id == user.tenant_id)) or 0
+    if (
+        after_questions != before_questions
+        or after_versions != before_versions
+        or after_paper_questions != before_paper_questions
+    ):
+        raise HTTPException(status_code=500, detail="图片单选候选题生成不得写入正式题库或试卷题目")
+    candidate_ids = result.get("candidateIds") or []
+    if candidate_ids:
+        rows = (
+            await db.scalars(
+                select(GeneratedQuestionCandidate).where(
+                    GeneratedQuestionCandidate.id.in_(candidate_ids),
+                    GeneratedQuestionCandidate.tenant_id == user.tenant_id,
+                    GeneratedQuestionCandidate.generation_task_id == task.id,
+                )
+            )
+        ).all()
+        for row in rows:
+            ensure_candidate_hash(row)
+            await QuestionDuplicateDetectionService().check(db, row)
+    await db.flush()
+    await db.refresh(task)
+    result["task"] = generation_task_to_out(task)
+    return success(result)
 
 
 @router.get("/question-generation-tasks/{task_id}/candidates")
