@@ -9,7 +9,13 @@
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="submit">
         <el-form-item label="邀请码" prop="invitationCode"><el-input v-model.trim="form.invitationCode" size="large" placeholder="粘贴完整邀请码" /></el-form-item>
         <div class="form-grid">
-          <el-form-item label="用户名" prop="username"><el-input v-model.trim="form.username" autocomplete="username" /></el-form-item>
+          <el-form-item label="登录账号" prop="username">
+            <el-input
+              v-model.trim="form.username"
+              autocomplete="username"
+              placeholder="英文、数字、下划线等，如 chen_zk"
+            />
+          </el-form-item>
           <el-form-item label="手机号" prop="phone"><el-input v-model.trim="form.phone" inputmode="tel" maxlength="11" /></el-form-item>
           <el-form-item label="密码" prop="password"><el-input v-model="form.password" type="password" show-password autocomplete="new-password" /></el-form-item>
           <el-form-item label="确认密码" prop="confirmPassword"><el-input v-model="form.confirmPassword" type="password" show-password autocomplete="new-password" /></el-form-item>
@@ -32,9 +38,14 @@ const router = useRouter()
 const formRef = ref()
 const loading = ref(false)
 const form = reactive({ invitationCode: '', username: '', phone: '', password: '', confirmPassword: '', employeeNo: '' })
+const usernamePattern = /^[A-Za-z0-9_.-]+$/
 const rules = {
   invitationCode: [{ required: true, message: '请输入邀请码', trigger: 'blur' }],
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }, { min: 3, message: '用户名至少 3 个字符', trigger: 'blur' }],
+  username: [
+    { required: true, message: '请输入登录账号', trigger: 'blur' },
+    { min: 3, message: '登录账号至少 3 个字符', trigger: 'blur' },
+    { pattern: usernamePattern, message: '登录账号只能包含英文、数字、下划线、点和短横线', trigger: 'blur' },
+  ],
   phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }, { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }, { pattern: /^(?=.*[A-Za-z])(?=.*\d).{8,128}$/, message: '密码至少 8 位且包含字母和数字', trigger: 'blur' }],
   confirmPassword: [{ required: true, message: '请再次输入密码', trigger: 'blur' }, { validator: (_, value, done) => value === form.password ? done() : done(new Error('两次密码不一致')), trigger: 'blur' }],
