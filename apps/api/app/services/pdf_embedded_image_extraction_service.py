@@ -13,7 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.document_knowledge import DocumentPage, SourceDocument
 from app.models.question import QuestionGenerationTask
-from app.models.source_document_image import SourceDocumentImageAsset, SourceDocumentImageOccurrence
+from app.models.source_document_image import (
+    SourceDocumentImageAsset,
+    SourceDocumentImageOccurrence,
+    SourceDocumentImageReference,
+)
 from app.services.storage_service import get_object, presigned_get_object, put_object, remove_object
 
 
@@ -372,6 +376,12 @@ class PdfEmbeddedImageExtractionService:
                 )
             )
         ).all()
+        await db.execute(
+            delete(SourceDocumentImageReference).where(
+                SourceDocumentImageReference.tenant_id == document.tenant_id,
+                SourceDocumentImageReference.source_document_id == document.id,
+            )
+        )
         await db.execute(
             delete(SourceDocumentImageOccurrence).where(
                 SourceDocumentImageOccurrence.tenant_id == document.tenant_id,

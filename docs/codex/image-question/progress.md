@@ -1,5 +1,29 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-09 Phase B：基于标注页面图的图片资产与知识块绑定
+- Status: COMPLETED
+- Migration: `apps/api/alembic/versions/0028_source_document_image_references.py`
+- Scope:
+  - Added `source_document_image_references` for reviewable bindings between V2 embedded image assets/occurrences and `document_knowledge_blocks`.
+  - Added image binding configuration defaults: `IMAGE_BINDING_MODE`, confidence thresholds, candidate limit, debug image options, model timeout and output token limit.
+  - Added `ImageBindingCandidateService`, `AnnotatedPageImageService`, `VisualImageBindingProvider`, and `ImageKnowledgeBindingService`.
+  - Added APIs for running/listing/confirming/rejecting image-knowledge bindings and manual binding creation.
+  - Enhanced `GET /api/source-documents/{document_id}/knowledge-blocks` with `related_images` from the new reference table, not old `related_image_asset_id`.
+  - `parse-v2` now records `image_reference_count` / `image_binding_status` metadata after knowledge block assembly; binding failure is recorded as metadata and does not fail the whole parse.
+  - Management V2 page now shows an "自动绑定知识块" action and per-knowledge-block related image thumbnails with confirm/reject controls.
+  - No image candidates or formal questions are generated in this phase; old image-question API remains absent; `option_count=2` remains rejected.
+- Verification:
+  - `python -m compileall apps/api/app`: PASS
+  - `cd apps/api; ruff check app tests/test_visual_image_knowledge_binding.py alembic/versions/0028_source_document_image_references.py`: PASS
+  - `cd apps/api; pytest tests/test_source_document_image_assets.py -q`: 3 passed
+  - `cd apps/api; pytest tests/test_visual_image_knowledge_binding.py -q`: 9 passed
+  - `cd apps/api; pytest tests/test_pdf_visual_parse_v2.py -q`: 8 passed
+  - `cd apps/api; pytest tests/test_generate_from_knowledge_blocks.py -q`: 2 passed
+  - Combined related pytest: 22 passed
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only
+  - Old-chain scan: PASS, only docs/history, protective `option_count=2` tests, old API 404 tests, and current option_count=4 logic matched.
+- Commit: not created in this turn because the worktree already contains unrelated uncommitted changes from previous UI/task work, including files also touched by this phase. Suggested message: `feat: bind source document images with annotated visual model`.
+
 ## 2026-07-08 PDF Visual Parse V2 Doubao timeout hardening
 - Status: COMPLETED_WITH_PARTIAL_REAL_ACCEPTANCE
 - Migration: none.

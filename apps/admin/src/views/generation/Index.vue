@@ -40,6 +40,7 @@
           <el-table-column label="操作" width="190" align="center">
             <template #default="{ row }">
               <el-button :icon="View" text @click="openTask(row)">查看详情</el-button>
+              <el-button :icon="Check" text type="primary" @click="openReviewWorkbench(row)">审核</el-button>
               <el-button :icon="Delete" text type="danger" :loading="deletingTaskId === row.id" @click="deleteTask(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -303,10 +304,13 @@
                 </el-select>
                 <el-button :icon="Refresh" :loading="loadingVisualBlocks || loadingKnowledgeBlocks" @click="loadVisualParseV2Results">刷新</el-button>
                 <el-button :icon="Picture" :loading="extractingImageAssets" @click="extractSelectedDocumentImageAssets(false)">提取 PDF 原图</el-button>
+                <el-button :icon="MagicStick" :loading="bindingImageKnowledge" @click="runSelectedDocumentImageBinding(false)">自动绑定知识块</el-button>
                 <el-button :icon="MagicStick" :loading="cleaningKnowledgeBlocks" @click="cleanSelectedDocumentKnowledgeBlocks">清洗知识块</el-button>
-                <el-button type="success" :disabled="!pendingKnowledgeBlocks.length" @click="confirmAllPendingKnowledgeBlocks">确认全部待审核知识块</el-button>
+                <el-button type="success" :disabled="!selectedSyncableKnowledgeBlocks.length" @click="confirmSelectedKnowledgeBlocks">确认/同步选中知识块</el-button>
+                <el-button type="success" plain :disabled="!allConfirmedKnowledgeBlocks.length" @click="syncAllConfirmedKnowledgeBlocks">同步全部已确认知识块</el-button>
+                <el-button type="success" plain :disabled="!pendingKnowledgeBlocks.length" @click="confirmAllPendingKnowledgeBlocks">确认全部待审核知识块</el-button>
                 <el-button type="warning" :disabled="!selectedKnowledgeBlockRows.length" @click="disableSelectedKnowledgeBlocks">批量禁用</el-button>
-                <el-button type="primary" :disabled="!confirmedKnowledgeBlocks.length" @click="generateCandidatesFromConfirmedBlocks">生成四选候选题</el-button>
+                <el-button type="primary" :disabled="!candidateSourceKnowledgeBlocks.length" @click="generateCandidatesFromConfirmedBlocks">生成四选候选题</el-button>
               </div>
               <div v-if="visualParseTask" class="visual-parse-progress">
                 <div class="visual-parse-progress-head">
@@ -388,6 +392,51 @@
                     </el-table-column>
                     <el-table-column label="质量问题" min-width="160" show-overflow-tooltip>
                       <template #default="{ row }">{{ knowledgeBlockIssueText(row) }}</template>
+                    </el-table-column>
+                    <el-table-column label="绑定图片" min-width="220">
+                      <template #default="{ row }">
+                        <div v-if="relatedImages(row).length" class="related-image-list">
+                          <div v-for="image in relatedImages(row)" :key="image.referenceId || image.reference_id" class="related-image-item">
+                            <el-image
+                              class="related-image-thumb"
+                              :src="image.imageUrl || image.image_url"
+                              fit="cover"
+                              :preview-src-list="[image.imageUrl || image.image_url]"
+                              preview-teleported
+                            />
+                            <div class="related-image-meta">
+                              <div>
+                                <el-tag size="small" :type="bindingStatusTag(image.reviewStatus || image.review_status)">
+                                  {{ bindingStatusText(image.reviewStatus || image.review_status) }}
+                                </el-tag>
+                                <span class="binding-confidence">{{ formatConfidence(image.confidence) }}</span>
+                              </div>
+                              <div class="binding-method">{{ image.bindingMethod || image.binding_method }}</div>
+                              <div class="related-image-actions">
+                                <el-button
+                                  size="small"
+                                  text
+                                  type="success"
+                                  :disabled="(image.reviewStatus || image.review_status) === 'CONFIRMED'"
+                                  @click.stop="confirmImageBinding(image)"
+                                >
+                                  确认
+                                </el-button>
+                                <el-button
+                                  size="small"
+                                  text
+                                  type="danger"
+                                  :disabled="(image.reviewStatus || image.review_status) === 'REJECTED'"
+                                  @click.stop="rejectImageBinding(image)"
+                                >
+                                  驳回
+                                </el-button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                        <span v-else class="muted-text">未绑定</span>
+                      </template>
                     </el-table-column>
                     <el-table-column prop="status" label="状态" width="120">
                       <template #default="{ row }"><el-tag :type="knowledgeBlockStatusTag(row.status)">{{ knowledgeBlockStatusText(row.status) }}</el-tag></template>
@@ -680,6 +729,9 @@
               <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="confirmBatchPublish">
                 批量正式入库 {{ selectedPublishableCandidates.length || '' }}
               </el-button>
+              <el-button type="success" plain :disabled="!publishedCandidateRows.length" :loading="dispatchingPaper" @click="openDispatchDialog">
+                组卷并下发 {{ publishedCandidateRows.length || '' }}
+              </el-button>
               <span class="knowledge-summary-text">仅会处理所选题目中状态合规的候选题。</span>
             </div>
             <el-descriptions :column="4" border class="candidate-counts">
@@ -687,6 +739,7 @@
               <el-descriptions-item label="校验通过">{{ selectedTask?.passed_candidate_count || 0 }}</el-descriptions-item>
               <el-descriptions-item label="正式入库">{{ coverageSummary?.publishedCoveredCount || 0 }}</el-descriptions-item>
               <el-descriptions-item label="任务状态">{{ selectedTask?.status || '-' }}</el-descriptions-item>
+              <el-descriptions-item label="可组卷">{{ publishedCandidateRows.length }}</el-descriptions-item>
             </el-descriptions>
             <el-table :data="candidates" border @selection-change="onCandidateSelectionChange">
               <el-table-column type="selection" width="45" />
@@ -875,6 +928,83 @@
       </el-table>
     </el-dialog>
 
+    <el-dialog v-model="dispatchVisible" title="组卷并下发考试" width="760px" class="dispatch-dialog">
+      <el-alert
+        class="task-alert"
+        type="info"
+        :closable="false"
+        show-icon
+        title="系统会使用当前任务中已正式入库的题目创建试卷版本，提交审核并发布后，再创建考试任务下发。"
+      />
+      <el-descriptions :column="3" border class="candidate-counts">
+        <el-descriptions-item label="正式题">{{ publishedCandidateRows.length }}</el-descriptions-item>
+        <el-descriptions-item label="总分">{{ dispatchTotalScore }}</el-descriptions-item>
+        <el-descriptions-item label="车间">{{ selectedDispatchWorkshopName }}</el-descriptions-item>
+      </el-descriptions>
+      <el-form :model="dispatchForm" label-width="110px">
+        <el-form-item label="试卷名称">
+          <el-input v-model="dispatchForm.paperName" maxlength="200" placeholder="例如：A28 生产线标准检验考试" />
+        </el-form-item>
+        <el-form-item label="考试名称">
+          <el-input v-model="dispatchForm.examName" maxlength="200" placeholder="例如：A28 生产线标准检验考试" />
+        </el-form-item>
+        <el-form-item label="下发车间">
+          <el-select v-model="dispatchForm.workshopId" style="width: 100%" :disabled="Boolean(selectedTask?.workshop_id)" @change="onDispatchWorkshopChange">
+            <el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <div class="dispatch-form-grid">
+          <el-form-item label="每题分值">
+            <el-input-number v-model="dispatchForm.scorePerQuestion" :min="0.5" :step="0.5" />
+          </el-form-item>
+          <el-form-item label="合格分">
+            <el-input-number v-model="dispatchForm.passingScore" :min="0" :max="dispatchTotalScore || 10000" />
+          </el-form-item>
+          <el-form-item label="时长(分钟)">
+            <el-input-number v-model="dispatchForm.durationMinutes" :min="1" :max="1440" />
+          </el-form-item>
+          <el-form-item label="考试次数">
+            <el-input-number v-model="dispatchForm.maxAttempts" :min="1" :max="10" />
+          </el-form-item>
+        </div>
+        <div class="dispatch-form-grid">
+          <el-form-item label="目标类型">
+            <el-select v-model="dispatchForm.targetType" @change="onDispatchTargetTypeChange">
+              <el-option v-for="item in dispatchTargetOptions" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="下发目标">
+            <el-select v-model="dispatchForm.targetId" filterable placeholder="请选择下发目标">
+              <el-option v-for="item in dispatchTargetItems" :key="item.id" :label="targetName(item)" :value="item.id" />
+              <template #empty><div class="empty-hint">当前车间没有可用目标</div></template>
+            </el-select>
+          </el-form-item>
+        </div>
+        <div class="dispatch-form-grid">
+          <el-form-item label="开始时间">
+            <el-date-picker v-model="dispatchForm.startTime" type="datetime" placeholder="不填则立即可考" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="截止时间">
+            <el-date-picker v-model="dispatchForm.endTime" type="datetime" placeholder="不填则不限制截止" style="width: 100%" />
+          </el-form-item>
+        </div>
+        <el-form-item label="考试设置">
+          <div class="dispatch-options">
+            <el-checkbox v-model="dispatchForm.shuffleQuestions">打乱题目</el-checkbox>
+            <el-checkbox v-model="dispatchForm.shuffleOptions">打乱选项</el-checkbox>
+            <el-checkbox v-model="dispatchForm.showResultImmediately">立即显示成绩</el-checkbox>
+            <el-checkbox v-model="dispatchForm.showAnswers">显示答案解析</el-checkbox>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dispatchVisible = false">取消</el-button>
+        <el-button type="primary" :loading="dispatchingPaper" :disabled="!canSubmitDispatch" @click="submitDispatch">
+          创建试卷并下发
+        </el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="attachDocumentVisible" title="选择已有培训资料" width="680px">
       <el-alert
         type="info"
@@ -908,7 +1038,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import {
   attachExistingQuestionGenerationTaskDocument,
+  confirmSourceDocumentImageKnowledgeBinding,
   createQuestionGenerationTask,
+  createExamTask,
+  createPaperVersion,
   approveQuestionGenerationTaskCandidate,
   batchDisableKnowledgeBlocks,
   batchApproveQuestionGenerationTaskCandidates,
@@ -938,17 +1071,25 @@ import {
   listQuestionGenerationTaskKnowledgePoints,
   listQuestionGenerationTasks,
   listSourceDocumentImageAssets,
+  listSourceDocumentImageKnowledgeBindings,
   listSourceDocumentKnowledgeBlocks,
   listSourceDocumentVisualBlocks,
+  listTeams,
   listTrainingDocuments,
+  listPositions,
+  listWorkers,
   listWorkshops,
   mergeQuestionGenerationTaskKnowledgePoints,
   parseSourceDocumentV2,
+  publishPaperVersion,
   publishQuestionGenerationTaskCandidate,
   regenerateQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
   rejectQuestionGenerationTaskCandidateReview,
+  rejectSourceDocumentImageKnowledgeBinding,
+  runSourceDocumentImageKnowledgeBinding,
   splitQuestionGenerationTaskKnowledgePoint,
+  submitPaperReview,
   updateQuestionGenerationTaskKnowledgePoint,
   updateKnowledgeBlock,
   uploadQuestionGenerationTaskDocument,
@@ -958,6 +1099,9 @@ import {
 const router = useRouter()
 const activeTab = ref('tasks')
 const workshops = ref([])
+const teams = ref([])
+const positions = ref([])
+const workers = ref([])
 const documents = ref([])
 const generating = ref(false)
 const creatingTask = ref(false)
@@ -972,9 +1116,11 @@ const loadingKnowledgeBlocks = ref(false)
 const loadingImageAssets = ref(false)
 const extractingImageAssets = ref(false)
 const cleaningKnowledgeBlocks = ref(false)
+const bindingImageKnowledge = ref(false)
 const loadingCoverage = ref(false)
 const generatingCandidates = ref(false)
 const generatingMissing = ref(false)
+const dispatchingPaper = ref(false)
 const validatingCandidateId = ref('')
 const repairingCandidateId = ref('')
 const candidatePollingActive = ref(false)
@@ -1014,6 +1160,7 @@ const candidateCompareVisible = ref(false)
 const candidateEditVisible = ref(false)
 const rejectVisible = ref(false)
 const batchResultVisible = ref(false)
+const dispatchVisible = ref(false)
 const candidateCompareRow = ref(null)
 const candidateEditRow = ref(null)
 const rejectRow = ref(null)
@@ -1026,6 +1173,7 @@ const visualPages = ref([])
 const visualBlocks = ref([])
 const knowledgeBlocks = ref([])
 const sourceDocumentImageAssets = ref([])
+const imageKnowledgeBindings = ref([])
 const selectedVisualPageNumber = ref(null)
 const selectedVisualBlock = ref(null)
 const selectedKnowledgeBlockRows = ref([])
@@ -1064,6 +1212,29 @@ const rejectForm = reactive({
   rejectionCode: 'OTHER',
   rejectionReason: '',
 })
+const dispatchForm = reactive({
+  paperName: '',
+  examName: '',
+  workshopId: '',
+  scorePerQuestion: 5,
+  passingScore: 60,
+  durationMinutes: 60,
+  maxAttempts: 1,
+  targetType: 'WORKSHOP',
+  targetId: '',
+  startTime: null,
+  endTime: null,
+  shuffleQuestions: false,
+  shuffleOptions: false,
+  showResultImmediately: true,
+  showAnswers: false,
+})
+const dispatchTargetOptions = [
+  { label: '整个车间', value: 'WORKSHOP' },
+  { label: '班组', value: 'TEAM' },
+  { label: '岗位', value: 'POSITION' },
+  { label: '指定工人', value: 'WORKER' },
+]
 const typeOptions = [
   { label: '单项选择题', value: 'single_choice' },
   { label: '多项选择题', value: 'multiple_choice' },
@@ -1095,7 +1266,7 @@ const attachableDocuments = computed(() =>
 )
 const totalScore = computed(() => form.question_types.reduce((sum, item) => sum + item.count * item.score, 0))
 const confirmedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => item.status === 'CONFIRMED'))
-const pendingKnowledgeStatuses = ['AUTO_EXTRACTED', 'PENDING']
+const pendingKnowledgeStatuses = ['AUTO_EXTRACTED', 'PENDING', 'PENDING_REVIEW']
 const autoExtractedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => pendingKnowledgeStatuses.includes(item.status)))
 const parsedDocumentCount = computed(() => taskDocuments.value.filter(item => item.status === 'PARSED').length)
 const currentVisualPage = computed(() => {
@@ -1141,7 +1312,14 @@ const selectedVisualBlockStyle = computed(() => {
   }
 })
 const pendingKnowledgeBlocks = computed(() => knowledgeBlocks.value.filter(item => item.status === 'PENDING_REVIEW'))
+const allConfirmedKnowledgeBlocks = computed(() => knowledgeBlocks.value.filter(item => item.status === 'CONFIRMED'))
+const selectedSyncableKnowledgeBlocks = computed(() =>
+  selectedKnowledgeBlockRows.value.filter(item => ['PENDING_REVIEW', 'CONFIRMED'].includes(item.status)),
+)
 const confirmedKnowledgeBlocks = computed(() => selectedKnowledgeBlockRows.value.filter(item => item.status === 'CONFIRMED'))
+const candidateSourceKnowledgeBlocks = computed(() =>
+  confirmedKnowledgeBlocks.value.length ? confirmedKnowledgeBlocks.value : allConfirmedKnowledgeBlocks.value,
+)
 const currentPageImageAssets = computed(() => {
   if (!selectedVisualPageNumber.value) return sourceDocumentImageAssets.value
   return sourceDocumentImageAssets.value.filter(item => {
@@ -1149,6 +1327,46 @@ const currentPageImageAssets = computed(() => {
     return pages.includes(selectedVisualPageNumber.value)
   })
 })
+const currentPageImageKnowledgeBindings = computed(() => {
+  if (!selectedVisualPageNumber.value) return imageKnowledgeBindings.value
+  return imageKnowledgeBindings.value.filter(item => Number(item.pageNumber || item.page_number) === Number(selectedVisualPageNumber.value))
+})
+const publishedCandidateRows = computed(() => {
+  const seen = new Set()
+  return candidates.value.filter(row => {
+    const questionId = row.published_question_id || row.publishedQuestionId
+    if (row.status !== 'PUBLISHED' || !questionId || seen.has(questionId)) return false
+    seen.add(questionId)
+    return true
+  })
+})
+const dispatchTotalScore = computed(() =>
+  Number((publishedCandidateRows.value.length * (Number(dispatchForm.scorePerQuestion) || 0)).toFixed(2)),
+)
+const selectedDispatchWorkshopName = computed(() =>
+  workshops.value.find(item => item.id === dispatchForm.workshopId)?.name || '-',
+)
+const dispatchTargetItems = computed(() => {
+  if (!dispatchForm.workshopId) return []
+  if (dispatchForm.targetType === 'WORKSHOP') return workshops.value.filter(item => item.id === dispatchForm.workshopId)
+  if (dispatchForm.targetType === 'TEAM') return teams.value.filter(item => item.workshop_id === dispatchForm.workshopId)
+  if (dispatchForm.targetType === 'POSITION') return positions.value
+  return workers.value.filter(item => item.workshop_id === dispatchForm.workshopId)
+})
+const canSubmitDispatch = computed(() =>
+  Boolean(
+    publishedCandidateRows.value.length
+    && dispatchForm.paperName
+    && dispatchForm.examName
+    && dispatchForm.workshopId
+    && dispatchForm.targetId
+    && dispatchForm.scorePerQuestion > 0
+    && dispatchForm.durationMinutes >= 1
+    && dispatchForm.maxAttempts >= 1
+    && dispatchForm.passingScore >= 0
+    && dispatchForm.passingScore <= dispatchTotalScore.value,
+  ),
+)
 const publishedCoveragePercent = computed(() => coverageSummary.value ? ratePercent(coverageSummary.value.publishedCoverageRate) : 0)
 const selectedApprovableCandidates = computed(() =>
   selectedCandidateRows.value.filter(row => row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED'),
@@ -1330,6 +1548,32 @@ function formatSize(value) {
   return `${(value / 1024 / 1024).toFixed(1)} MB`
 }
 
+function formatConfidence(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '-'
+  return `${Math.round(number * 100)}%`
+}
+
+function bindingStatusText(status) {
+  if (status === 'CONFIRMED') return '已确认'
+  if (status === 'REJECTED') return '已驳回'
+  if (status === 'PENDING_REVIEW') return '待审核'
+  return status || '-'
+}
+
+function bindingStatusTag(status) {
+  if (status === 'CONFIRMED') return 'success'
+  if (status === 'REJECTED') return 'danger'
+  if (status === 'PENDING_REVIEW') return 'warning'
+  return 'info'
+}
+
+function relatedImages(row) {
+  const inline = row.relatedImages || row.related_images || []
+  if (inline.length) return inline
+  return currentPageImageKnowledgeBindings.value.filter(item => (item.knowledgeBlockId || item.knowledge_block_id) === row.id)
+}
+
 function syncDocuments() {
   form.document_ids = form.document_ids.filter(id => availableDocuments.value.some(item => item.id === id))
 }
@@ -1387,6 +1631,10 @@ function addType() {
 }
 
 function onQuestionTypeChange() {}
+
+function openReviewWorkbench(row) {
+  router.push({ path: '/generation-review', query: { taskId: row.id } })
+}
 
 function buildPayload() {
   return {
@@ -1541,6 +1789,118 @@ function onCoverageSelectionChange(rows) {
 
 function ratePercent(value) {
   return Math.round((Number(value) || 0) * 100)
+}
+
+function targetName(item) {
+  return item.name || item.real_name || item.display_name || item.employee_no || item.username || item.id
+}
+
+function resetDispatchTarget() {
+  dispatchForm.targetId = dispatchForm.targetType === 'WORKSHOP' ? dispatchForm.workshopId : ''
+}
+
+function onDispatchWorkshopChange() {
+  resetDispatchTarget()
+}
+
+function onDispatchTargetTypeChange() {
+  resetDispatchTarget()
+}
+
+function defaultDispatchName() {
+  const documentName = taskDocuments.value[0]?.original_filename || taskDocuments.value[0]?.title || ''
+  const base = documentName ? documentName.replace(/\.[^.]+$/, '') : 'AI 出题任务'
+  return `${base} 考试`
+}
+
+function openDispatchDialog() {
+  if (!publishedCandidateRows.value.length) {
+    ElMessage.warning('请先将候选题正式入库，再进行组卷下发')
+    return
+  }
+  const workshopId = selectedTask.value?.workshop_id || taskWorkshopId.value || workshops.value[0]?.id || ''
+  const name = defaultDispatchName()
+  Object.assign(dispatchForm, {
+    paperName: `${name}试卷`,
+    examName: name,
+    workshopId,
+    scorePerQuestion: 5,
+    durationMinutes: 60,
+    maxAttempts: 1,
+    targetType: 'WORKSHOP',
+    targetId: workshopId,
+    startTime: null,
+    endTime: null,
+    shuffleQuestions: false,
+    shuffleOptions: false,
+    showResultImmediately: true,
+    showAnswers: false,
+  })
+  dispatchForm.passingScore = Math.ceil(dispatchTotalScore.value * 0.6)
+  dispatchVisible.value = true
+}
+
+function normalizeDateTime(value) {
+  return value ? new Date(value).toISOString() : null
+}
+
+async function submitDispatch() {
+  if (!canSubmitDispatch.value) {
+    ElMessage.warning('请补全试卷、考试和下发目标信息')
+    return
+  }
+  if (dispatchForm.startTime && dispatchForm.endTime && dispatchForm.endTime <= dispatchForm.startTime) {
+    ElMessage.warning('截止时间必须晚于开始时间')
+    return
+  }
+  dispatchingPaper.value = true
+  try {
+    const questions = publishedCandidateRows.value.map((row, index) => ({
+      question_id: row.published_question_id || row.publishedQuestionId,
+      section_name: row.question_type || 'single_choice',
+      sort_order: index + 1,
+      score: dispatchForm.scorePerQuestion,
+    }))
+    const paperRes = await createPaperVersion({
+      name: dispatchForm.paperName,
+      workshop_id: dispatchForm.workshopId,
+      description: `由 AI 出题任务 ${selectedTask.value?.id || ''} 的已入库题目自动组卷`,
+      duration_minutes: dispatchForm.durationMinutes,
+      passing_score: dispatchForm.passingScore,
+      config: {
+        source: 'ai-generation-task',
+        generation_task_id: selectedTask.value?.id,
+        candidate_count: publishedCandidateRows.value.length,
+      },
+      questions,
+    })
+    const paperVersionId = paperRes.data.id
+    await submitPaperReview(paperVersionId)
+    await publishPaperVersion(paperVersionId)
+    const examRes = await createExamTask({
+      paper_version_id: paperVersionId,
+      workshop_id: dispatchForm.workshopId,
+      name: dispatchForm.examName,
+      description: `由 AI 出题任务 ${selectedTask.value?.id || ''} 组卷下发`,
+      targets: [{ target_type: dispatchForm.targetType, target_id: dispatchForm.targetId }],
+      start_time: normalizeDateTime(dispatchForm.startTime),
+      end_time: normalizeDateTime(dispatchForm.endTime),
+      duration_minutes: dispatchForm.durationMinutes,
+      passing_score: dispatchForm.passingScore,
+      max_attempts: dispatchForm.maxAttempts,
+      allow_retake: dispatchForm.maxAttempts > 1,
+      show_result_immediately: dispatchForm.showResultImmediately,
+      show_answers: dispatchForm.showAnswers,
+      shuffle_questions: dispatchForm.shuffleQuestions,
+      shuffle_options: dispatchForm.shuffleOptions,
+      multiple_choice_scoring: 'ALL_OR_NOTHING',
+      ordering_scoring: 'EXACT',
+    })
+    dispatchVisible.value = false
+    ElMessage.success(`已创建并下发考试，覆盖 ${examRes.data.participant_count || 0} 名工人`)
+  } finally {
+    dispatchingPaper.value = false
+  }
 }
 
 function duplicateTag(level) {
@@ -1717,6 +2077,80 @@ function showBatchResult(data) {
 
 function validationGroups(row) {
   const result = row.validation_result || {}
+  if (result.knowledgeBlockValidation) {
+    const validation = result.knowledgeBlockValidation
+    const issues = validation.issues || []
+    const byCode = codes => issues.filter(item => codes.includes(item.code))
+    return [
+      {
+        title: '知识块候选题校验',
+        passed: validation.passed,
+        issues,
+      },
+      {
+        title: '来源与结构',
+        passed: !byCode([
+          'OPTION_COUNT_INVALID',
+          'QUESTION_TEXT_EMPTY',
+          'SOURCE_KNOWLEDGE_BLOCK_NOT_FOUND',
+          'SOURCE_KNOWLEDGE_BLOCK_NOT_CONFIRMED',
+          'SOURCE_GROUNDING_MISSING',
+          'CORRECT_ANSWER_SOURCE_MISSING',
+          'SOURCE_KNOWLEDGE_BLOCK_IDS_MISSING',
+        ]).length,
+        issues: byCode([
+          'OPTION_COUNT_INVALID',
+          'QUESTION_TEXT_EMPTY',
+          'SOURCE_KNOWLEDGE_BLOCK_NOT_FOUND',
+          'SOURCE_KNOWLEDGE_BLOCK_NOT_CONFIRMED',
+          'SOURCE_GROUNDING_MISSING',
+          'CORRECT_ANSWER_SOURCE_MISSING',
+          'SOURCE_KNOWLEDGE_BLOCK_IDS_MISSING',
+        ]),
+      },
+      {
+        title: '选项质量',
+        passed: !byCode([
+          'OPTION_TOO_SHORT',
+          'OPTION_TOO_LONG',
+          'OPTION_DUPLICATE',
+          'OPTION_COPIES_STEM',
+          'OPTION_COPIES_SOURCE_TEXT',
+          'OPTION_TYPE_MISMATCH',
+          'CORRECT_OPTION_LENGTH_BIAS',
+        ]).length,
+        issues: byCode([
+          'OPTION_TOO_SHORT',
+          'OPTION_TOO_LONG',
+          'OPTION_DUPLICATE',
+          'OPTION_COPIES_STEM',
+          'OPTION_COPIES_SOURCE_TEXT',
+          'OPTION_TYPE_MISMATCH',
+          'CORRECT_OPTION_LENGTH_BIAS',
+        ]),
+      },
+      {
+        title: '干扰项质量',
+        passed: !byCode(['WEAK_DISTRACTOR', 'NO_DISCRIMINATION_VALUE']).length,
+        issues: byCode(['WEAK_DISTRACTOR', 'NO_DISCRIMINATION_VALUE']),
+      },
+      {
+        title: '答案依据',
+        passed: !byCode([
+          'ANSWER_COUNT_INVALID',
+          'KNOWLEDGE_BLOCK_NOT_CONFIRMED',
+          'ANSWER_NOT_GROUNDED',
+          'STEM_REVEALS_ANSWER',
+        ]).length,
+        issues: byCode([
+          'ANSWER_COUNT_INVALID',
+          'KNOWLEDGE_BLOCK_NOT_CONFIRMED',
+          'ANSWER_NOT_GROUNDED',
+          'STEM_REVEALS_ANSWER',
+        ]),
+      },
+    ]
+  }
   const hard = result.hardValidation || { passed: false, issues: [] }
   const semantic = result.semanticValidation || { passed: false, issues: [] }
   const semanticIssues = semantic.issues || []
@@ -1751,6 +2185,17 @@ function validationGroups(row) {
 }
 
 function displayIssueReason(issue) {
+  const map = {
+    WEAK_DISTRACTOR: '干扰项包含“允许、无要求、可忽略”等粗暴反向表述，容易被一眼排除。',
+    CORRECT_OPTION_LENGTH_BIAS: '正确选项明显比错误选项更长，存在通过长度猜答案的风险。',
+    OPTION_TYPE_MISMATCH: '选项类型不一致，例如把动作、状态、数值、对象混在一起比较。',
+    ANSWER_NOT_GROUNDED: '正确答案与来源知识块的标准依据匹配度不足。',
+    NO_DISCRIMINATION_VALUE: '选项缺少实际辨析价值。',
+    OPTION_COPIES_SOURCE_TEXT: '选项整句复制了来源标准文本。',
+    OPTION_COPIES_STEM: '选项复制了题干内容。',
+    SOURCE_GROUNDING_MISSING: '缺少来源知识块的标准依据或原文证据。',
+  }
+  if (map[issue?.code]) return map[issue.code]
   if (['DISTRACTOR_DIRECT_OPPOSITE', 'DISTRACTOR_TOO_CHILDISH'].includes(issue?.code)) {
     return '错误项过于直接或幼稚，建议改为同业务语境下的非当前考点要求。'
   }
@@ -2015,15 +2460,17 @@ async function loadVisualParseV2Results() {
     if (visualQualityFilter.value) params.quality_status = visualQualityFilter.value
     const imageParams = {}
     if (selectedVisualPageNumber.value) imageParams.page_number = selectedVisualPageNumber.value
-    const [visual, knowledge, imageAssets] = await Promise.all([
+    const [visual, knowledge, imageAssets, bindings] = await Promise.all([
       listSourceDocumentVisualBlocks(selectedDocument.value.id, params),
       listSourceDocumentKnowledgeBlocks(selectedDocument.value.id, params),
       listSourceDocumentImageAssets(selectedDocument.value.id, imageParams),
+      listSourceDocumentImageKnowledgeBindings(selectedDocument.value.id, imageParams),
     ])
     visualPages.value = visual.data.pages || []
     visualBlocks.value = visual.data.blocks?.items || []
     knowledgeBlocks.value = knowledge.data.items || []
     sourceDocumentImageAssets.value = imageAssets.data.items || []
+    imageKnowledgeBindings.value = bindings.data.items || []
     if (!selectedVisualPageNumber.value && visualPages.value.length) {
       selectedVisualPageNumber.value = visualPages.value[0].page_number
     }
@@ -2047,6 +2494,39 @@ async function extractSelectedDocumentImageAssets(force = false) {
   }
 }
 
+async function runSelectedDocumentImageBinding(force = false) {
+  if (!selectedDocument.value) return
+  bindingImageKnowledge.value = true
+  try {
+    const res = await runSourceDocumentImageKnowledgeBinding(selectedDocument.value.id, {
+      force,
+      mode: 'VISUAL_MODEL_ANNOTATED_PAGE',
+    })
+    ElMessage.success(`图片知识块绑定完成：候选 ${res.data.candidatePairCount || 0} 对，待审绑定 ${res.data.referenceCount || 0} 条`)
+    await loadVisualParseV2Results()
+  } finally {
+    bindingImageKnowledge.value = false
+  }
+}
+
+async function confirmImageBinding(image) {
+  if (!selectedDocument.value) return
+  const referenceId = image.referenceId || image.reference_id
+  if (!referenceId) return
+  await confirmSourceDocumentImageKnowledgeBinding(selectedDocument.value.id, referenceId)
+  ElMessage.success('图片绑定已确认')
+  await loadVisualParseV2Results()
+}
+
+async function rejectImageBinding(image) {
+  if (!selectedDocument.value) return
+  const referenceId = image.referenceId || image.reference_id
+  if (!referenceId) return
+  await rejectSourceDocumentImageKnowledgeBinding(selectedDocument.value.id, referenceId)
+  ElMessage.success('图片绑定已驳回')
+  await loadVisualParseV2Results()
+}
+
 function onKnowledgeBlockSelectionChange(rows) {
   selectedKnowledgeBlockRows.value = rows
 }
@@ -2067,6 +2547,18 @@ async function confirmKnowledgeBlock(row) {
   await updateKnowledgeBlock(row.id, { status: 'CONFIRMED' })
   ElMessage.success('知识块已确认')
   await loadVisualParseV2Results()
+  await refreshKnowledgeState()
+}
+
+async function confirmSelectedKnowledgeBlocks() {
+  if (!selectedDocument.value || !selectedSyncableKnowledgeBlocks.value.length) return
+  const syncCount = selectedSyncableKnowledgeBlocks.value.length
+  await batchConfirmKnowledgeBlocks(selectedDocument.value.id, {
+    block_ids: selectedSyncableKnowledgeBlocks.value.map(item => item.id),
+  })
+  ElMessage.success(`已确认/同步 ${syncCount} 个知识块`)
+  await loadVisualParseV2Results()
+  await refreshKnowledgeState()
 }
 
 async function confirmAllPendingKnowledgeBlocks() {
@@ -2074,6 +2566,18 @@ async function confirmAllPendingKnowledgeBlocks() {
   await batchConfirmKnowledgeBlocks(selectedDocument.value.id, { block_ids: pendingKnowledgeBlocks.value.map(item => item.id) })
   ElMessage.success('待审核知识块已确认')
   await loadVisualParseV2Results()
+  await refreshKnowledgeState()
+}
+
+async function syncAllConfirmedKnowledgeBlocks() {
+  if (!selectedDocument.value || !allConfirmedKnowledgeBlocks.value.length) return
+  const syncCount = allConfirmedKnowledgeBlocks.value.length
+  await batchConfirmKnowledgeBlocks(selectedDocument.value.id, {
+    block_ids: allConfirmedKnowledgeBlocks.value.map(item => item.id),
+  })
+  ElMessage.success(`已同步 ${syncCount} 个已确认知识块`)
+  await loadVisualParseV2Results()
+  await refreshKnowledgeState()
 }
 
 async function disableSelectedKnowledgeBlocks() {
@@ -2081,18 +2585,21 @@ async function disableSelectedKnowledgeBlocks() {
   await batchDisableKnowledgeBlocks(selectedDocument.value.id, { block_ids: selectedKnowledgeBlockRows.value.map(item => item.id) })
   ElMessage.success('已禁用选中知识块')
   await loadVisualParseV2Results()
+  await refreshKnowledgeState()
 }
 
 async function generateCandidatesFromConfirmedBlocks() {
-  if (!selectedTask.value || !confirmedKnowledgeBlocks.value.length) return
+  if (!selectedTask.value || !candidateSourceKnowledgeBlocks.value.length) return
+  const sourceBlocks = candidateSourceKnowledgeBlocks.value
   const res = await generateFromKnowledgeBlocks(selectedTask.value.id, {
-    knowledge_block_ids: confirmedKnowledgeBlocks.value.map(item => item.id),
+    knowledge_block_ids: sourceBlocks.map(item => item.id),
     question_types: ['single_choice'],
     option_count: 4,
-    max_candidates: confirmedKnowledgeBlocks.value.length,
+    max_candidates: sourceBlocks.length,
   })
   ElMessage.success(`已生成四选候选题 ${res.data.created?.length || 0} 道`)
   await loadCandidates()
+  await refreshKnowledgeState()
 }
 
 async function showKnowledgeBlockSource(row) {
@@ -2292,9 +2799,18 @@ async function generate() {
 }
 
 onMounted(async () => {
-  const [workshopRes, documentRes] = await Promise.all([listWorkshops(), listTrainingDocuments()])
+  const [workshopRes, documentRes, teamRes, positionRes, workerRes] = await Promise.all([
+    listWorkshops(),
+    listTrainingDocuments(),
+    listTeams(),
+    listPositions(),
+    listWorkers({ page_size: 200 }),
+  ])
   workshops.value = workshopRes.data || []
   documents.value = documentRes.data || []
+  teams.value = teamRes.data || []
+  positions.value = positionRes.data || []
+  workers.value = workerRes.data?.items || []
   form.workshop_id = workshops.value[0]?.id || ''
   taskWorkshopId.value = workshops.value[0]?.id || ''
   await loadTasks()
@@ -2457,6 +2973,26 @@ p{margin:6px 0 0;color:#606266}
 .inline-actions{display:flex;gap:10px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .inline-actions .el-select{width:180px}
 .inline-actions .el-input{width:220px}
+.dispatch-form-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  column-gap:16px;
+}
+.dispatch-form-grid :deep(.el-select),
+.dispatch-form-grid :deep(.el-date-editor){
+  width:100%;
+}
+.dispatch-options{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px 18px;
+  line-height:32px;
+}
+.empty-hint{
+  padding:8px 12px;
+  color:#909399;
+  text-align:center;
+}
 .knowledge-summary-text{
   color:#606266;
   font-size:13px;
@@ -2507,6 +3043,14 @@ p{margin:6px 0 0;color:#606266}
 .visual-v2-bbox{position:absolute;border:2px solid #f56c6c;background:rgba(245,108,108,.14);box-shadow:0 0 0 1px rgba(255,255,255,.8) inset;pointer-events:none}
 .visual-v2-side{min-width:0;display:grid;gap:12px}
 .source-image-thumb{width:58px;height:58px;border:1px solid #e4e7ed;border-radius:4px;background:#f5f7fa}
+.related-image-list{display:flex;flex-direction:column;gap:8px}
+.related-image-item{display:flex;gap:8px;align-items:flex-start}
+.related-image-thumb{width:52px;height:52px;border:1px solid #e4e7ed;border-radius:4px;background:#f5f7fa;flex:0 0 auto}
+.related-image-meta{min-width:0;line-height:1.4}
+.binding-confidence{margin-left:6px;color:#606266;font-size:12px}
+.binding-method{font-size:12px;color:#909399;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:130px}
+.related-image-actions{display:flex;gap:4px}
+.muted-text{color:#909399}
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
 .issue-line{margin-top:6px;font-size:12px;color:#c45656}

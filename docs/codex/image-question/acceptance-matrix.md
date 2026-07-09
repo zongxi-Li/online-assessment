@@ -8,6 +8,24 @@
 
 ## 阶段 0：基线
 
+## 2026-07-09 Phase B：基于标注页面图的图片资产与知识块绑定
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| V2B-01 | 新增 V2 图片知识块绑定表 | PASS | `0028_source_document_image_references.py`; `SourceDocumentImageReference` |
+| V2B-02 | 候选对按同页 bbox 生成并过滤低分候选 | PASS | `ImageBindingCandidateService`; `test_visual_image_knowledge_binding.py` |
+| V2B-03 | 可生成带 `IMG_x` / `KB_x` 的标注页面图 | PASS | `AnnotatedPageImageService`; `test_annotated_page_image_contains_img_and_kb_labels` |
+| V2B-04 | 视觉绑定输出执行标签、候选对、同页、置信度强校验 | PASS | `ImageKnowledgeBindingService`; tests cover nonexistent labels, outside pair, cross-page, low-confidence |
+| V2B-05 | 绑定默认 `PENDING_REVIEW`，不自动确认 | PASS | `test_visual_model_binding_writes_reference_and_parse_metadata` |
+| V2B-06 | `force=False` 幂等，`force=True` 清理自动绑定但保留 `MANUAL` | PASS | `test_force_false_idempotent_and_force_true_keeps_manual` |
+| V2B-07 | 支持确认、驳回和人工新增绑定 | PASS | `test_confirm_reject_and_manual_binding_apis` |
+| V2B-08 | knowledge blocks 返回 `related_images`，来源为新 reference 表 | PASS | `test_visual_model_binding_writes_reference_and_parse_metadata`; `GET /source-documents/{id}/knowledge-blocks` |
+| V2B-09 | parse-v2 metadata 包含图片绑定状态和引用数 | PASS | `test_visual_model_binding_writes_reference_and_parse_metadata` |
+| V2B-10 | 不生成图片候选题、不写正式题 | PASS | service/API scope; tests assert `Question` count remains 0 |
+| V2B-11 | 旧图片题 API 仍为 404 | PASS | `test_old_image_api_still_404_and_option_count_two_rejected` |
+| V2B-12 | `option_count=2` 仍返回 422 | PASS | same test; generate-from-knowledge-blocks protection |
+| V2B-13 | 管理端 V2 页面可查看并审核绑定关系 | PASS | `apps/admin/src/views/generation/Index.vue`; `cd apps/admin; npm run build` PASS |
+
 ## 2026-07-08 PDF Visual Parse V2 Doubao timeout hardening
 
 | ID | Acceptance item | Result | Evidence |

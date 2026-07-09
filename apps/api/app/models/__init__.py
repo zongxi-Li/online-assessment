@@ -60,7 +60,11 @@ from app.models.question import (
     StyleProfileVersion,
 )
 from app.models.question_detail import QuestionAcceptedAnswer, QuestionOption
-from app.models.source_document_image import SourceDocumentImageAsset, SourceDocumentImageOccurrence
+from app.models.source_document_image import (
+    SourceDocumentImageAsset,
+    SourceDocumentImageOccurrence,
+    SourceDocumentImageReference,
+)
 from app.models.training import DocumentChunk
 from app.models.workforce import Position, Team, Workshop
 
@@ -97,6 +101,7 @@ __all__ = [
     "DocumentParseTask",
     "SourceDocumentImageAsset",
     "SourceDocumentImageOccurrence",
+    "SourceDocumentImageReference",
     "DocumentImageAsset",
     "DocumentImageRegion",
     "DocumentPageExtraction",

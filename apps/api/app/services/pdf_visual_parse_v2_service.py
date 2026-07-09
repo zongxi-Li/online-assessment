@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, DocumentVisualBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionGenerationTask
+from app.models.source_document_image import SourceDocumentImageReference
+from app.services.image_knowledge_binding_service import ImageKnowledgeBindingService
 from app.services.knowledge_block_assembler_service import KnowledgeBlockAssemblerService
 from app.services.model_providers.base import ProviderResponseError
 from app.services.pdf_embedded_image_extraction_service import PdfEmbeddedImageExtractionService
@@ -165,6 +167,16 @@ class PdfVisualParseV2Service:
                                 DocumentVisualBlock.tenant_id == document.tenant_id,
                             )
                         )
+                        failed_page_knowledge_ids = select(DocumentKnowledgeBlock.id).where(
+                            DocumentKnowledgeBlock.document_id == document.id,
+                            DocumentKnowledgeBlock.page_id == page.id,
+                            DocumentKnowledgeBlock.tenant_id == document.tenant_id,
+                        )
+                        await db.execute(
+                            delete(SourceDocumentImageReference).where(
+                                SourceDocumentImageReference.knowledge_block_id.in_(failed_page_knowledge_ids)
+                            )
+                        )
                         await db.execute(
                             delete(DocumentKnowledgeBlock).where(
                                 DocumentKnowledgeBlock.document_id == document.id,
@@ -305,6 +317,14 @@ class PdfVisualParseV2Service:
             message="正在校验解析结果",
         )
 
+        image_binding_stats = await self._bind_images_to_knowledge_blocks(
+            db,
+            task=task,
+            document=document,
+            embedded_image_stats=embedded_image_stats,
+            knowledge_block_count=len(knowledge_blocks),
+            force_reparse=force_reparse,
+        )
         parse_stats = self._visual_parse_stats(visual_blocks)
         metadata = json_loads(document.metadata_json, {})
         metadata["last_visual_parse_v2"] = {
@@ -316,6 +336,7 @@ class PdfVisualParseV2Service:
             "visual_block_count": len(visual_blocks),
             "knowledge_block_count": len(knowledge_blocks),
             **embedded_image_stats,
+            **image_binding_stats,
             **parse_stats,
         }
         document.metadata_json = json_dumps(metadata)
@@ -350,6 +371,7 @@ class PdfVisualParseV2Service:
                 "knowledge_block_count": len(knowledge_blocks),
                 "page_count": len(pages),
                 **embedded_image_stats,
+                **image_binding_stats,
                 **parse_stats,
             },
         )
@@ -363,10 +385,12 @@ class PdfVisualParseV2Service:
             "visual_block_count": len(visual_blocks),
             "knowledge_block_count": len(knowledge_blocks),
             **embedded_image_stats,
+            **image_binding_stats,
             **parse_stats,
         }
 
     async def clear_v2_outputs(self, db: AsyncSession, document_id: str) -> None:
+        await db.execute(delete(SourceDocumentImageReference).where(SourceDocumentImageReference.source_document_id == document_id))
         await db.execute(delete(DocumentKnowledgeBlock).where(DocumentKnowledgeBlock.document_id == document_id))
         await db.execute(delete(DocumentVisualBlock).where(DocumentVisualBlock.document_id == document_id))
 
@@ -408,6 +432,78 @@ class PdfVisualParseV2Service:
                 "embeddedImageExtractionStatus": "FAILED",
                 "embedded_image_extraction_error": error,
                 "embeddedImageExtractionError": error,
+            }
+
+    async def _bind_images_to_knowledge_blocks(
+        self,
+        db: AsyncSession,
+        *,
+        task: QuestionGenerationTask,
+        document: SourceDocument,
+        embedded_image_stats: dict[str, Any],
+        knowledge_block_count: int,
+        force_reparse: bool,
+    ) -> dict[str, Any]:
+        image_asset_count = int(embedded_image_stats.get("image_asset_count") or 0)
+        image_occurrence_count = int(embedded_image_stats.get("image_occurrence_count") or 0)
+        if image_asset_count <= 0 or image_occurrence_count <= 0:
+            return {
+                "image_reference_count": 0,
+                "imageReferenceCount": 0,
+                "image_binding_status": "SKIPPED_NO_IMAGES",
+                "imageBindingStatus": "SKIPPED_NO_IMAGES",
+                "image_binding_mode": settings.IMAGE_BINDING_MODE,
+                "imageBindingMode": settings.IMAGE_BINDING_MODE,
+                "image_binding_invalid_count": 0,
+                "imageBindingInvalidCount": 0,
+            }
+        if knowledge_block_count <= 0:
+            return {
+                "image_reference_count": 0,
+                "imageReferenceCount": 0,
+                "image_binding_status": "SKIPPED_NO_KNOWLEDGE_BLOCKS",
+                "imageBindingStatus": "SKIPPED_NO_KNOWLEDGE_BLOCKS",
+                "image_binding_mode": settings.IMAGE_BINDING_MODE,
+                "imageBindingMode": settings.IMAGE_BINDING_MODE,
+                "image_binding_invalid_count": 0,
+                "imageBindingInvalidCount": 0,
+            }
+        try:
+            result = await ImageKnowledgeBindingService().bind_for_document(
+                db,
+                document,
+                task,
+                force=force_reparse,
+                mode=settings.IMAGE_BINDING_MODE,
+            )
+            reference_count = int(result.get("reference_count") or result.get("referenceCount") or 0)
+            invalid_count = int(result.get("invalid_model_binding_count") or result.get("invalidModelBindingCount") or 0)
+            status = result.get("image_binding_status") or result.get("imageBindingStatus") or "SUCCEEDED"
+            mode = result.get("image_binding_mode") or result.get("imageBindingMode") or settings.IMAGE_BINDING_MODE
+            return {
+                **result,
+                "image_reference_count": reference_count,
+                "imageReferenceCount": reference_count,
+                "image_binding_status": status,
+                "imageBindingStatus": status,
+                "image_binding_mode": mode,
+                "imageBindingMode": mode,
+                "image_binding_invalid_count": invalid_count,
+                "imageBindingInvalidCount": invalid_count,
+            }
+        except Exception as exc:  # noqa: BLE001 - image binding must not fail parse-v2
+            error = _error_text(exc)
+            return {
+                "image_reference_count": 0,
+                "imageReferenceCount": 0,
+                "image_binding_status": "FAILED",
+                "imageBindingStatus": "FAILED",
+                "image_binding_error": error,
+                "imageBindingError": error,
+                "image_binding_mode": settings.IMAGE_BINDING_MODE,
+                "imageBindingMode": settings.IMAGE_BINDING_MODE,
+                "image_binding_invalid_count": 0,
+                "imageBindingInvalidCount": 0,
             }
 
     async def _get_task(self, db: AsyncSession, task_id: str, tenant_id: str) -> QuestionGenerationTask:
@@ -559,7 +655,7 @@ async def visual_block_out(block: DocumentVisualBlock) -> dict[str, Any]:
     }
 
 
-async def knowledge_block_out(block: DocumentKnowledgeBlock) -> dict[str, Any]:
+async def knowledge_block_out(block: DocumentKnowledgeBlock, related_images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {
         "id": block.id,
         "document_id": block.document_id,
@@ -577,6 +673,8 @@ async def knowledge_block_out(block: DocumentKnowledgeBlock) -> dict[str, Any]:
         "visual_description": block.visual_description,
         "bbox": json_loads(block.bbox_json, []),
         "related_image_asset_id": block.related_image_asset_id,
+        "related_images": related_images or [],
+        "relatedImages": related_images or [],
         "confidence": block.confidence,
         "status": block.status,
         "quality_status": block.quality_status,

@@ -14,6 +14,11 @@ from app.database import get_db
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, DocumentVisualBlock, SourceDocument
 from app.models.identity import User
 from app.models.question import QuestionGenerationTask
+from app.models.source_document_image import (
+    SourceDocumentImageAsset,
+    SourceDocumentImageOccurrence,
+    SourceDocumentImageReference,
+)
 from app.schemas.common import paginate, success
 from app.services.audit_service import add_audit_log
 from app.services.document_parse_task_service import (
@@ -21,6 +26,7 @@ from app.services.document_parse_task_service import (
     parse_task_out,
     run_visual_parse_v2_task_sync,
 )
+from app.services.image_knowledge_binding_service import ImageKnowledgeBindingService, json_dumps
 from app.services.knowledge_block_cleaning_service import KnowledgeBlockCleaningService
 from app.services.knowledge_block_point_sync_service import KnowledgeBlockPointSyncService
 from app.services.pdf_embedded_image_extraction_service import PdfEmbeddedImageExtractionService
@@ -45,6 +51,8 @@ KNOWLEDGE_TYPES = {
 }
 KNOWLEDGE_BLOCK_STATUSES = {"DRAFT", "PENDING_REVIEW", "CONFIRMED", "DISABLED", "FAILED"}
 QUALITY_STATUSES = {"PASS", "WARNING", "FAILED"}
+IMAGE_BINDING_REVIEW_STATUSES = {"PENDING_REVIEW", "CONFIRMED", "REJECTED"}
+IMAGE_BINDING_RELATION_TYPES = {"INSPECTION_OBJECT_IMAGE", "VISUAL_STANDARD_REFERENCE", "CONTEXT_IMAGE"}
 
 
 class ParseV2Request(BaseModel):
@@ -73,6 +81,21 @@ class ExtractImageAssetsRequest(BaseModel):
     force: bool = False
 
 
+class RunImageKnowledgeBindingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    force: bool = False
+    mode: str | None = "VISUAL_MODEL_ANNOTATED_PAGE"
+
+
+class ManualImageReferenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    image_asset_id: str
+    image_occurrence_id: str
+    relation_type: str = "INSPECTION_OBJECT_IMAGE"
+
+
 async def _get_source_document(db: AsyncSession, user: User, document_id: str) -> tuple[SourceDocument, QuestionGenerationTask]:
     document = await db.scalar(
         select(SourceDocument).where(
@@ -94,6 +117,39 @@ async def _get_source_document(db: AsyncSession, user: User, document_id: str) -
         raise HTTPException(status_code=404, detail="出题任务不存在")
     ensure_workshop_access(user, task.workshop_id)
     return document, task
+
+
+async def _get_image_reference(
+    db: AsyncSession,
+    user: User,
+    document_id: str,
+    reference_id: str,
+) -> SourceDocumentImageReference:
+    reference = await db.scalar(
+        select(SourceDocumentImageReference).where(
+            SourceDocumentImageReference.id == reference_id,
+            SourceDocumentImageReference.tenant_id == user.tenant_id,
+            SourceDocumentImageReference.source_document_id == document_id,
+        )
+    )
+    if reference is None:
+        raise HTTPException(status_code=404, detail="图片知识块绑定不存在")
+    return reference
+
+
+async def _image_reference_payload(db: AsyncSession, reference: SourceDocumentImageReference) -> dict:
+    row = (
+        await db.execute(
+            select(SourceDocumentImageReference, SourceDocumentImageAsset, SourceDocumentImageOccurrence, DocumentKnowledgeBlock)
+            .join(SourceDocumentImageAsset, SourceDocumentImageAsset.id == SourceDocumentImageReference.image_asset_id)
+            .join(SourceDocumentImageOccurrence, SourceDocumentImageOccurrence.id == SourceDocumentImageReference.image_occurrence_id)
+            .join(DocumentKnowledgeBlock, DocumentKnowledgeBlock.id == SourceDocumentImageReference.knowledge_block_id)
+            .where(SourceDocumentImageReference.id == reference.id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="图片知识块绑定不存在")
+    return await ImageKnowledgeBindingService().reference_out(*row)
 
 
 @router.post("/source-documents/{document_id}/parse-v2")
@@ -187,6 +243,90 @@ async def list_source_document_image_assets(
     return success({"items": items, "total": len(items)})
 
 
+@router.post("/source-documents/{document_id}/image-knowledge-bindings/run")
+async def run_source_document_image_knowledge_binding(
+    document_id: str,
+    payload: RunImageKnowledgeBindingRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, task = await _get_source_document(db, user, document_id)
+    result = await ImageKnowledgeBindingService().bind_for_document(
+        db,
+        document,
+        task,
+        force=payload.force,
+        mode=payload.mode,
+    )
+    add_audit_log(db, user, "bind_images_to_knowledge_blocks", "source_document", document.id, after=result)
+    return success(result)
+
+
+@router.get("/source-documents/{document_id}/image-knowledge-bindings")
+async def list_source_document_image_knowledge_bindings(
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    page_number: int | None = Query(None, ge=1),
+    review_status: str | None = None,
+    knowledge_block_id: str | None = None,
+    image_asset_id: str | None = None,
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    normalized_status = review_status.upper() if review_status else None
+    if normalized_status and normalized_status not in IMAGE_BINDING_REVIEW_STATUSES:
+        raise HTTPException(status_code=422, detail="图片知识块绑定状态非法")
+    items = await ImageKnowledgeBindingService().list_references(
+        db,
+        tenant_id=user.tenant_id,
+        document_id=document.id,
+        page_number=page_number,
+        review_status=normalized_status,
+        knowledge_block_id=knowledge_block_id,
+        image_asset_id=image_asset_id,
+    )
+    return success({"items": items, "total": len(items)})
+
+
+@router.post("/source-documents/{document_id}/image-knowledge-bindings/{reference_id}/confirm")
+async def confirm_source_document_image_knowledge_binding(
+    document_id: str,
+    reference_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    reference = await _get_image_reference(db, user, document.id, reference_id)
+    reference.review_status = "CONFIRMED"
+    await db.flush()
+    payload = await _image_reference_payload(db, reference)
+    add_audit_log(db, user, "confirm_image_knowledge_binding", "source_document_image_reference", reference.id, after=payload)
+    return success(payload)
+
+
+@router.post("/source-documents/{document_id}/image-knowledge-bindings/{reference_id}/reject")
+async def reject_source_document_image_knowledge_binding(
+    document_id: str,
+    reference_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, _ = await _get_source_document(db, user, document_id)
+    reference = await _get_image_reference(db, user, document.id, reference_id)
+    reference.review_status = "REJECTED"
+    await db.flush()
+    payload = await _image_reference_payload(db, reference)
+    add_audit_log(db, user, "reject_image_knowledge_binding", "source_document_image_reference", reference.id, after=payload)
+    return success(payload)
+
+
 @router.get("/source-documents/{document_id}/visual-blocks")
 async def list_source_document_visual_blocks(
     document_id: str,
@@ -273,7 +413,17 @@ async def list_source_document_knowledge_blocks(
     if confidence_min is not None:
         query = query.where(DocumentKnowledgeBlock.confidence >= confidence_min)
     if has_image is not None:
-        query = query.where(DocumentKnowledgeBlock.related_image_asset_id.is_not(None) if has_image else DocumentKnowledgeBlock.related_image_asset_id.is_(None))
+        image_reference_exists = (
+            select(SourceDocumentImageReference.id)
+            .where(
+                SourceDocumentImageReference.tenant_id == user.tenant_id,
+                SourceDocumentImageReference.source_document_id == document.id,
+                SourceDocumentImageReference.knowledge_block_id == DocumentKnowledgeBlock.id,
+                SourceDocumentImageReference.review_status != "REJECTED",
+            )
+            .exists()
+        )
+        query = query.where(image_reference_exists if has_image else ~image_reference_exists)
     if quality_status:
         normalized_quality = quality_status.upper()
         if normalized_quality not in QUALITY_STATUSES:
@@ -296,7 +446,13 @@ async def list_source_document_knowledge_blocks(
             .limit(page_size)
         )
     ).all()
-    return success(paginate([await knowledge_block_out(row) for row in rows], total, page, page_size))
+    related_images = await ImageKnowledgeBindingService().related_images_by_knowledge_block(
+        db,
+        tenant_id=user.tenant_id,
+        document_id=document.id,
+        knowledge_block_ids=[row.id for row in rows],
+    )
+    return success(paginate([await knowledge_block_out(row, related_images.get(row.id, [])) for row in rows], total, page, page_size))
 
 
 @router.post("/source-documents/{document_id}/knowledge-blocks/clean")
@@ -317,6 +473,86 @@ async def clean_source_document_knowledge_blocks(
     )
     add_audit_log(db, user, "clean", "document_knowledge_block", document.id, after=result)
     return success(result)
+
+
+@router.post("/source-documents/{document_id}/knowledge-blocks/{knowledge_block_id}/image-references")
+async def create_knowledge_block_image_reference(
+    document_id: str,
+    knowledge_block_id: str,
+    payload: ManualImageReferenceRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    document, task = await _get_source_document(db, user, document_id)
+    relation_type = payload.relation_type.upper()
+    if relation_type not in IMAGE_BINDING_RELATION_TYPES:
+        raise HTTPException(status_code=422, detail="图片知识块关系类型非法")
+    block = await db.scalar(
+        select(DocumentKnowledgeBlock).where(
+            DocumentKnowledgeBlock.id == knowledge_block_id,
+            DocumentKnowledgeBlock.tenant_id == user.tenant_id,
+            DocumentKnowledgeBlock.document_id == document.id,
+        )
+    )
+    if block is None:
+        raise HTTPException(status_code=404, detail="知识块不存在")
+    asset = await db.scalar(
+        select(SourceDocumentImageAsset).where(
+            SourceDocumentImageAsset.id == payload.image_asset_id,
+            SourceDocumentImageAsset.tenant_id == user.tenant_id,
+            SourceDocumentImageAsset.source_document_id == document.id,
+            SourceDocumentImageAsset.generation_task_id == task.id,
+        )
+    )
+    occurrence = await db.scalar(
+        select(SourceDocumentImageOccurrence).where(
+            SourceDocumentImageOccurrence.id == payload.image_occurrence_id,
+            SourceDocumentImageOccurrence.tenant_id == user.tenant_id,
+            SourceDocumentImageOccurrence.source_document_id == document.id,
+            SourceDocumentImageOccurrence.generation_task_id == task.id,
+            SourceDocumentImageOccurrence.image_asset_id == payload.image_asset_id,
+        )
+    )
+    if asset is None or occurrence is None:
+        raise HTTPException(status_code=404, detail="图片资产或图片位置不存在")
+    existing = await db.scalar(
+        select(SourceDocumentImageReference).where(
+            SourceDocumentImageReference.tenant_id == user.tenant_id,
+            SourceDocumentImageReference.knowledge_block_id == block.id,
+            SourceDocumentImageReference.image_asset_id == asset.id,
+            SourceDocumentImageReference.image_occurrence_id == occurrence.id,
+        )
+    )
+    if existing is not None:
+        existing.relation_type = relation_type
+        existing.binding_method = "MANUAL"
+        existing.review_status = "CONFIRMED"
+        existing.confidence = 1.0
+        existing.reason = "manual binding"
+        existing.metadata_json = json_dumps({"source": "manual"})
+        reference = existing
+    else:
+        reference = SourceDocumentImageReference(
+            tenant_id=user.tenant_id,
+            source_document_id=document.id,
+            generation_task_id=task.id,
+            image_asset_id=asset.id,
+            image_occurrence_id=occurrence.id,
+            knowledge_block_id=block.id,
+            relation_type=relation_type,
+            confidence=1.0,
+            binding_method="MANUAL",
+            review_status="CONFIRMED",
+            reason="manual binding",
+            metadata_json=json_dumps({"source": "manual"}),
+        )
+        db.add(reference)
+    await db.flush()
+    payload_out = await _image_reference_payload(db, reference)
+    add_audit_log(db, user, "manual_image_knowledge_binding", "source_document_image_reference", reference.id, after=payload_out)
+    return success(payload_out)
 
 
 @router.post("/source-documents/{document_id}/knowledge-blocks/batch-confirm")

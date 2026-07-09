@@ -23,6 +23,8 @@
 
 ## 阶段更新
 
+- 2026-07-09 Phase B 基于标注页面图的图片资产与知识块绑定：未新增开放已知问题。`source_document_image_references`、候选对生成、标注页面图、绑定 provider 边界、强校验、审核 API、管理端确认/驳回入口已完成；本阶段不生成图片候选题、不写正式题库，旧图片题 API 仍为 404，`option_count=2` 仍拒绝。
+
 - 2026-07-07 PDF Visual Parse V2 Phase 4：未新增开放已知问题。真实模型 provider adapter 和 mock provider 已接入；真实 API 不可用或未配置 API Key 不阻塞 mock 测试。管理端 provider 展示留作后续 UI 稳定增强。
 
 - 2026-07-06 PDF Visual Parse V2 Phase 3：未新增开放已知问题。正式题发布追溯链路已完成，`question_source_traces` 保存候选题、knowledge block、visual blocks、source document、PDF 页码/bbox 与发布时证据快照；未恢复旧图片题 API 或旧二选一链路。
