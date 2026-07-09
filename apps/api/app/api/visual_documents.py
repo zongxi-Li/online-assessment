@@ -22,6 +22,7 @@ from app.services.document_parse_task_service import (
     run_visual_parse_v2_task_sync,
 )
 from app.services.knowledge_block_cleaning_service import KnowledgeBlockCleaningService
+from app.services.knowledge_block_point_sync_service import KnowledgeBlockPointSyncService
 from app.services.pdf_embedded_image_extraction_service import PdfEmbeddedImageExtractionService
 from app.services.pdf_visual_parse_v2_service import (
     knowledge_block_out,
@@ -343,6 +344,9 @@ async def batch_confirm_source_document_knowledge_blocks(
         row.status = "CONFIRMED"
         row.updated_by = user.id
     await db.flush()
+    sync_service = KnowledgeBlockPointSyncService()
+    for row in rows:
+        await sync_service.sync_confirmed_block(db, block=row, document=document, user_id=user.id)
     rows = (
         await db.scalars(
             select(DocumentKnowledgeBlock).where(
@@ -382,6 +386,9 @@ async def batch_disable_source_document_knowledge_blocks(
         row.status = "DISABLED"
         row.updated_by = user.id
     await db.flush()
+    sync_service = KnowledgeBlockPointSyncService()
+    for row in rows:
+        await sync_service.disable_block_point(db, block=row, user_id=user.id)
     rows = (
         await db.scalars(
             select(DocumentKnowledgeBlock).where(
