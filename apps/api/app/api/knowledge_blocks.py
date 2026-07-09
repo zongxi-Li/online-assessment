@@ -16,6 +16,7 @@ from app.models.identity import User
 from app.models.question import QuestionGenerationTask
 from app.schemas.common import success
 from app.services.audit_service import add_audit_log
+from app.services.knowledge_block_point_sync_service import KnowledgeBlockPointSyncService
 from app.services.pdf_visual_parse_v2_service import knowledge_block_out
 
 router = APIRouter(prefix="/knowledge-blocks", tags=["PDF 视觉解析 V2 知识块"])
@@ -52,7 +53,11 @@ class KnowledgeBlockUpdateRequest(BaseModel):
         return value.upper() if value else value
 
 
-async def _get_knowledge_block(db: AsyncSession, user: User, block_id: str) -> DocumentKnowledgeBlock:
+async def _get_knowledge_block(
+    db: AsyncSession,
+    user: User,
+    block_id: str,
+) -> tuple[DocumentKnowledgeBlock, SourceDocument]:
     block = await db.scalar(
         select(DocumentKnowledgeBlock).where(
             DocumentKnowledgeBlock.id == block_id,
@@ -80,7 +85,7 @@ async def _get_knowledge_block(db: AsyncSession, user: User, block_id: str) -> D
     if task is None:
         raise HTTPException(status_code=404, detail="出题任务不存在")
     ensure_workshop_access(user, task.workshop_id)
-    return block
+    return block, document
 
 
 @router.patch("/{block_id}")
@@ -92,7 +97,7 @@ async def update_knowledge_block(
     _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
     __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
-    block = await _get_knowledge_block(db, user, block_id)
+    block, document = await _get_knowledge_block(db, user, block_id)
     before = await knowledge_block_out(block)
     fields = {key: value for key, value in payload.model_dump().items() if value is not None}
     if not fields:
@@ -101,6 +106,10 @@ async def update_knowledge_block(
         setattr(block, field, value)
     block.updated_by = user.id
     await db.flush()
+    if block.status == "CONFIRMED":
+        await KnowledgeBlockPointSyncService().sync_confirmed_block(db, block=block, document=document, user_id=user.id)
+    elif block.status == "DISABLED":
+        await KnowledgeBlockPointSyncService().disable_block_point(db, block=block, user_id=user.id)
     await db.refresh(block)
     after = await knowledge_block_out(block)
     add_audit_log(db, user, "update", "document_knowledge_block", block.id, before=before, after=after)

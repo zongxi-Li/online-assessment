@@ -18,7 +18,7 @@ from app.models.exam import Exam
 from app.models.identity import User
 from app.models.operations import ExportRecord, PaperQuestion, PaperVersion
 from app.models.paper import Paper
-from app.models.question import Question, QuestionVersion
+from app.models.question import GeneratedQuestionCandidate, Question, QuestionGenerationTask, QuestionVersion
 from app.schemas.common import success
 from app.schemas.workshop_training import (
     PaperQuestionEdit,
@@ -88,6 +88,111 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
     }
 
 
+def _paper_generation_task_id(config: dict | None) -> str | None:
+    if not config:
+        return None
+    raw = config.get("generation_task_id") or config.get("generationTaskId")
+    task_id = str(raw or "").strip()
+    return task_id or None
+
+
+async def _validate_generation_task_paper_source(
+    db: AsyncSession,
+    user: User,
+    data: PaperVersionCreate,
+    question_ids: set[str],
+) -> QuestionGenerationTask | None:
+    task_id = _paper_generation_task_id(data.config)
+    if not task_id:
+        return None
+    task = await db.scalar(
+        select(QuestionGenerationTask).where(
+            QuestionGenerationTask.id == task_id,
+            QuestionGenerationTask.tenant_id == user.tenant_id,
+            QuestionGenerationTask.deleted_at.is_(None),
+        )
+    )
+    if task is None:
+        raise HTTPException(status_code=422, detail="AI 出题任务不存在或已删除")
+    ensure_workshop_access(user, task.workshop_id)
+    if task.workshop_id and task.workshop_id != data.workshop_id:
+        raise HTTPException(status_code=422, detail="试卷车间必须与 AI 出题任务车间一致")
+    if task.paper_version_id:
+        existing_version = await db.scalar(
+            select(PaperVersion).where(
+                PaperVersion.id == task.paper_version_id,
+                PaperVersion.tenant_id == user.tenant_id,
+                PaperVersion.deleted_at.is_(None),
+            )
+        )
+        if existing_version is not None:
+            raise HTTPException(status_code=409, detail="该 AI 出题任务已生成试卷，请在试卷管理中继续处理")
+    candidate_rows = (
+        await db.scalars(
+            select(GeneratedQuestionCandidate).where(
+                GeneratedQuestionCandidate.generation_task_id == task.id,
+                GeneratedQuestionCandidate.tenant_id == user.tenant_id,
+                GeneratedQuestionCandidate.deleted_at.is_(None),
+                GeneratedQuestionCandidate.status == "PUBLISHED",
+                GeneratedQuestionCandidate.published_question_id.in_(question_ids),
+            )
+        )
+    ).all()
+    covered_question_ids = {row.published_question_id for row in candidate_rows if row.published_question_id}
+    if covered_question_ids != question_ids:
+        raise HTTPException(status_code=422, detail="试卷题目必须全部来自当前 AI 出题任务已入库候选题")
+    return task
+
+
+def _bind_generation_task_to_paper_version(
+    task: QuestionGenerationTask | None,
+    paper: Paper,
+    version: PaperVersion,
+    user: User,
+) -> None:
+    if task is None:
+        return
+    task.paper_id = paper.id
+    task.paper_version_id = version.id
+    task.stage = "paper_created"
+    task.progress = max(int(task.progress or 0), 100)
+    task.updated_by = user.id
+
+
+async def _clear_generation_task_paper_binding(
+    db: AsyncSession,
+    version: PaperVersion,
+    user: User,
+) -> None:
+    rows = (
+        await db.scalars(
+            select(QuestionGenerationTask).where(
+                QuestionGenerationTask.tenant_id == user.tenant_id,
+                QuestionGenerationTask.paper_version_id == version.id,
+                QuestionGenerationTask.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for task in rows:
+        task.paper_id = None
+        task.paper_version_id = None
+        if task.stage == "paper_created":
+            task.stage = "ready_to_create_paper"
+            task.progress = min(int(task.progress or 0), 95)
+        task.updated_by = user.id
+
+
+def _config_for_copied_paper(source_config: str) -> str:
+    config = parse_json(source_config, {})
+    task_id = _paper_generation_task_id(config)
+    if task_id:
+        config.pop("generation_task_id", None)
+        config.pop("generationTaskId", None)
+        config["copied_from_generation_task_id"] = task_id
+        config["source"] = "paper-version-copy"
+    return json.dumps(config, ensure_ascii=False)
+
+
 @router.get("/paper-versions")
 async def list_paper_versions(
     user: CurrentUser,
@@ -110,18 +215,20 @@ async def create_paper_version(
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     ensure_workshop_access(user, data.workshop_id)
+    question_ids = {item.question_id for item in data.questions}
     questions = (
         await db.execute(
             select(Question).where(
-                Question.id.in_([item.question_id for item in data.questions]),
+                Question.id.in_(question_ids),
                 Question.tenant_id == user.tenant_id,
                 Question.deleted_at.is_(None),
             )
         )
     ).scalars().all()
     by_id = {row.id: row for row in questions}
-    if len(by_id) != len({item.question_id for item in data.questions}):
+    if len(by_id) != len(question_ids):
         raise HTTPException(status_code=400, detail="部分题目不存在")
+    source_task = await _validate_generation_task_paper_source(db, user, data, question_ids)
     total_score = sum(item.score for item in data.questions)
     if data.passing_score > total_score:
         raise HTTPException(status_code=422, detail="合格分数不能高于总分")
@@ -137,6 +244,7 @@ async def create_paper_version(
         duration_minutes=data.duration_minutes,
         config=json.dumps(data.config, ensure_ascii=False),
         status="DRAFT",
+        is_generated=source_task is not None,
         created_by=user.id,
     )
     db.add(paper)
@@ -179,7 +287,20 @@ async def create_paper_version(
                 created_by=user.id,
             )
         )
-    add_audit_log(db, user, "create", "paper_version", version.id, after={"question_count": len(data.questions)})
+    _bind_generation_task_to_paper_version(source_task, paper, version, user)
+    add_audit_log(
+        db,
+        user,
+        "create",
+        "paper_version",
+        version.id,
+        after={
+            "question_count": len(data.questions),
+            "generation_task_id": source_task.id if source_task else None,
+            "paper_id": paper.id,
+            "paper_version_id": version.id,
+        },
+    )
     await db.flush()
     return success(await _version_detail(db, version))
 
@@ -238,6 +359,7 @@ async def delete_paper_version(
             paper.status = "archived"
             paper.deleted_at = now
             paper.updated_by = user.id
+    await _clear_generation_task_paper_binding(db, version, user)
     add_audit_log(db, user, "delete", "paper_version", version.id, before=detail)
     return success({"deleted": True, "id": version.id, "paper_deleted": remaining == 0})
 
@@ -459,6 +581,7 @@ async def copy_paper_version(
         await db.scalar(select(func.max(PaperVersion.version_number)).where(PaperVersion.paper_id == source.paper_id))
         or 0
     ) + 1
+    target_config = _config_for_copied_paper(source.config)
     target = PaperVersion(
         tenant_id=user.tenant_id,
         paper_id=source.paper_id,
@@ -467,7 +590,7 @@ async def copy_paper_version(
         status="DRAFT",
         total_score=source.total_score,
         passing_score=source.passing_score,
-        config=source.config,
+        config=target_config,
         change_note=data.change_note,
         created_by=user.id,
     )

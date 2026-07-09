@@ -154,6 +154,7 @@ export const getDocumentPagePreview = (id, pageNumber) => request.get(`/admin/do
 // 试卷版本
 export const listPaperVersions = () => request.get('/paper-versions')
 export const getPaperVersion = (id) => request.get(`/paper-versions/${id}`)
+export const createPaperVersion = (data) => request.post('/paper-versions', data)
 export const deletePaperVersion = (id) => request.delete(`/paper-versions/${id}`)
 export const exportPaperVersion = (id) => request.get(`/paper-versions/${id}/export`, { responseType: 'blob' })
 export const updatePaperQuestion = (versionId, itemId, data) => request.patch(`/paper-versions/${versionId}/questions/${itemId}`, data)

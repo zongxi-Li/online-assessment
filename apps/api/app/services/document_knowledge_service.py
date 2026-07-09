@@ -608,6 +608,10 @@ async def extract_knowledge_points(db: AsyncSession, *, task: QuestionGeneration
         )
     ).all()
     for point in existing:
+        metadata = _json_loads(point.metadata_json, {})
+        locator = _json_loads(point.source_locator, {})
+        if metadata.get("source") == "document_knowledge_blocks" or locator.get("knowledgeBlockId"):
+            continue
         point.status = "DISABLED"
         point.deleted_at = now
         point.updated_by = user_id

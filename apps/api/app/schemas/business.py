@@ -141,6 +141,8 @@ class QuestionGenerationTaskOut(BaseModel):
     id: str
     workshop_id: str | None = None
     course_id: str | None = None
+    paper_id: str | None = None
+    paper_version_id: str | None = None
     status: str
     progress: int
     stage: str

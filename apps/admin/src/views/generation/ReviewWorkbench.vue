@@ -1,0 +1,1204 @@
+<template>
+  <div class="page-container review-workbench">
+    <header class="workbench-header">
+      <div>
+        <h2>V2 审核工作台</h2>
+        <p>把模型解析、知识块确认、候选题审核、正式入库和试卷草稿预览拆成清晰的人机协作步骤。</p>
+      </div>
+      <div class="header-actions">
+        <el-select v-model="selectedTaskId" filterable placeholder="选择 AI 出题任务" @change="selectTaskById">
+          <el-option
+            v-for="item in tasks"
+            :key="item.id"
+            :label="`${shortId(item.id)} · ${formatDate(item.created_at)}`"
+            :value="item.id"
+          />
+        </el-select>
+        <el-button :icon="Refresh" :loading="loading" @click="loadWorkbench">刷新</el-button>
+      </div>
+    </header>
+
+    <el-alert
+      class="human-alert"
+      type="info"
+      :closable="false"
+      show-icon
+      title="机器只负责提出结构化结果和候选题；确认、编辑、批准、入库和试卷发布必须由人工完成。"
+    />
+
+    <el-alert
+      v-if="taskLoadError"
+      class="human-alert"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="taskLoadError"
+    />
+
+    <el-empty v-if="!selectedTask" description="请选择一个 AI 出题任务进入审核">
+      <el-button type="primary" @click="router.push('/generation')">返回任务入口</el-button>
+    </el-empty>
+
+    <template v-else>
+      <section class="status-grid">
+        <div class="status-card">
+          <span>资料</span>
+          <strong>{{ taskDocuments.length }}</strong>
+          <small>{{ parsedDocumentCount }} 份已解析</small>
+        </div>
+        <div class="status-card">
+          <span>知识块</span>
+          <strong>{{ confirmedBlockCount }} / {{ knowledgeBlocks.length }}</strong>
+          <small>人工确认 / 机器产出</small>
+        </div>
+        <div class="status-card">
+          <span>候选题</span>
+          <strong>{{ candidates.length }}</strong>
+          <small>{{ approvedCount }} 已批准，{{ publishedCount }} 已入库</small>
+        </div>
+        <div class="status-card">
+          <span>下一步</span>
+          <strong>{{ nextAction.title }}</strong>
+          <small>{{ nextAction.detail }}</small>
+        </div>
+      </section>
+
+      <section class="handoff-strip">
+        <div :class="['handoff-step', { active: activeStage === 'parse', done: knowledgeBlocks.length }]">
+          <span>机器解析</span>
+          <strong>{{ visualBlocks.length }}</strong>
+          <small>视觉块</small>
+        </div>
+        <div :class="['handoff-step', { active: activeStage === 'knowledge', done: confirmedBlockCount }]">
+          <span>人工确认</span>
+          <strong>{{ confirmedBlockCount }}</strong>
+          <small>已确认知识块</small>
+        </div>
+        <div :class="['handoff-step', { active: activeStage === 'candidates', done: approvedCount || publishedCount }]">
+          <span>题目审核</span>
+          <strong>{{ approvedCount + publishedCount }}</strong>
+          <small>已批准/入库</small>
+        </div>
+        <div :class="['handoff-step', { active: activeStage === 'dispatch', done: publishedCandidateRows.length }]">
+          <span>试卷预览</span>
+          <strong>{{ publishedCandidateRows.length }}</strong>
+          <small>可组卷题</small>
+        </div>
+      </section>
+
+      <div class="machine-human-grid">
+        <aside class="left-panel">
+          <div class="panel-title">
+            <span>任务资料</span>
+            <el-tag>{{ selectedTask.status }}</el-tag>
+          </div>
+          <div class="document-actions">
+            <el-upload :auto-upload="false" :show-file-list="false" :on-change="uploadTaskDocument">
+              <el-button size="small" type="primary" :icon="Upload" :loading="uploadingDocument">上传资料</el-button>
+            </el-upload>
+            <el-button size="small" :icon="Plus" :loading="attachingDocument" @click="openAttachDocumentDialog">
+              关联已有
+            </el-button>
+          </div>
+          <el-table v-loading="loadingDocuments" :data="taskDocuments" border size="small" @row-click="selectDocument">
+            <el-table-column prop="original_filename" label="资料" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="status" label="状态" width="92">
+              <template #default="{ row }"><el-tag :type="documentStatusTag(row.status)" effect="plain">{{ row.status }}</el-tag></template>
+            </el-table-column>
+            <el-table-column prop="page_count" label="页" width="56" />
+          </el-table>
+          <el-empty v-if="!loadingDocuments && !taskDocuments.length" description="当前任务暂无资料" />
+
+          <div class="panel-title with-gap">
+            <span>PDF 原图资产</span>
+            <el-button size="small" :icon="Picture" :disabled="!selectedDocument" :loading="extractingImageAssets" @click="extractImageAssets">提取</el-button>
+          </div>
+          <div v-loading="loadingImageAssets" class="asset-strip">
+            <div v-for="asset in visibleImageAssets" :key="asset.id" class="asset-card">
+              <img v-if="asset.image_url" :src="asset.image_url" alt="PDF 原图" />
+              <div v-else class="asset-placeholder">image</div>
+              <span>第 {{ (asset.page_numbers || asset.pageNumbers || []).join('、') || '-' }} 页</span>
+              <small>{{ asset.width || '-' }} x {{ asset.height || '-' }} · {{ formatSize(asset.file_size || asset.fileSize) }}</small>
+            </div>
+            <el-empty v-if="selectedDocument && !visibleImageAssets.length && !loadingImageAssets" description="暂无原图资产" />
+          </div>
+        </aside>
+
+        <main class="main-panel">
+          <el-tabs v-model="activeStage">
+            <el-tab-pane label="1. 机器解析" name="parse">
+              <div class="stage-toolbar">
+                <el-select v-model="selectedDocumentId" placeholder="选择资料" @change="onDocumentIdChange">
+                  <el-option v-for="item in taskDocuments" :key="item.id" :label="item.original_filename" :value="item.id" />
+                </el-select>
+                <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="onVisualPageChange">
+                  <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
+                </el-select>
+                <el-button type="primary" :icon="DataAnalysis" :disabled="!selectedDocument" :loading="parsingDocumentId === selectedDocument?.id" @click="parseSelectedDocument">视觉解析 V2</el-button>
+                <el-button :icon="Refresh" :disabled="!selectedDocument" @click="loadVisualResults">刷新解析结果</el-button>
+              </div>
+              <div v-if="visualParseTask" class="parse-progress-card">
+                <div class="parse-progress-head">
+                  <strong>{{ parseTaskStageLabel }}</strong>
+                  <el-tag :type="parseTaskStatusTag(visualParseTask.status)" effect="plain">{{ visualParseTask.status }}</el-tag>
+                </div>
+                <el-progress :percentage="parseTaskProgressPercent" :status="parseProgressStatus" />
+                <div class="parse-progress-meta">
+                  <span>页数 {{ parseTaskProcessedPages }} / {{ parseTaskTotalPages }}</span>
+                  <span>{{ visualParseTask.message || '-' }}</span>
+                </div>
+                <el-alert
+                  v-if="['FAILED', 'PARTIAL_SUCCEEDED'].includes(visualParseTask.status)"
+                  class="parse-error"
+                  :type="visualParseTask.status === 'FAILED' ? 'error' : 'warning'"
+                  :closable="false"
+                  show-icon
+                  :title="visualParseTask.errorMessage || visualParseTask.error_message || '部分页面解析失败，知识块可能不完整'"
+                />
+              </div>
+              <el-row :gutter="12">
+                <el-col :span="10">
+                  <div class="preview-box">
+                    <div v-if="currentVisualPage?.rendered_image_url" class="preview-stage">
+                      <img :src="currentVisualPage.rendered_image_url" alt="PDF 页面预览" />
+                      <div v-if="selectedVisualBlockStyle" class="preview-bbox" :style="selectedVisualBlockStyle" />
+                    </div>
+                    <el-empty v-else description="暂无页面预览" />
+                  </div>
+                </el-col>
+                <el-col :span="14">
+                  <el-table :data="currentPageVisualBlocks" border height="360" @row-click="selectVisualBlock">
+                    <el-table-column prop="page_number" label="页" width="58" />
+                    <el-table-column prop="block_type" label="类型" width="110" />
+                    <el-table-column prop="status" label="状态" width="96" />
+                    <el-table-column prop="text" label="机器识别文本" min-width="220" show-overflow-tooltip />
+                  </el-table>
+                </el-col>
+              </el-row>
+            </el-tab-pane>
+
+            <el-tab-pane label="2. 知识块闸门" name="knowledge">
+              <div class="stage-toolbar">
+                <el-select v-model="knowledgeStatusFilter" clearable placeholder="状态" @change="loadKnowledgeBlocks">
+                  <el-option label="待审核" value="PENDING_REVIEW" />
+                  <el-option label="已确认" value="CONFIRMED" />
+                  <el-option label="已禁用" value="DISABLED" />
+                </el-select>
+                <el-select v-model="knowledgeQualityFilter" clearable placeholder="质量" @change="loadKnowledgeBlocks">
+                  <el-option label="通过" value="PASS" />
+                  <el-option label="警告" value="WARNING" />
+                  <el-option label="失败" value="FAILED" />
+                </el-select>
+                <el-button :icon="MagicStick" :disabled="!selectedDocument" :loading="cleaningKnowledge" @click="cleanKnowledge">清洗知识块</el-button>
+                <el-button type="success" :disabled="!selectedReviewableKnowledgeRows.length" @click="confirmSelectedBlocks">确认选中 {{ selectedReviewableKnowledgeRows.length || '' }}</el-button>
+                <el-button type="warning" :disabled="!selectedKnowledgeRows.length" @click="disableSelectedBlocks">禁用选中 {{ selectedKnowledgeRows.length || '' }}</el-button>
+              </div>
+              <el-table v-loading="loadingKnowledgeBlocks" :data="knowledgeBlocks" border height="430" @selection-change="rows => selectedKnowledgeRows = rows">
+                <el-table-column type="selection" width="42" />
+                <el-table-column type="expand">
+                  <template #default="{ row }">
+                    <div class="evidence-detail">
+                      <el-descriptions :column="2" border>
+                        <el-descriptions-item label="来源页">第 {{ row.page_number || '-' }} 页</el-descriptions-item>
+                        <el-descriptions-item label="来源视觉块">{{ (row.source_block_ids || []).join('、') || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="原文片段" :span="2">{{ row.source_text || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="视觉描述" :span="2">{{ row.visual_description || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="bbox" :span="2">{{ formatJson(row.bbox) }}</el-descriptions-item>
+                      </el-descriptions>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="page_number" label="页" width="58" />
+                <el-table-column prop="status" label="人工状态" width="110">
+                  <template #default="{ row }"><el-tag :type="knowledgeStatusTag(row.status)" effect="plain">{{ knowledgeStatusText(row.status) }}</el-tag></template>
+                </el-table-column>
+                <el-table-column prop="quality_status" label="质量" width="96">
+                  <template #default="{ row }"><el-tag :type="qualityTag(row.quality_status)" effect="plain">{{ qualityText(row.quality_status) }}</el-tag></template>
+                </el-table-column>
+                <el-table-column prop="inspection_object" label="对象" min-width="130" show-overflow-tooltip />
+                <el-table-column prop="inspection_action" label="动作" min-width="130" show-overflow-tooltip />
+                <el-table-column prop="standard" label="标准要求" min-width="260" show-overflow-tooltip />
+                <el-table-column label="问题" min-width="180" show-overflow-tooltip>
+                  <template #default="{ row }">{{ issueText(row) }}</template>
+                </el-table-column>
+                <el-table-column label="证据" width="82" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" @click="showKnowledgeSource(row)">看来源</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+
+            <el-tab-pane label="3. 候选题闸门" name="candidates">
+              <div class="stage-toolbar">
+                <el-button type="primary" :disabled="!candidateSourceBlocks.length" :loading="generatingCandidates" @click="generateCandidatesFromBlocks">
+                  生成四选候选题 {{ candidateSourceBlocks.length || '' }}
+                </el-button>
+                <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">批准选中 {{ selectedApprovableCandidates.length || '' }}</el-button>
+                <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
+                <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">驳回选中 {{ selectedRejectableCandidates.length || '' }}</el-button>
+              </div>
+              <el-table v-loading="loadingCandidates" :data="candidates" border height="430" @selection-change="rows => selectedCandidateRows = rows">
+                <el-table-column type="selection" width="42" />
+                <el-table-column type="expand">
+                  <template #default="{ row }">
+                    <div class="evidence-detail candidate-evidence">
+                      <div class="section-title">选项与答案</div>
+                      <el-tag v-for="option in row.options || []" :key="option.key" class="option-tag" :type="option.correct ? 'success' : 'info'">
+                        {{ option.key }}. {{ option.content || option.text }}{{ option.correct ? '（正确）' : '' }}
+                      </el-tag>
+                      <div class="section-title">来源依据</div>
+                      <el-descriptions :column="1" border>
+                        <el-descriptions-item v-for="item in row.source_evidence || []" :key="item.knowledgeBlockId || item.knowledgePointId || item.sourceText" :label="item.knowledgeBlockId || item.knowledgePointId || '来源'">
+                          {{ item.sourceText || item.source_text || item.standard || '-' }}
+                        </el-descriptions-item>
+                      </el-descriptions>
+                      <div class="section-title">校验结果</div>
+                      <div class="validation-groups">
+                        <div v-for="group in validationGroups(row)" :key="group.title" class="validation-group">
+                          <strong>{{ group.title }}：</strong>
+                          <el-tag :type="group.passed ? 'success' : 'danger'" size="small">{{ group.passed ? '通过' : '失败' }}</el-tag>
+                          <div v-for="issue in group.issues" :key="`${issue.code}-${issue.field}-${issue.message || issue.reason}`" class="issue-line">
+                            {{ issue.field || '-' }} / {{ issue.code || '-' }}：{{ issue.message || issue.reason || '-' }}
+                          </div>
+                        </div>
+                      </div>
+                      <div class="section-title">模型与追溯</div>
+                      <el-descriptions :column="2" border>
+                        <el-descriptions-item label="Provider">{{ row.model_metadata?.provider || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="Prompt">{{ row.generation_prompt_version || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="知识块" :span="2">{{ (row.model_metadata?.knowledgeBlockIds || []).join('、') || '-' }}</el-descriptions-item>
+                      </el-descriptions>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="stem" label="候选题" min-width="260" show-overflow-tooltip />
+                <el-table-column label="选项" min-width="260" show-overflow-tooltip>
+                  <template #default="{ row }">{{ optionSummary(row) }}</template>
+                </el-table-column>
+                <el-table-column prop="status" label="人工状态" width="110">
+                  <template #default="{ row }"><el-tag :type="candidateStatusTag(row.status)" effect="plain">{{ candidateStatusText(row.status) }}</el-tag></template>
+                </el-table-column>
+                <el-table-column prop="validation_status" label="校验" width="92">
+                  <template #default="{ row }"><el-tag :type="validationStatusTag(row.validation_status)" effect="plain">{{ validationStatusText(row.validation_status) }}</el-tag></template>
+                </el-table-column>
+                <el-table-column label="操作" width="180" fixed="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" :disabled="row.validation_status !== 'FAILED'" @click="repairCandidate(row)">修复</el-button>
+                    <el-button link type="success" :disabled="row.status !== 'PENDING_REVIEW' || row.validation_status !== 'PASSED'" @click="approveCandidate(row)">批准</el-button>
+                    <el-button link type="primary" :disabled="row.status !== 'APPROVED'" @click="publishCandidate(row)">入库</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+
+            <el-tab-pane label="4. 试卷预览" name="dispatch">
+              <div class="dispatch-panel">
+                <el-alert type="success" :closable="false" show-icon title="这里只生成试卷草稿并进入预览/编辑；考试下发继续在试卷管理和考试下发页面完成。" />
+                <el-descriptions :column="4" border>
+                  <el-descriptions-item label="选中题型">{{ paperQuestionTypeText }}</el-descriptions-item>
+                  <el-descriptions-item label="可组卷题目">{{ paperQuestionRows.length }}</el-descriptions-item>
+                  <el-descriptions-item label="总分">{{ dispatchTotalScore }}</el-descriptions-item>
+                  <el-descriptions-item label="已入库题">{{ publishedCount }}</el-descriptions-item>
+                </el-descriptions>
+                <el-table :data="paperQuestionRows" border height="220" empty-text="暂无符合题型的已入库题目">
+                  <el-table-column prop="stem" label="将进入试卷的题目" min-width="260" show-overflow-tooltip />
+                  <el-table-column label="答案" width="100">
+                    <template #default="{ row }">{{ (row.correct_answers || []).join('、') || '-' }}</template>
+                  </el-table-column>
+                  <el-table-column label="题型" width="120">
+                    <template #default="{ row }">{{ questionTypeText(row.question_type) }}</template>
+                  </el-table-column>
+                  <el-table-column label="正式题 ID" min-width="180" show-overflow-tooltip>
+                    <template #default="{ row }">{{ row.published_question_id || row.publishedQuestionId }}</template>
+                  </el-table-column>
+                </el-table>
+                <el-form :model="dispatchForm" label-width="100px" class="dispatch-form">
+                  <el-form-item label="试卷名称"><el-input v-model="dispatchForm.paperName" /></el-form-item>
+                  <el-form-item label="所属车间">
+                    <el-select v-model="dispatchForm.workshopId" :disabled="Boolean(selectedTask?.workshop_id)">
+                      <el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" />
+                    </el-select>
+                  </el-form-item>
+                  <div class="form-grid">
+                    <el-form-item label="题型">
+                      <el-select v-model="dispatchForm.questionType">
+                        <el-option label="四选单选题" value="single_choice" />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="题量">
+                      <el-input-number v-model="dispatchForm.questionCount" :min="1" :max="availablePaperQuestionCount || 1" />
+                    </el-form-item>
+                    <el-form-item label="每题分值"><el-input-number v-model="dispatchForm.scorePerQuestion" :min="0.5" :step="0.5" /></el-form-item>
+                    <el-form-item label="合格分"><el-input-number v-model="dispatchForm.passingScore" :min="0" :max="dispatchTotalScore || 10000" /></el-form-item>
+                  </div>
+                  <el-form-item label="试卷设置">
+                    <el-checkbox v-model="dispatchForm.shuffleQuestions">打乱题目</el-checkbox>
+                    <el-checkbox v-model="dispatchForm.shuffleOptions">打乱选项</el-checkbox>
+                  </el-form-item>
+                  <el-form-item>
+                    <el-button type="primary" :disabled="!canCreatePaperDraft" :loading="creatingPaperDraft" @click="createPaperDraft">
+                      生成试卷草稿并预览
+                    </el-button>
+                  </el-form-item>
+                </el-form>
+              </div>
+            </el-tab-pane>
+          </el-tabs>
+        </main>
+      </div>
+    </template>
+
+    <el-dialog v-model="rejectVisible" title="驳回候选题" width="520px">
+      <el-form :model="rejectForm" label-width="90px">
+        <el-form-item label="原因类型">
+          <el-select v-model="rejectForm.rejectionCode">
+            <el-option label="题干不清晰" value="STEM_UNCLEAR" />
+            <el-option label="正确答案不准确" value="ANSWER_INACCURATE" />
+            <el-option label="错误选项不合适" value="DISTRACTOR_BAD" />
+            <el-option label="来源依据不足" value="EVIDENCE_INSUFFICIENT" />
+            <el-option label="其他" value="OTHER" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="说明"><el-input v-model="rejectForm.rejectionReason" type="textarea" :rows="4" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="rejectVisible = false">取消</el-button>
+        <el-button type="warning" @click="rejectSelectedCandidates">确认驳回</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="attachDocumentVisible" title="关联已有培训资料" width="720px">
+      <el-table :data="attachableDocuments" border height="360" empty-text="暂无可关联资料">
+        <el-table-column prop="title" label="资料名称" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.title || row.original_filename || '-' }}</template>
+        </el-table-column>
+        <el-table-column prop="file_type" label="类型" width="90" />
+        <el-table-column prop="file_version" label="版本" width="120">
+          <template #default="{ row }">{{ row.file_version || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" align="center">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" :loading="attachingDocumentId === row.id" @click="attachExistingDocument(row)">
+              关联
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { DataAnalysis, MagicStick, Picture, Plus, Refresh, Upload } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  approveQuestionGenerationTaskCandidate,
+  attachExistingQuestionGenerationTaskDocument,
+  batchApproveQuestionGenerationTaskCandidates,
+  batchConfirmKnowledgeBlocks,
+  batchDisableKnowledgeBlocks,
+  batchPublishQuestionGenerationTaskCandidates,
+  batchRejectQuestionGenerationTaskCandidates,
+  cleanKnowledgeBlocks,
+  createPaperVersion,
+  extractSourceDocumentImageAssets,
+  generateFromKnowledgeBlocks,
+  getQuestionGenerationTask,
+  getSourceDocumentParseTask,
+  listPositions,
+  listQuestionGenerationTaskCandidates,
+  listQuestionGenerationTaskDocuments,
+  listQuestionGenerationTasks,
+  listSourceDocumentImageAssets,
+  listSourceDocumentKnowledgeBlocks,
+  listSourceDocumentVisualBlocks,
+  listTeams,
+  listTrainingDocuments,
+  listWorkers,
+  listWorkshops,
+  parseSourceDocumentV2,
+  publishQuestionGenerationTaskCandidate,
+  repairQuestionGenerationTaskCandidate,
+  uploadQuestionGenerationTaskDocument,
+} from '@/api'
+import { formatDateTime } from '@/utils/display'
+
+const route = useRoute()
+const router = useRouter()
+const loading = ref(false)
+const loadingDocuments = ref(false)
+const loadingKnowledgeBlocks = ref(false)
+const loadingCandidates = ref(false)
+const loadingImageAssets = ref(false)
+const extractingImageAssets = ref(false)
+const cleaningKnowledge = ref(false)
+const generatingCandidates = ref(false)
+const parsingDocumentId = ref('')
+const uploadingDocument = ref(false)
+const attachingDocument = ref(false)
+const attachingDocumentId = ref('')
+const attachDocumentVisible = ref(false)
+const creatingPaperDraft = ref(false)
+const tasks = ref([])
+const documents = ref([])
+const workshops = ref([])
+const teams = ref([])
+const positions = ref([])
+const workers = ref([])
+const selectedTaskId = ref('')
+const selectedTask = ref(null)
+const taskLoadError = ref('')
+const taskDocuments = ref([])
+const selectedDocumentId = ref('')
+const selectedVisualPageNumber = ref(null)
+const selectedVisualBlock = ref(null)
+const visualPages = ref([])
+const visualBlocks = ref([])
+const visualParseTask = ref(null)
+const knowledgeBlocks = ref([])
+const candidates = ref([])
+const imageAssets = ref([])
+const selectedKnowledgeRows = ref([])
+const selectedCandidateRows = ref([])
+const knowledgeStatusFilter = ref('')
+const knowledgeQualityFilter = ref('')
+const activeStage = ref('knowledge')
+const rejectVisible = ref(false)
+const rejectForm = reactive({ rejectionCode: 'OTHER', rejectionReason: '' })
+const dispatchForm = reactive({
+  paperName: '',
+  workshopId: '',
+  questionType: 'single_choice',
+  questionCount: 20,
+  scorePerQuestion: 5,
+  passingScore: 60,
+  shuffleQuestions: false,
+  shuffleOptions: false,
+})
+
+const selectedDocument = computed(() => taskDocuments.value.find(item => item.id === selectedDocumentId.value) || null)
+const attachedTrainingDocumentIds = computed(() => new Set(
+  taskDocuments.value
+    .map(item => item.metadata?.attachedFromTrainingDocumentId || item.metadata_json?.attachedFromTrainingDocumentId)
+    .filter(Boolean),
+))
+const attachableDocuments = computed(() =>
+  documents.value.filter(item => {
+    if (attachedTrainingDocumentIds.value.has(item.id)) return false
+    if (!selectedTask.value?.workshop_id || !item.workshop_id) return true
+    return item.workshop_id === selectedTask.value.workshop_id
+  }),
+)
+const parsedDocumentCount = computed(() => taskDocuments.value.filter(item => ['PARSED', 'V2_PARSED'].includes(item.status)).length)
+const currentVisualPage = computed(() => {
+  if (selectedVisualPageNumber.value) {
+    return visualPages.value.find(item => item.page_number === selectedVisualPageNumber.value) || visualPages.value[0] || null
+  }
+  return visualPages.value[0] || null
+})
+const currentPageVisualBlocks = computed(() => {
+  if (!selectedVisualPageNumber.value) return visualBlocks.value
+  return visualBlocks.value.filter(item => item.page_number === selectedVisualPageNumber.value)
+})
+const visibleImageAssets = computed(() => {
+  if (!selectedVisualPageNumber.value) return imageAssets.value
+  return imageAssets.value.filter(item => (item.page_numbers || item.pageNumbers || []).includes(selectedVisualPageNumber.value))
+})
+const confirmedBlockRows = computed(() => knowledgeBlocks.value.filter(item => item.status === 'CONFIRMED'))
+const confirmedBlockCount = computed(() => confirmedBlockRows.value.length)
+const selectedReviewableKnowledgeRows = computed(() =>
+  selectedKnowledgeRows.value.filter(item => item.status === 'PENDING_REVIEW' && item.quality_status !== 'FAILED'),
+)
+const candidateSourceBlocks = computed(() => {
+  const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
+  return selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
+})
+const approvedCount = computed(() => candidates.value.filter(item => item.status === 'APPROVED').length)
+const publishedCandidateRows = computed(() => {
+  const seen = new Set()
+  return candidates.value.filter(item => {
+    const questionId = item.published_question_id || item.publishedQuestionId
+    if (item.status !== 'PUBLISHED' || !questionId || seen.has(questionId)) return false
+    seen.add(questionId)
+    return true
+  })
+})
+const publishedCount = computed(() => publishedCandidateRows.value.length)
+const selectedApprovableCandidates = computed(() =>
+  selectedCandidateRows.value.filter(item => item.status === 'PENDING_REVIEW' && item.validation_status === 'PASSED'),
+)
+const selectedPublishableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status === 'APPROVED'))
+const selectedRejectableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status !== 'PUBLISHED'))
+const availablePaperQuestionCount = computed(() =>
+  publishedCandidateRows.value.filter(item => normalizeQuestionType(item.question_type) === dispatchForm.questionType).length,
+)
+const paperQuestionRows = computed(() =>
+  publishedCandidateRows.value
+    .filter(item => normalizeQuestionType(item.question_type) === dispatchForm.questionType)
+    .slice(0, Number(dispatchForm.questionCount) || 0),
+)
+const paperQuestionTypeText = computed(() => questionTypeText(dispatchForm.questionType))
+const dispatchTotalScore = computed(() =>
+  Number((paperQuestionRows.value.length * (Number(dispatchForm.scorePerQuestion) || 0)).toFixed(2)),
+)
+const canCreatePaperDraft = computed(() =>
+  Boolean(paperQuestionRows.value.length && dispatchForm.paperName && dispatchForm.workshopId && dispatchForm.passingScore <= dispatchTotalScore.value),
+)
+const nextAction = computed(() => {
+  if (!taskDocuments.value.length) return { title: '补充资料', detail: '在左侧上传资料或关联已有资料' }
+  if (!knowledgeBlocks.value.length) return { title: '解析资料', detail: '运行视觉解析 V2，得到机器结构化结果' }
+  if (!confirmedBlockCount.value) return { title: '确认知识块', detail: '人工选择可信知识块，确认后才允许出题' }
+  if (!candidates.value.length) return { title: '生成候选题', detail: '从已确认知识块生成四选候选题' }
+  if (!publishedCount.value) return { title: '审核入库', detail: '批准候选题并发布到正式题库' }
+  return { title: '生成试卷草稿', detail: '选择题型与题量，进入试卷预览后再发布下发' }
+})
+const parseTaskProgressPercent = computed(() => Number(visualParseTask.value?.progressPercent ?? visualParseTask.value?.progress_percent ?? 0))
+const parseTaskTotalPages = computed(() => Number(visualParseTask.value?.totalPages ?? visualParseTask.value?.total_pages ?? 0))
+const parseTaskProcessedPages = computed(() => Number(visualParseTask.value?.processedPages ?? visualParseTask.value?.processed_pages ?? 0))
+const parseTaskStageLabel = computed(() =>
+  visualParseTask.value?.currentStageLabel || visualParseTask.value?.current_stage_label || visualParseTask.value?.currentStage || visualParseTask.value?.current_stage || '等待解析',
+)
+const parseProgressStatus = computed(() => {
+  if (visualParseTask.value?.status === 'FAILED') return 'exception'
+  if (visualParseTask.value?.status === 'SUCCEEDED') return 'success'
+  if (visualParseTask.value?.status === 'PARTIAL_SUCCEEDED') return 'warning'
+  return undefined
+})
+const selectedVisualBlockStyle = computed(() => {
+  const page = currentVisualPage.value
+  const block = selectedVisualBlock.value
+  if (!page || block?.page_number !== page.page_number) return null
+  const bbox = selectedVisualBlock.value?.bbox
+  if (!Array.isArray(bbox) || bbox.length < 4) return null
+  const [x1, y1, x2, y2] = bbox.map(Number)
+  if ([x1, y1, x2, y2].some(Number.isNaN)) return null
+  const looksNormalized = Math.max(Math.abs(x1), Math.abs(y1), Math.abs(x2), Math.abs(y2)) <= 1
+  if (!looksNormalized) {
+    const pageWidth = Number(page.width) || Math.max(Math.abs(x1), Math.abs(x2), 1)
+    const pageHeight = Number(page.height) || Math.max(Math.abs(y1), Math.abs(y2), 1)
+    const left = Math.min(x1, x2) / pageWidth
+    const top = Math.min(y1, y2) / pageHeight
+    const width = Math.abs(x2 - x1) / pageWidth
+    const height = Math.abs(y2 - y1) / pageHeight
+    return {
+      left: `${Math.max(0, Math.min(1, left)) * 100}%`,
+      top: `${Math.max(0, Math.min(1, top)) * 100}%`,
+      width: `${Math.max(0, Math.min(1, width)) * 100}%`,
+      height: `${Math.max(0, Math.min(1, height)) * 100}%`,
+    }
+  }
+  return {
+    left: `${Math.max(0, Math.min(1, x1)) * 100}%`,
+    top: `${Math.max(0, Math.min(1, y1)) * 100}%`,
+    width: `${Math.max(0, Math.min(1, x2 - x1)) * 100}%`,
+    height: `${Math.max(0, Math.min(1, y2 - y1)) * 100}%`,
+  }
+})
+
+function shortId(value) {
+  return value ? String(value).slice(0, 8) : '-'
+}
+
+function formatDate(value) {
+  return formatDateTime(value)
+}
+
+function formatSize(value) {
+  const size = Number(value)
+  if (!size) return '-'
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(2)} MB`
+}
+
+function formatJson(value) {
+  if (!value || (Array.isArray(value) && !value.length)) return '-'
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function documentStatusTag(status) {
+  if (status === 'FAILED') return 'danger'
+  if (['PARSED', 'V2_PARSED'].includes(status)) return 'success'
+  if (status === 'PARSING') return 'warning'
+  return 'info'
+}
+
+function knowledgeStatusText(status) {
+  return { PENDING_REVIEW: '待审核', CONFIRMED: '已确认', DISABLED: '已禁用', FAILED: '失败' }[status] || status || '-'
+}
+
+function knowledgeStatusTag(status) {
+  if (status === 'CONFIRMED') return 'success'
+  if (status === 'DISABLED') return 'info'
+  if (status === 'FAILED') return 'danger'
+  return 'warning'
+}
+
+function qualityText(status) {
+  return { PASS: '通过', WARNING: '警告', FAILED: '失败' }[status] || '未清洗'
+}
+
+function qualityTag(status) {
+  if (status === 'PASS') return 'success'
+  if (status === 'FAILED') return 'danger'
+  if (status === 'WARNING') return 'warning'
+  return 'info'
+}
+
+function issueText(row) {
+  const issues = row.quality_issues || []
+  return issues.length ? issues.map(item => item.message || item.code).join('；') : '-'
+}
+
+function optionSummary(row) {
+  return (row.options || []).map(item => `${item.key}. ${item.content || item.text || ''}`).join('；') || '-'
+}
+
+function normalizeQuestionType(type) {
+  const value = String(type || '').toLowerCase()
+  if (value === 'single_choice' || value === 'single-choice') return 'single_choice'
+  return value
+}
+
+function questionTypeText(type) {
+  return { single_choice: '四选单选题' }[normalizeQuestionType(type)] || type || '-'
+}
+
+function candidateStatusText(status) {
+  return { PENDING_REVIEW: '待审核', APPROVED: '已批准', REJECTED: '已驳回', FAILED: '失败', PUBLISHED: '已入库', VALIDATING: '校验中' }[status] || status || '-'
+}
+
+function candidateStatusTag(status) {
+  if (status === 'FAILED' || status === 'REJECTED') return 'danger'
+  if (status === 'PUBLISHED') return 'success'
+  if (status === 'APPROVED' || status === 'VALIDATING') return 'warning'
+  return 'info'
+}
+
+function validationStatusText(status) {
+  return { PENDING: '待校验', PASSED: '通过', FAILED: '失败' }[status] || status || '-'
+}
+
+function validationStatusTag(status) {
+  if (status === 'PASSED') return 'success'
+  if (status === 'FAILED') return 'danger'
+  return 'warning'
+}
+
+function parseTaskStatusTag(status) {
+  if (status === 'SUCCEEDED') return 'success'
+  if (status === 'FAILED') return 'danger'
+  if (status === 'PARTIAL_SUCCEEDED') return 'warning'
+  if (status === 'RUNNING') return 'primary'
+  return 'info'
+}
+
+function validationGroups(row) {
+  const result = row.validation_result || {}
+  const groups = []
+  if (result.knowledgeBlockValidation) {
+    groups.push({
+      title: '知识块出题校验',
+      passed: Boolean(result.knowledgeBlockValidation.passed),
+      issues: result.knowledgeBlockValidation.issues || [],
+    })
+  }
+  if (result.hardValidation) {
+    groups.push({
+      title: '硬规则校验',
+      passed: Boolean(result.hardValidation.passed),
+      issues: result.hardValidation.issues || [],
+    })
+  }
+  if (result.semanticReview) {
+    groups.push({
+      title: '语义审核',
+      passed: Boolean(result.semanticReview.passed),
+      issues: result.semanticReview.issues || [],
+    })
+  }
+  return groups.length ? groups : [{ title: '校验结果', passed: row.validation_status === 'PASSED', issues: [] }]
+}
+
+function initDispatchDefaults() {
+  const name = taskDocuments.value[0]?.original_filename?.replace(/\.[^.]+$/, '') || 'V2 审核试卷'
+  dispatchForm.paperName = `${name}试卷`
+  dispatchForm.workshopId = selectedTask.value?.workshop_id || workshops.value[0]?.id || ''
+  dispatchForm.questionType = 'single_choice'
+  dispatchForm.questionCount = Math.max(1, Math.min(20, publishedCandidateRows.value.length || 20))
+  dispatchForm.passingScore = Math.ceil(dispatchTotalScore.value * 0.6)
+}
+
+async function loadBaseData() {
+  const [taskRes, workshopRes, teamRes, positionRes, workerRes] = await Promise.all([
+    listQuestionGenerationTasks({ page: 1, page_size: 100 }),
+    listWorkshops(),
+    listTeams(),
+    listPositions(),
+    listWorkers({ page_size: 200 }),
+  ])
+  tasks.value = taskRes.data.items || []
+  workshops.value = workshopRes.data || []
+  teams.value = teamRes.data || []
+  positions.value = positionRes.data || []
+  workers.value = workerRes.data?.items || []
+}
+
+function resetTaskState() {
+  selectedTask.value = null
+  taskDocuments.value = []
+  selectedDocumentId.value = ''
+  selectedVisualPageNumber.value = null
+  selectedVisualBlock.value = null
+  visualPages.value = []
+  visualBlocks.value = []
+  visualParseTask.value = null
+  knowledgeBlocks.value = []
+  candidates.value = []
+  imageAssets.value = []
+  selectedKnowledgeRows.value = []
+  selectedCandidateRows.value = []
+  taskLoadError.value = ''
+}
+
+async function selectTaskById() {
+  if (!selectedTaskId.value) return
+  await router.replace({ path: '/generation-review', query: { taskId: selectedTaskId.value } })
+  await loadSelectedTask()
+}
+
+async function loadSelectedTask() {
+  if (!selectedTaskId.value) return
+  resetTaskState()
+  const taskId = selectedTaskId.value
+  try {
+    const res = await getQuestionGenerationTask(taskId)
+    selectedTask.value = res.data
+    if (!tasks.value.some(item => item.id === res.data.id)) {
+      tasks.value = [res.data, ...tasks.value]
+    }
+    await Promise.all([loadDocuments(), loadCandidates()])
+    if (!taskDocuments.value.some(item => item.id === selectedDocumentId.value)) {
+      selectedDocumentId.value = taskDocuments.value[0]?.id || ''
+    }
+    if (selectedDocument.value) await loadVisualResults()
+    initDispatchDefaults()
+  } catch (error) {
+    resetTaskState()
+    selectedTaskId.value = ''
+    if (error?.response?.status === 404) {
+      taskLoadError.value = `任务 ${taskId} 不存在或已删除，请回到任务入口重新选择。`
+      await router.replace({ path: '/generation-review' })
+      return
+    }
+    taskLoadError.value = error?.response?.data?.detail || '任务加载失败，请刷新后重试。'
+  }
+}
+
+async function loadDocuments() {
+  if (!selectedTask.value) return
+  loadingDocuments.value = true
+  try {
+    const res = await listQuestionGenerationTaskDocuments(selectedTask.value.id)
+    taskDocuments.value = res.data || []
+  } finally {
+    loadingDocuments.value = false
+  }
+}
+
+async function uploadTaskDocument(file) {
+  if (!selectedTask.value || !file?.raw) return
+  uploadingDocument.value = true
+  try {
+    const formData = new FormData()
+    formData.append('file', file.raw)
+    const res = await uploadQuestionGenerationTaskDocument(selectedTask.value.id, formData)
+    ElMessage.success('资料已上传，请继续执行视觉解析 V2')
+    await loadDocuments()
+    selectedDocumentId.value = res.data.id
+    await loadVisualResults()
+  } finally {
+    uploadingDocument.value = false
+  }
+}
+
+async function openAttachDocumentDialog() {
+  if (!selectedTask.value) return
+  attachingDocument.value = true
+  try {
+    const res = await listTrainingDocuments()
+    documents.value = res.data || []
+    attachDocumentVisible.value = true
+  } finally {
+    attachingDocument.value = false
+  }
+}
+
+async function attachExistingDocument(row) {
+  if (!selectedTask.value) return
+  attachingDocumentId.value = row.id
+  try {
+    const res = await attachExistingQuestionGenerationTaskDocument(selectedTask.value.id, { document_id: row.id })
+    ElMessage.success('已关联资料，请继续执行视觉解析 V2')
+    attachDocumentVisible.value = false
+    await loadDocuments()
+    selectedDocumentId.value = res.data.id
+    await loadVisualResults()
+  } finally {
+    attachingDocumentId.value = ''
+  }
+}
+
+async function loadCandidates() {
+  if (!selectedTask.value) return
+  loadingCandidates.value = true
+  try {
+    const res = await listQuestionGenerationTaskCandidates(selectedTask.value.id, { page: 1, page_size: 100 })
+    candidates.value = res.data.items || []
+  } finally {
+    loadingCandidates.value = false
+  }
+}
+
+async function loadVisualResults() {
+  if (!selectedDocument.value) return
+  await Promise.all([loadVisualBlocks(), loadKnowledgeBlocks(), loadImageAssets()])
+}
+
+async function loadVisualBlocks() {
+  const res = await listSourceDocumentVisualBlocks(selectedDocument.value.id, { page_size: 200 })
+  visualPages.value = res.data.pages || []
+  visualBlocks.value = res.data.blocks?.items || []
+  if (!selectedVisualPageNumber.value && visualPages.value.length) {
+    selectedVisualPageNumber.value = visualPages.value[0].page_number
+  }
+  if (selectedVisualBlock.value && !visualBlocks.value.some(item => item.id === selectedVisualBlock.value.id)) {
+    selectedVisualBlock.value = null
+  }
+}
+
+async function loadKnowledgeBlocks() {
+  if (!selectedDocument.value) return
+  loadingKnowledgeBlocks.value = true
+  try {
+    const res = await listSourceDocumentKnowledgeBlocks(selectedDocument.value.id, {
+      page_size: 200,
+      status: knowledgeStatusFilter.value || undefined,
+      quality_status: knowledgeQualityFilter.value || undefined,
+    })
+    knowledgeBlocks.value = res.data.items || []
+    selectedKnowledgeRows.value = []
+  } finally {
+    loadingKnowledgeBlocks.value = false
+  }
+}
+
+async function loadImageAssets() {
+  if (!selectedDocument.value) return
+  loadingImageAssets.value = true
+  try {
+    const res = await listSourceDocumentImageAssets(selectedDocument.value.id)
+    imageAssets.value = res.data.items || []
+  } finally {
+    loadingImageAssets.value = false
+  }
+}
+
+function selectDocument(row) {
+  selectedDocumentId.value = row.id
+  selectedVisualPageNumber.value = null
+  selectedVisualBlock.value = null
+  loadVisualResults()
+}
+
+function onDocumentIdChange() {
+  selectedVisualPageNumber.value = null
+  selectedVisualBlock.value = null
+  loadVisualResults()
+}
+
+function onVisualPageChange() {
+  selectedVisualBlock.value = null
+  loadImageAssets()
+}
+
+function selectVisualBlock(row) {
+  selectedVisualBlock.value = row
+}
+
+async function parseSelectedDocument() {
+  if (!selectedDocument.value) return
+  await ElMessageBox.confirm('视觉解析会重新触发机器解析流程，完成后需要人工确认知识块。确定开始？', '启动视觉解析 V2', { type: 'info' })
+  parsingDocumentId.value = selectedDocument.value.id
+  try {
+    const res = await parseSourceDocumentV2(selectedDocument.value.id, { mode: 'auto', enable_visual: true, force_reparse: false })
+    visualParseTask.value = res.data
+    ElMessage.success('视觉解析 V2 已启动')
+    await pollParseTask(res.data.taskId || res.data.task_id)
+  } finally {
+    parsingDocumentId.value = ''
+  }
+}
+
+async function pollParseTask(taskId) {
+  if (!taskId) return
+  for (let i = 0; i < 180; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    const res = await getSourceDocumentParseTask(taskId)
+    visualParseTask.value = res.data
+    if (['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(res.data.status)) {
+      ElMessage.success('解析完成，已刷新审核数据')
+      await loadDocuments()
+      await loadVisualResults()
+      return
+    }
+    if (['FAILED', 'CANCELLED'].includes(res.data.status)) {
+      ElMessage.error(res.data.errorMessage || res.data.error_message || '解析失败')
+      return
+    }
+  }
+}
+
+async function extractImageAssets() {
+  if (!selectedDocument.value) return
+  await ElMessageBox.confirm('将从 PDF 内嵌原图中提取证据资产，不会生成图片题，也不会写正式题库。确定提取？', '提取 PDF 原图', { type: 'info' })
+  extractingImageAssets.value = true
+  try {
+    const res = await extractSourceDocumentImageAssets(selectedDocument.value.id, { force: false })
+    ElMessage.success(`PDF 原图提取完成：${res.data.imageAssetCount || 0} 张`)
+    await loadImageAssets()
+  } finally {
+    extractingImageAssets.value = false
+  }
+}
+
+async function cleanKnowledge() {
+  if (!selectedDocument.value) return
+  await ElMessageBox.confirm('清洗会更新知识块质量状态和问题提示，不会自动确认低质量知识块。确定继续？', '清洗知识块', { type: 'warning' })
+  cleaningKnowledge.value = true
+  try {
+    await cleanKnowledgeBlocks(selectedDocument.value.id, { force: true })
+    ElMessage.success('知识块已重新清洗')
+    await loadKnowledgeBlocks()
+  } finally {
+    cleaningKnowledge.value = false
+  }
+}
+
+async function confirmSelectedBlocks() {
+  if (!selectedDocument.value || !selectedReviewableKnowledgeRows.value.length) return
+  await ElMessageBox.confirm(`确认 ${selectedReviewableKnowledgeRows.value.length} 个知识块？确认后会同步到考点库并允许生成候选题。`, '人工确认知识块', { type: 'success' })
+  await batchConfirmKnowledgeBlocks(selectedDocument.value.id, { block_ids: selectedReviewableKnowledgeRows.value.map(item => item.id) })
+  ElMessage.success('知识块已确认，已同步到考点库')
+  await loadKnowledgeBlocks()
+}
+
+async function disableSelectedBlocks() {
+  if (!selectedDocument.value || !selectedKnowledgeRows.value.length) return
+  await ElMessageBox.confirm(`禁用 ${selectedKnowledgeRows.value.length} 个知识块？禁用后不会进入出题。`, '禁用知识块', { type: 'warning' })
+  await batchDisableKnowledgeBlocks(selectedDocument.value.id, { block_ids: selectedKnowledgeRows.value.map(item => item.id) })
+  ElMessage.success('知识块已禁用')
+  await loadKnowledgeBlocks()
+}
+
+async function generateCandidatesFromBlocks() {
+  if (!candidateSourceBlocks.value.length) return
+  await ElMessageBox.confirm(`将使用 ${candidateSourceBlocks.value.length} 个已确认知识块生成四选候选题。生成结果只进入候选题审核，不会直接入正式题库。`, '生成候选题', { type: 'info' })
+  generatingCandidates.value = true
+  try {
+    const res = await generateFromKnowledgeBlocks(selectedTask.value.id, {
+      knowledge_block_ids: candidateSourceBlocks.value.map(item => item.id),
+      question_types: ['single_choice'],
+      option_count: 4,
+      max_candidates: candidateSourceBlocks.value.length,
+    })
+    ElMessage.success(`已生成四选候选题 ${res.data.created?.length || 0} 道`)
+    await loadCandidates()
+  } finally {
+    generatingCandidates.value = false
+  }
+}
+
+async function repairCandidate(row) {
+  await ElMessageBox.confirm('修复会基于当前候选题重新执行校验/修复，不会绕过人工审核。确定修复？', '修复候选题', { type: 'warning' })
+  await repairQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
+  ElMessage.success('候选题已提交修复')
+  await loadCandidates()
+}
+
+async function approveCandidate(row) {
+  await ElMessageBox.confirm('请确认已核对题干、选项、答案和来源依据。批准后仍需正式入库才会进入题库。', '批准候选题', { type: 'success' })
+  await approveQuestionGenerationTaskCandidate(selectedTask.value.id, row.id, { comment: 'V2 审核工作台人工批准' })
+  ElMessage.success('候选题已批准')
+  await loadCandidates()
+}
+
+async function publishCandidate(row) {
+  await ElMessageBox.confirm('确认将这道已批准候选题写入正式题库？发布后会生成正式题和来源追溯。', '正式入库', { type: 'warning' })
+  await publishQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
+  ElMessage.success('候选题已正式入库')
+  await loadCandidates()
+}
+
+async function approveSelectedCandidates() {
+  await ElMessageBox.confirm(`确认批准 ${selectedApprovableCandidates.value.length} 道候选题？请确保已抽查来源证据与答案。`, '批量批准候选题', { type: 'success' })
+  const res = await batchApproveQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: selectedApprovableCandidates.value.map(item => item.id),
+    comment: 'V2 审核工作台批量批准',
+  })
+  ElMessage.success(`批量批准完成：成功 ${res.data.successCount || 0}`)
+  await loadCandidates()
+}
+
+async function publishSelectedCandidates() {
+  await ElMessageBox.confirm(`确认将 ${selectedPublishableCandidates.value.length} 道候选题写入正式题库？`, '正式入库', { type: 'warning' })
+  const res = await batchPublishQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: selectedPublishableCandidates.value.map(item => item.id),
+  })
+  ElMessage.success(`正式入库完成：成功 ${res.data.successCount || 0}`)
+  await loadCandidates()
+}
+
+function openRejectDialog() {
+  rejectForm.rejectionCode = 'OTHER'
+  rejectForm.rejectionReason = ''
+  rejectVisible.value = true
+}
+
+async function rejectSelectedCandidates() {
+  const res = await batchRejectQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: selectedRejectableCandidates.value.map(item => item.id),
+    rejectionCode: rejectForm.rejectionCode,
+    rejectionReason: rejectForm.rejectionReason,
+  })
+  rejectVisible.value = false
+  ElMessage.success(`驳回完成：成功 ${res.data.successCount || 0}`)
+  await loadCandidates()
+}
+
+async function createPaperDraft() {
+  if (!canCreatePaperDraft.value) return
+  await ElMessageBox.confirm(
+    `将使用 ${paperQuestionRows.value.length} 道${paperQuestionTypeText.value}生成试卷草稿。生成后会进入试卷预览/编辑页面，考试下发仍在试卷管理流程完成。确定继续？`,
+    '生成试卷草稿',
+    { type: 'info' },
+  )
+  creatingPaperDraft.value = true
+  try {
+    const paperRes = await createPaperVersion({
+      name: dispatchForm.paperName,
+      workshop_id: dispatchForm.workshopId,
+      description: `由 V2 审核工作台基于任务 ${selectedTask.value.id} 组卷`,
+      passing_score: dispatchForm.passingScore,
+      config: {
+        source: 'v2-review-workbench',
+        generation_task_id: selectedTask.value.id,
+        question_type: dispatchForm.questionType,
+        shuffle_questions: dispatchForm.shuffleQuestions,
+        shuffle_options: dispatchForm.shuffleOptions,
+      },
+      questions: paperQuestionRows.value.map((row, index) => ({
+        question_id: row.published_question_id || row.publishedQuestionId,
+        section_name: questionTypeText(row.question_type),
+        sort_order: index + 1,
+        score: dispatchForm.scorePerQuestion,
+      })),
+    })
+    ElMessage.success('试卷草稿已创建，请在试卷预览页继续审核和下发')
+    await router.push(`/paper-versions/${paperRes.data.id}/edit`)
+  } finally {
+    creatingPaperDraft.value = false
+  }
+}
+
+async function showKnowledgeSource(row) {
+  activeStage.value = 'parse'
+  selectedVisualPageNumber.value = row.page_number || null
+  await loadVisualResults()
+  const sourceIds = row.source_block_ids || []
+  selectedVisualBlock.value = visualBlocks.value.find(item => sourceIds.includes(item.id)) || null
+}
+
+async function loadWorkbench() {
+  loading.value = true
+  try {
+    await loadBaseData()
+    const routeTaskId = route.query.taskId ? String(route.query.taskId) : ''
+    selectedTaskId.value = routeTaskId || selectedTaskId.value || ''
+    if (selectedTaskId.value) await loadSelectedTask()
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(() => route.query.taskId, value => {
+  if (value && value !== selectedTaskId.value) {
+    selectedTaskId.value = String(value)
+    loadSelectedTask()
+  }
+})
+
+onMounted(loadWorkbench)
+</script>
+
+<style scoped>
+.review-workbench{min-height:calc(100vh - 100px)}
+.workbench-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}
+.workbench-header h2{margin:0;font-size:22px}
+.workbench-header p{margin:6px 0 0;color:#606266}
+.header-actions{display:flex;gap:10px}
+.header-actions .el-select{width:320px}
+.human-alert{margin-bottom:14px}
+.status-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.status-card{padding:14px 16px;border:1px solid #e4e7ed;border-radius:6px;background:#fff}
+.status-card span,.status-card small{display:block;color:#909399;font-size:12px}
+.status-card strong{display:block;margin:7px 0;color:#303133;font-size:20px;line-height:1.2}
+.handoff-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.handoff-step{min-width:0;padding:10px 12px;border:1px solid #e4e7ed;border-radius:6px;background:#fff}
+.handoff-step.active{border-color:#409eff;background:#ecf5ff}
+.handoff-step.done strong{color:#67c23a}
+.handoff-step span,.handoff-step small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#909399;font-size:12px}
+.handoff-step strong{display:block;margin:5px 0;color:#303133;font-size:18px;line-height:1.2}
+.machine-human-grid{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;align-items:start}
+.left-panel,.main-panel{border:1px solid #e4e7ed;border-radius:6px;background:#fff;padding:14px}
+.panel-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-weight:600}
+.panel-title.with-gap{margin-top:16px}
+.document-actions{display:flex;gap:8px;margin-bottom:10px}
+.document-actions :deep(.el-upload){display:inline-flex}
+.asset-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-height:160px}
+.asset-card{min-width:0;border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
+.asset-card img,.asset-placeholder{width:100%;aspect-ratio:4/3;border:1px solid #e4e7ed;border-radius:4px;background:#fff;object-fit:contain}
+.asset-placeholder{display:grid;place-items:center;color:#c0c4cc;font-size:12px}
+.asset-card span,.asset-card small{display:block;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#606266;font-size:12px}
+.stage-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.stage-toolbar .el-select{width:180px}
+.parse-progress-card{margin-bottom:12px;padding:12px 14px;border:1px solid #e4e7ed;border-radius:6px;background:#fff}
+.parse-progress-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.parse-progress-head strong{min-width:0;color:#303133;font-size:14px}
+.parse-progress-meta{display:flex;justify-content:space-between;gap:12px;margin-top:8px;color:#606266;font-size:12px}
+.parse-error{margin-top:10px}
+.preview-box{height:360px;border:1px solid #e4e7ed;border-radius:4px;background:#f5f7fa;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.preview-stage{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+.preview-stage img{width:100%;height:100%;object-fit:contain}
+.preview-bbox{position:absolute;border:2px solid #f56c6c;background:rgba(245,108,108,.14);box-shadow:0 0 0 1px rgba(255,255,255,.8) inset;pointer-events:none}
+.evidence-detail{padding:8px 4px 12px}
+.candidate-evidence{display:grid;gap:8px}
+.section-title{font-weight:600;margin:8px 0 8px;color:#303133}
+.option-tag{margin:0 8px 8px 0}
+.validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
+.validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
+.issue-line{margin-top:6px;color:#c45656;font-size:12px}
+.dispatch-panel{display:grid;gap:14px}
+.dispatch-form{max-width:820px}
+.dispatch-form :deep(.el-select),.dispatch-form :deep(.el-date-editor){width:100%}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
+@media(max-width:1100px){.status-grid,.handoff-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-human-grid{grid-template-columns:1fr}.left-panel{order:2}}
+@media(max-width:760px){.workbench-header{display:block}.header-actions{margin-top:10px;display:block}.header-actions .el-select{width:100%;margin-bottom:8px}.status-grid,.handoff-strip,.form-grid{grid-template-columns:1fr}.stage-toolbar{display:block}.stage-toolbar .el-select,.stage-toolbar .el-button{width:100%;margin:0 0 8px}.asset-strip{grid-template-columns:1fr}.parse-progress-meta{display:block}}
+</style>

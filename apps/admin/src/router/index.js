@@ -58,8 +58,14 @@ const routes = [
       {
         path: 'generation',
         name: 'QuestionGeneration',
-        component: () => import('@/views/generation/Index.vue'),
+        component: () => import('@/views/generation/TaskEntry.vue'),
         meta: { title: 'AI 出题', icon: 'MagicStick', permission: 'question.generate' },
+      },
+      {
+        path: 'generation-review',
+        name: 'GenerationReviewWorkbench',
+        component: () => import('@/views/generation/ReviewWorkbench.vue'),
+        meta: { title: 'V2 审核工作台', icon: 'Finished', permission: 'question.generate' },
       },
       {
         path: 'question',

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentKnowledgePoint, DocumentPage, DocumentRegion, SourceDocument
 from app.models.operations import PaperQuestion
+from app.models.paper import Paper
 from app.models.question import (
     GeneratedQuestionCandidate,
     Question,
@@ -332,6 +333,82 @@ async def test_phase4_publish_creates_formal_question_source_and_supports_paper_
     async with async_session_factory() as session:
         paper_rows = (await session.scalars(select(PaperQuestion).where(PaperQuestion.question_id == question_id))).all()
         assert len(paper_rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_generation_task_is_linked_when_v2_paper_draft_is_created(auth_client):
+    task = await _create_task(auth_client)
+    point_id = await _add_point(task["id"], standard="smooth")
+    candidate = await _generate(auth_client, task["id"], [point_id])
+    approved = await auth_client.post(
+        f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}/approve",
+        json={"comment": "V2 入库前批准"},
+    )
+    assert approved.status_code == 200, approved.text
+    published = await auth_client.post(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}/publish")
+    assert published.status_code == 200, published.text
+    question_id = published.json()["data"]["questionId"]
+
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "workshop_id": task["workshop_id"],
+            "name": "V2 任务来源试卷",
+            "passing_score": 1,
+            "duration_minutes": 30,
+            "config": {"source": "v2-review-workbench", "generation_task_id": task["id"]},
+            "questions": [{"question_id": question_id, "sort_order": 1, "score": 2, "section_name": "single_choice"}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+    paper_data = paper.json()["data"]
+
+    task_detail = await auth_client.get(f"/api/question-generation-tasks/{task['id']}")
+    assert task_detail.status_code == 200, task_detail.text
+    task_data = task_detail.json()["data"]
+    assert task_data["paper_id"] == paper_data["paper_id"]
+    assert task_data["paper_version_id"] == paper_data["id"]
+    assert task_data["stage"] == "paper_created"
+    assert task_data["progress"] == 100
+
+    async with async_session_factory() as session:
+        linked_task = await session.get(QuestionGenerationTask, task["id"])
+        linked_paper = await session.get(Paper, paper_data["paper_id"])
+        assert linked_task.paper_id == paper_data["paper_id"]
+        assert linked_task.paper_version_id == paper_data["id"]
+        assert linked_paper.is_generated is True
+
+
+@pytest.mark.asyncio
+async def test_generation_task_paper_source_rejects_wrong_task_questions(auth_client):
+    source_task = await _create_task(auth_client)
+    wrong_task = await _create_task(auth_client)
+    point_id = await _add_point(source_task["id"], standard="smooth")
+    candidate = await _generate(auth_client, source_task["id"], [point_id])
+    approved = await auth_client.post(
+        f"/api/question-generation-tasks/{source_task['id']}/candidates/{candidate['id']}/approve",
+        json={"comment": "V2 入库前批准"},
+    )
+    assert approved.status_code == 200, approved.text
+    published = await auth_client.post(
+        f"/api/question-generation-tasks/{source_task['id']}/candidates/{candidate['id']}/publish"
+    )
+    assert published.status_code == 200, published.text
+    question_id = published.json()["data"]["questionId"]
+
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "workshop_id": wrong_task["workshop_id"],
+            "name": "错误任务来源试卷",
+            "passing_score": 1,
+            "duration_minutes": 30,
+            "config": {"source": "v2-review-workbench", "generation_task_id": wrong_task["id"]},
+            "questions": [{"question_id": question_id, "sort_order": 1, "score": 2, "section_name": "single_choice"}],
+        },
+    )
+    assert paper.status_code == 422
+    assert "试卷题目必须全部来自当前 AI 出题任务已入库候选题" in paper.text
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -7,7 +8,12 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.database import async_session_factory
-from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentParseTask, DocumentVisualBlock
+from app.models.document_knowledge import (
+    DocumentKnowledgeBlock,
+    DocumentKnowledgePoint,
+    DocumentParseTask,
+    DocumentVisualBlock,
+)
 from app.models.question import GeneratedQuestionCandidate, Question
 from app.services.model_providers.base import (
     ProviderCallMetadata,
@@ -308,12 +314,66 @@ async def test_knowledge_block_can_be_confirmed_and_edited(auth_client):
     assert updated.json()["data"]["status"] == "CONFIRMED"
     assert updated.json()["data"]["inspection_object"] == "A28 product trim"
 
+    points = await auth_client.get(
+        f"/api/question-generation-tasks/{task_id}/knowledge-points",
+        params={"status": "CONFIRMED", "page_size": 50},
+    )
+    assert points.status_code == 200, points.text
+    point_items = points.json()["data"]["items"]
+    assert len(point_items) == 1
+    assert point_items[0]["inspection_object"] == "A28 product trim"
+    assert point_items[0]["source_locator"]["knowledgeBlockId"] == block["id"]
+
     batch = await auth_client.post(
         f"/api/source-documents/{document['id']}/knowledge-blocks/batch-confirm",
         json={"block_ids": [block["id"]]},
     )
     assert batch.status_code == 200, batch.text
     assert batch.json()["data"]["confirmed"] == 1
+
+    points_after_batch = await auth_client.get(
+        f"/api/question-generation-tasks/{task_id}/knowledge-points",
+        params={"status": "CONFIRMED", "page_size": 50},
+    )
+    assert points_after_batch.status_code == 200, points_after_batch.text
+    assert len(points_after_batch.json()["data"]["items"]) == 1
+
+    extracted = await auth_client.post(f"/api/question-generation-tasks/{task_id}/extract-knowledge-points")
+    assert extracted.status_code == 200, extracted.text
+    points_after_legacy_extract = await auth_client.get(
+        f"/api/question-generation-tasks/{task_id}/knowledge-points",
+        params={"status": "CONFIRMED", "page_size": 50},
+    )
+    assert points_after_legacy_extract.status_code == 200, points_after_legacy_extract.text
+    assert [
+        item["source_locator"]["knowledgeBlockId"] for item in points_after_legacy_extract.json()["data"]["items"]
+    ] == [block["id"]]
+
+    async with async_session_factory() as session:
+        point = await session.scalar(
+            select(DocumentKnowledgePoint).where(
+                DocumentKnowledgePoint.generation_task_id == task_id,
+                DocumentKnowledgePoint.deleted_at.is_(None),
+            )
+        )
+        assert point is not None
+        point.status = "DISABLED"
+        point.deleted_at = datetime.now(UTC)
+        await session.commit()
+
+    restore = await auth_client.post(
+        f"/api/source-documents/{document['id']}/knowledge-blocks/batch-confirm",
+        json={"block_ids": [block["id"]]},
+    )
+    assert restore.status_code == 200, restore.text
+    restored_points = await auth_client.get(
+        f"/api/question-generation-tasks/{task_id}/knowledge-points",
+        params={"status": "CONFIRMED", "page_size": 50},
+    )
+    assert restored_points.status_code == 200, restored_points.text
+    restored_items = restored_points.json()["data"]["items"]
+    assert len(restored_items) == 1
+    assert restored_items[0]["source_locator"]["knowledgeBlockId"] == block["id"]
 
 
 def test_visual_understanding_rejects_invalid_json_without_persisting_blocks():
