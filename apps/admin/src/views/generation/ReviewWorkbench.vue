@@ -234,6 +234,9 @@
                 <el-button type="primary" :disabled="!candidateSourceBlocks.length" :loading="generatingCandidates" @click="generateCandidatesFromBlocks">
                   生成四选候选题 {{ candidateSourceBlocks.length || '' }}
                 </el-button>
+                <el-button type="primary" plain :loading="generatingCandidates" @click="generateImageCandidatesFromBindings">
+                  生成图片单选候选题 {{ imageCandidateSourceBlocks.length || '' }}
+                </el-button>
                 <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">批准选中 {{ selectedApprovableCandidates.length || '' }}</el-button>
                 <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
                 <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">驳回选中 {{ selectedRejectableCandidates.length || '' }}</el-button>
@@ -243,16 +246,58 @@
                 <el-table-column type="expand">
                   <template #default="{ row }">
                     <div class="evidence-detail candidate-evidence">
+                      <div v-if="isImageToTextCandidate(row)" class="candidate-image-block">
+                        <div class="section-title">
+                          题干图片
+                          <el-tag size="small" type="success" effect="plain">图片单选题 / IMAGE_TO_TEXT</el-tag>
+                        </div>
+                        <el-image
+                          v-if="candidateImageUrl(row)"
+                          class="candidate-image-preview"
+                          :src="candidateImageUrl(row)"
+                          :preview-src-list="[candidateImageUrl(row)]"
+                          fit="contain"
+                        />
+                        <el-alert
+                          v-else-if="imageEvidenceValue(row, 'imageStorageKey')"
+                          type="warning"
+                          :closable="false"
+                          show-icon
+                          title="图片证据已绑定，但当前预览 URL 未返回"
+                        />
+                        <el-alert
+                          v-else
+                          type="warning"
+                          :closable="false"
+                          show-icon
+                          title="当前候选题未返回图片预览 URL"
+                        />
+                      </div>
                       <div class="section-title">选项与答案</div>
                       <el-tag v-for="option in row.options || []" :key="option.key" class="option-tag" :type="option.correct ? 'success' : 'info'">
                         {{ option.key }}. {{ option.content || option.text }}{{ option.correct ? '（正确）' : '' }}
                       </el-tag>
                       <div class="section-title">来源依据</div>
                       <el-descriptions :column="1" border>
-                        <el-descriptions-item v-for="item in row.source_evidence || []" :key="item.knowledgeBlockId || item.knowledgePointId || item.sourceText" :label="item.knowledgeBlockId || item.knowledgePointId || '来源'">
+                        <el-descriptions-item v-for="item in sourceEvidenceItems(row)" :key="evidenceKey(item)" :label="evidenceLabel(item)">
                           {{ item.sourceText || item.source_text || item.standard || '-' }}
                         </el-descriptions-item>
                       </el-descriptions>
+                      <template v-if="isImageToTextCandidate(row)">
+                        <div class="section-title">图片题来源证据</div>
+                        <el-descriptions :column="2" border>
+                          <el-descriptions-item label="知识块" :span="2">{{ imageEvidenceValue(row, 'sourceKnowledgeBlockId') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="图片绑定" :span="2">{{ imageEvidenceValue(row, 'sourceImageReferenceId') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="图片资产" :span="2">{{ imageEvidenceValue(row, 'sourceImageAssetId') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="图片位置" :span="2">{{ imageEvidenceValue(row, 'sourceImageOccurrenceId') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="页码">{{ imageEvidenceValue(row, 'pageNumber') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="置信度">{{ formatConfidence(imageEvidenceValue(row, 'bindingConfidence')) }}</el-descriptions-item>
+                          <el-descriptions-item label="bbox" :span="2">{{ formatList(imageEvidenceValue(row, 'bboxNorm')) }}</el-descriptions-item>
+                          <el-descriptions-item label="检验对象">{{ imageEvidenceValue(row, 'inspectionObject') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="标准">{{ imageEvidenceValue(row, 'standard') || '-' }}</el-descriptions-item>
+                          <el-descriptions-item label="图片 Key" :span="2">{{ imageEvidenceValue(row, 'imageStorageKey') || '-' }}</el-descriptions-item>
+                        </el-descriptions>
+                      </template>
                       <div class="section-title">校验结果</div>
                       <div class="validation-groups">
                         <div v-for="group in validationGroups(row)" :key="group.title" class="validation-group">
@@ -265,14 +310,24 @@
                       </div>
                       <div class="section-title">模型与追溯</div>
                       <el-descriptions :column="2" border>
-                        <el-descriptions-item label="Provider">{{ row.model_metadata?.provider || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="Provider">{{ candidateMetadata(row).provider || '-' }}</el-descriptions-item>
                         <el-descriptions-item label="Prompt">{{ row.generation_prompt_version || '-' }}</el-descriptions-item>
-                        <el-descriptions-item label="知识块" :span="2">{{ (row.model_metadata?.knowledgeBlockIds || []).join('、') || '-' }}</el-descriptions-item>
+                        <el-descriptions-item label="知识块" :span="2">{{ formatList(candidateMetadata(row).knowledgeBlockIds || candidateMetadata(row).knowledge_block_ids) }}</el-descriptions-item>
                       </el-descriptions>
                     </div>
                   </template>
                 </el-table-column>
-                <el-table-column prop="stem" label="候选题" min-width="260" show-overflow-tooltip />
+                <el-table-column label="候选题" min-width="260" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <div class="candidate-title-cell">
+                      <div class="candidate-title-tags" v-if="isImageToTextCandidate(row)">
+                        <el-tag size="small" type="success" effect="plain">图片单选题</el-tag>
+                        <el-tag size="small" type="info" effect="plain">看图选标准</el-tag>
+                      </div>
+                      <span>{{ row.stem || '-' }}</span>
+                    </div>
+                  </template>
+                </el-table-column>
                 <el-table-column label="选项" min-width="260" show-overflow-tooltip>
                   <template #default="{ row }">{{ optionSummary(row) }}</template>
                 </el-table-column>
@@ -405,6 +460,7 @@ import {
   cleanKnowledgeBlocks,
   createPaperVersion,
   extractSourceDocumentImageAssets,
+  generateImageCandidatesFromAssets,
   generateFromKnowledgeBlocks,
   getQuestionGenerationTask,
   getSourceDocumentParseTask,
@@ -516,6 +572,9 @@ const candidateSourceBlocks = computed(() => {
   const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
   return selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
 })
+const imageCandidateSourceBlocks = computed(() =>
+  candidateSourceBlocks.value.filter(item => (item.relatedImages || item.related_images || []).some(image => image.reviewStatus === 'CONFIRMED' || image.review_status === 'CONFIRMED')),
+)
 const approvedCount = computed(() => candidates.value.filter(item => item.status === 'APPROVED').length)
 const publishedCandidateRows = computed(() => {
   const seen = new Set()
@@ -659,6 +718,105 @@ function issueText(row) {
 
 function optionSummary(row) {
   return (row.options || []).map(item => `${item.key}. ${item.content || item.text || ''}`).join('；') || '-'
+}
+
+function candidateMetadata(row) {
+  return row.model_metadata || row.modelMetadata || {}
+}
+
+function sourceEvidenceItems(row) {
+  const evidence = row.sourceEvidence || row.source_evidence
+  if (Array.isArray(evidence)) return evidence
+  return evidence ? [evidence] : []
+}
+
+function sourceEvidence(row) {
+  return sourceEvidenceItems(row)[0] || {}
+}
+
+function imageEvidence(row) {
+  return sourceEvidence(row)
+}
+
+function pickField(source, camelKey) {
+  if (!source) return undefined
+  const snakeKey = camelKey.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
+  return source[camelKey] ?? source[snakeKey]
+}
+
+function imageEvidenceValue(row, camelKey) {
+  const evidence = imageEvidence(row)
+  if (camelKey === 'sourceKnowledgeBlockId') {
+    return pickField(evidence, camelKey) ?? pickField(evidence, 'knowledgeBlockId')
+  }
+  if (camelKey === 'pageNumber') {
+    return pickField(evidence, camelKey) ?? pickField(evidence, 'sourcePage')
+  }
+  return pickField(evidence, camelKey)
+}
+
+function isImageToTextCandidate(row) {
+  const metadata = candidateMetadata(row)
+  return (
+    metadata.imageQuestionMode === 'IMAGE_TO_TEXT' ||
+    metadata.image_question_mode === 'IMAGE_TO_TEXT' ||
+    imageEvidenceValue(row, 'imageQuestionMode') === 'IMAGE_TO_TEXT'
+  )
+}
+
+function candidateImagePreview(row) {
+  return {
+    snake: row.image_preview || {},
+    camel: row.imagePreview || {},
+  }
+}
+
+function candidateImageUrl(row) {
+  const { snake, camel } = candidateImagePreview(row)
+  return snake.image_url || camel.imageUrl || snake.imageUrl || camel.image_url || ''
+}
+
+function formatList(value) {
+  if (!value) return '-'
+  if (Array.isArray(value)) {
+    const values = value.map(item => (typeof item === 'number' ? Number(item.toFixed(4)) : item))
+    return `[${values.join(', ')}]`
+  }
+  return String(value)
+}
+
+function evidenceKey(item) {
+  return (
+    item.sourceKnowledgeBlockId ||
+    item.source_knowledge_block_id ||
+    item.knowledgeBlockId ||
+    item.knowledge_block_id ||
+    item.knowledgePointId ||
+    item.knowledge_point_id ||
+    item.sourceText ||
+    item.source_text ||
+    item.standard ||
+    JSON.stringify(item)
+  )
+}
+
+function evidenceLabel(item) {
+  return (
+    item.sourceKnowledgeBlockId ||
+    item.source_knowledge_block_id ||
+    item.knowledgeBlockId ||
+    item.knowledge_block_id ||
+    item.knowledgePointId ||
+    item.knowledge_point_id ||
+    '来源'
+  )
+}
+
+function formatConfidence(value) {
+  if (value === undefined || value === null || value === '') return '-'
+  const numeric = Number(value)
+  if (Number.isNaN(numeric)) return String(value)
+  return `${Math.round(numeric * 100)}%`
 }
 
 function normalizeQuestionType(type) {
@@ -1026,6 +1184,33 @@ async function generateCandidatesFromBlocks() {
   }
 }
 
+async function generateImageCandidatesFromBindings() {
+  await ElMessageBox.confirm(
+    '将基于已确认图片绑定生成 IMAGE_TO_TEXT 图片单选候选题。生成结果只进入候选题审核，不会直接入正式题库。',
+    '生成图片单选候选题',
+    { type: 'info' },
+  )
+  generatingCandidates.value = true
+  try {
+    const res = await generateImageCandidatesFromAssets(selectedTask.value.id, {
+      option_count: 4,
+      max_candidates: 20,
+    })
+    const data = res.data || {}
+    const generatedCount = data.generatedCount ?? data.generated_count ?? 0
+    const skippedCount = data.skippedCount ?? data.skipped_count ?? 0
+    const skippedInsufficientDistractors = data.skippedInsufficientDistractors ?? data.skipped_insufficient_distractors ?? 0
+    if (generatedCount > 0) {
+      ElMessage.success(`已生成图片单选候选题 ${generatedCount} 道；跳过 ${skippedCount} 道；干扰项不足 ${skippedInsufficientDistractors} 道。`)
+    } else {
+      ElMessage.warning(`未生成图片单选候选题。可能没有 CONFIRMED 图片绑定、没有 CONFIRMED 知识块、干扰项不足、图片绑定尚未人工确认，或重复调用被跳过。跳过 ${skippedCount} 道，干扰项不足 ${skippedInsufficientDistractors} 道。`)
+    }
+    await loadCandidates()
+  } finally {
+    generatingCandidates.value = false
+  }
+}
+
 async function repairCandidate(row) {
   await ElMessageBox.confirm('修复会基于当前候选题重新执行校验/修复，不会绕过人工审核。确定修复？', '修复候选题', { type: 'warning' })
   await repairQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
@@ -1190,6 +1375,11 @@ onMounted(loadWorkbench)
 .preview-bbox{position:absolute;border:2px solid #f56c6c;background:rgba(245,108,108,.14);box-shadow:0 0 0 1px rgba(255,255,255,.8) inset;pointer-events:none}
 .evidence-detail{padding:8px 4px 12px}
 .candidate-evidence{display:grid;gap:8px}
+.candidate-image-block{padding:10px;border:1px solid #e4e7ed;border-radius:6px;background:#fafafa}
+.candidate-image-preview{display:block;max-width:360px;max-height:240px;width:100%;background:#f5f7fa;border:1px solid #e5e7eb;border-radius:6px}
+.candidate-image-preview :deep(img){max-width:360px;max-height:240px;object-fit:contain}
+.candidate-title-cell{min-width:0;display:grid;gap:5px}
+.candidate-title-tags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .section-title{font-weight:600;margin:8px 0 8px;color:#303133}
 .option-tag{margin:0 8px 8px 0}
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
