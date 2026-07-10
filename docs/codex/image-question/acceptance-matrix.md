@@ -6,6 +6,21 @@
 - 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
+## 2026-07-10 PDF Visual Parse V2 豆包限流可见状态修复
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| V2R-01 | 页面模型调用固定串行，最大并发为 1 | PASS | `PdfVisualParseV2Service.parse_document()`；4 页测试断言调用顺序和最大并发 |
+| V2R-02 | 每次豆包请求使用 connect/read 分离超时 | PASS | `DoubaoVisualUnderstandingProvider.timeout`；默认 connect=10、read=90 |
+| V2R-03 | 429 / `RequestBurstTooFast` 进入持久化退避状态 | PASS | `parse_page_with_retry()`；429 测试断言 `RATE_LIMIT_BACKOFF` 和状态消息 |
+| V2R-04 | 请求超时和模型 JSON Schema 错误可退避重试 | PASS | `test_pdf_visual_parse_v2_retries_timeout_and_json_but_not_permanent_400` |
+| V2R-05 | 400 永久错误只请求一次，后续页继续 | PASS | same test: page 2 only called once, pages 3/4 continue |
+| V2R-06 | 429 耗尽后生成 FAILED visual block，任务部分完成 | PASS | `test_pdf_visual_parse_v2_marks_429_page_failed_after_three_attempts_and_continues` |
+| V2R-07 | 任务 metadata 持续包含页码、尝试、阶段、等待、成功/失败页数 | PASS | `_update_page_status()`；429 状态更新 spy test |
+| V2R-08 | 全部页失败时整体任务失败；部分失败保留成功页 | PASS | `all_pages_failed` 分支；既有失败页重跑回归 |
+| V2R-09 | 管理端展示阶段、页码、尝试、状态信息及成功/失败页数 | PASS | `generation/Index.vue`、`ReviewWorkbench.vue`；`npm run build` PASS |
+| V2R-10 | 后端定向回归、Ruff、Compose 配置校验 | PASS | `pytest ...`: 28 passed；`ruff check`: PASS；`docker compose config --quiet`: PASS |
+
 ## 2026-07-10 Phase C3：IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容
 
 | ID | Acceptance item | Result | Evidence |

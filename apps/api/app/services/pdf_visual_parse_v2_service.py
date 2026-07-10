@@ -7,6 +7,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,7 @@ class PdfVisualParseV2Service:
         self.renderer = PdfPageRenderService()
         self.understanding = VisualPageUnderstandingService()
         self.assembler = KnowledgeBlockAssemblerService()
+        self._page_attempts: dict[str, int] = {}
 
     async def parse_document(
         self,
@@ -142,10 +144,29 @@ class PdfVisualParseV2Service:
                 message="正在执行视觉理解",
             )
             await db.commit()
-            page_concurrency = max(1, int(settings.VISUAL_MODEL_PAGE_CONCURRENCY or 1))
-            visual_semaphore = asyncio.Semaphore(page_concurrency)
+            # V2 intentionally retains one Celery task and one in-flight page
+            # request. Provider backoff is therefore visible and cannot create a
+            # burst from parallel PDF pages.
+            succeeded_pages: list[int] = []
+            failed_pages: list[int] = []
             for page_index, page in enumerate(pages, start=1):
                 page = await self._get_page(db, page.id, page.tenant_id)
+                if parse_task is not None:
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                await self._update_page_status(
+                    db,
+                    parse_task,
+                    parse_task_service,
+                    page_index=page_index,
+                    total_pages=len(pages),
+                    processed_pages=page_index - 1,
+                    succeeded_pages=succeeded_pages,
+                    failed_pages=failed_pages,
+                    stage="VISUAL_MODEL_REQUEST",
+                    message=f"正在解析第 {page_index}/{len(pages)} 页",
+                    attempt=1,
+                    commit=True,
+                )
                 existing_page_blocks = (
                     await db.scalars(
                         select(DocumentVisualBlock).where(
@@ -158,6 +179,7 @@ class PdfVisualParseV2Service:
                 existing_page_failed = bool(existing_page_blocks) and all(block.status == "FAILED" for block in existing_page_blocks)
                 if existing_page_blocks and not force_reparse and not existing_page_failed:
                     page_blocks = list(existing_page_blocks)
+                    succeeded_pages.append(page_index)
                 else:
                     if existing_page_failed and not force_reparse:
                         await db.execute(
@@ -187,8 +209,17 @@ class PdfVisualParseV2Service:
                         await db.flush()
                     await db.commit()
                     try:
-                        async with visual_semaphore:
-                            page_blocks = await self.understanding.understand_page(page)
+                        page_blocks = await self.parse_page_with_retry(
+                            db,
+                            page=page,
+                            page_index=page_index,
+                            total_pages=len(pages),
+                            processed_pages=page_index - 1,
+                            succeeded_pages=succeeded_pages,
+                            failed_pages=failed_pages,
+                            parse_task=parse_task,
+                            parse_task_service=parse_task_service,
+                        )
                     except (ProviderResponseError, ValueError) as exc:
                         page_blocks = [
                             self.understanding.failure_block(
@@ -207,18 +238,32 @@ class PdfVisualParseV2Service:
                     db.add_all(page_blocks)
                     await db.flush()
                     await db.commit()
+                    if all(block.status == "FAILED" for block in page_blocks):
+                        failed_pages.append(page_index)
+                    else:
+                        succeeded_pages.append(page_index)
                 visual_blocks.extend(page_blocks)
                 if parse_task is not None:
                     parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
-                await self._update_parse_task(
+                page_failed = all(block.status == "FAILED" for block in page_blocks)
+                await self._update_page_status(
                     db,
                     parse_task,
                     parse_task_service,
-                    stage="VISUAL_UNDERSTANDING",
-                    progress_percent=self._page_weighted_progress(25, 70, page_index, len(pages)),
+                    page_index=page_index,
                     total_pages=len(pages),
                     processed_pages=page_index,
-                    message=f"已完成 {page_index}/{len(pages)} 页视觉理解",
+                    succeeded_pages=succeeded_pages,
+                    failed_pages=failed_pages,
+                    stage="PAGE_FAILED" if page_failed else "PAGE_SUCCEEDED",
+                    message=(
+                        f"第 {page_index} 页解析失败，已继续处理下一页"
+                        if page_failed and page_index < len(pages)
+                        else f"第 {page_index} 页解析失败"
+                        if page_failed
+                        else f"第 {page_index}/{len(pages)} 页解析成功"
+                    ),
+                    attempt=settings.VISUAL_MODEL_MAX_RETRIES if page_failed else self._page_attempts.pop(page.id, 1),
                     commit=True,
                 )
 
@@ -234,7 +279,13 @@ class PdfVisualParseV2Service:
                 progress_percent=80,
                 total_pages=len(pages),
                 processed_pages=len(pages),
-                message=f"已保存视觉块 {len(visual_blocks)} 条",
+                message=f"页面视觉理解完成：成功 {len(succeeded_pages)} 页，失败 {len(failed_pages)} 页",
+                metadata={
+                    "succeeded_pages": len(succeeded_pages),
+                    "failed_pages": len(failed_pages),
+                    "failed_page_numbers": failed_pages,
+                    "processed_pages": len(pages),
+                },
                 commit=True,
             )
             task = await self._get_task(db, task.id, task.tenant_id)
@@ -340,21 +391,28 @@ class PdfVisualParseV2Service:
             **parse_stats,
         }
         document.metadata_json = json_dumps(metadata)
-        document.status = "PARSED"
+        all_pages_failed = bool(pages) and parse_stats["failed_page_count"] == len(pages)
+        document.status = "FAILED" if all_pages_failed else "PARSED"
         partial_success = parse_stats["failed_page_count"] > 0
-        task.status = "PENDING_REVIEW"
-        task.stage = "visual_v2_pending_review"
+        task.status = "FAILED" if all_pages_failed else "PENDING_REVIEW"
+        task.stage = "visual_v2_failed" if all_pages_failed else "visual_v2_pending_review"
         task.progress = 85
         task.error_message = (
             f"PDF Visual Parse V2 partially succeeded: {parse_stats['failed_page_count']} page(s) failed"
-            if partial_success
+            if partial_success and not all_pages_failed
+            else f"PDF Visual Parse V2 failed: all {len(pages)} page(s) failed"
+            if all_pages_failed
             else None
         )
-        parse_task_status = "PARTIAL_SUCCEEDED" if partial_success else "SUCCEEDED"
+        parse_task_status = "FAILED" if all_pages_failed else "PARTIAL_SUCCEEDED" if partial_success else "SUCCEEDED"
         parse_message = (
-            f"解析部分完成，失败页 {parse_stats['failed_page_count']} 页，视觉块 {len(visual_blocks)} 条，知识块 {len(knowledge_blocks)} 条"
+            f"解析失败：全部 {len(pages)} 页视觉理解失败"
+            if all_pages_failed
+            else
+            f"解析完成，存在失败页面：成功 {parse_stats['success_page_count']} 页，失败 {parse_stats['failed_page_count']} 页；"
+            f"失败页：{', '.join(map(str, parse_stats['failed_page_numbers']))}"
             if partial_success
-            else f"解析完成，视觉块 {len(visual_blocks)} 条，知识块 {len(knowledge_blocks)} 条"
+            else f"任务成功，已完成 {parse_stats['success_page_count']}/{len(pages)} 页视觉理解"
         )
         await self._update_parse_task(
             db,
@@ -370,6 +428,7 @@ class PdfVisualParseV2Service:
                 "visual_block_count": len(visual_blocks),
                 "knowledge_block_count": len(knowledge_blocks),
                 "page_count": len(pages),
+                "partial_success": partial_success,
                 **embedded_image_stats,
                 **image_binding_stats,
                 **parse_stats,
@@ -457,6 +516,7 @@ class PdfVisualParseV2Service:
                 "image_binding_invalid_count": 0,
                 "imageBindingInvalidCount": 0,
             }
+
         if knowledge_block_count <= 0:
             return {
                 "image_reference_count": 0,
@@ -505,6 +565,152 @@ class PdfVisualParseV2Service:
                 "image_binding_invalid_count": 0,
                 "imageBindingInvalidCount": 0,
             }
+
+    async def parse_page_with_retry(
+        self,
+        db: AsyncSession,
+        *,
+        page: DocumentPage,
+        page_index: int,
+        total_pages: int,
+        processed_pages: int,
+        succeeded_pages: list[int],
+        failed_pages: list[int],
+        parse_task: Any | None,
+        parse_task_service: Any | None,
+    ) -> list[DocumentVisualBlock]:
+        """Call the provider once per attempt and persist every wait state."""
+        max_attempts = max(1, int(settings.VISUAL_MODEL_MAX_RETRIES))
+        retry_delays = list(settings.VISUAL_MODEL_RETRY_DELAYS)
+        timeout_count = 0
+
+        for attempt in range(1, max_attempts + 1):
+            if parse_task is not None:
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+            await self._update_page_status(
+                db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
+                processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
+                stage="VISUAL_MODEL_REQUEST",
+                message=(f"正在请求豆包解析第 {page_index}/{total_pages} 页" if attempt == 1 else f"正在重试第 {page_index}/{total_pages} 页"),
+                attempt=attempt, commit=True,
+            )
+            try:
+                blocks = await self.understanding.understand_page(page)
+                self._page_attempts[page.id] = attempt
+                self._record_page_retry_metadata(blocks, attempt=attempt, timeout_count=timeout_count)
+                return blocks
+            except Exception as exc:  # noqa: BLE001 - retry classification is the provider boundary
+                error_kind, error_metadata = self._classify_page_error(exc)
+                timeout_count += int(error_kind == "REQUEST_TIMEOUT")
+                if error_kind not in {"RATE_LIMIT", "REQUEST_TIMEOUT", "MODEL_OUTPUT_INVALID"} or attempt >= max_attempts:
+                    metadata = dict(getattr(exc, "metadata", {}) or {})
+                    metadata.update(error_metadata)
+                    metadata.update({
+                        "error_type": type(exc).__name__, "error_kind": error_kind, "attempts": attempt,
+                        "retry_count": max(0, attempt - 1), "provider_timeout_count": timeout_count,
+                    })
+                    raise ProviderResponseError(_error_text(exc), metadata=metadata) from exc
+
+                delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
+                if error_kind == "RATE_LIMIT":
+                    stage, message = "RATE_LIMIT_BACKOFF", f"豆包限流，{delay} 秒后自动重试"
+                elif error_kind == "REQUEST_TIMEOUT":
+                    stage, message = "REQUEST_TIMEOUT_BACKOFF", f"模型请求超时，{delay} 秒后自动重试"
+                else:
+                    stage, message = "MODEL_OUTPUT_RETRYING", f"模型输出格式异常，{delay} 秒后自动重试"
+                if parse_task is not None:
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                await self._update_page_status(
+                    db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
+                    processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
+                    stage=stage, message=message, attempt=attempt + 1, retry_after_seconds=delay,
+                    extra_metadata={
+                        **error_metadata, "last_error_type": type(exc).__name__,
+                        "last_error_message": _error_text(exc)[:500],
+                    },
+                    commit=True,
+                )
+                await asyncio.sleep(delay)
+
+        raise ProviderResponseError("page parse retry loop exhausted")
+
+    @staticmethod
+    def _record_page_retry_metadata(
+        blocks: list[DocumentVisualBlock],
+        *,
+        attempt: int,
+        timeout_count: int,
+    ) -> None:
+        if attempt <= 1 and timeout_count <= 0:
+            return
+        for block in blocks:
+            raw = json_loads(block.raw_model_output_json, {})
+            if not isinstance(raw, dict):
+                raw = {"raw_response": block.raw_model_output_json}
+            metadata = raw.get("metadata")
+            if not isinstance(metadata, dict):
+                metadata = {}
+            metadata["retry_count"] = max(0, attempt - 1)
+            metadata["provider_timeout_count"] = timeout_count
+            raw["metadata"] = metadata
+            block.raw_model_output_json = json_dumps(raw)
+
+    @staticmethod
+    def _classify_page_error(exc: BaseException) -> tuple[str, dict[str, Any]]:
+        metadata = dict(getattr(exc, "metadata", {}) or {})
+        status_code = metadata.get("http_status_code") or metadata.get("status_code")
+        error_code = str(metadata.get("provider_error_code") or metadata.get("error_code") or "")
+        error_message = " ".join(
+            str(value or "") for value in (metadata.get("provider_error_message"), metadata.get("error_message"), str(exc))
+        ).lower()
+        numeric_status = int(status_code) if str(status_code).isdigit() else None
+        if numeric_status == 429 or error_code == "RequestBurstTooFast" or "system protection triggered by request burst" in error_message:
+            return "RATE_LIMIT", metadata
+        if isinstance(exc, httpx.TimeoutException) or metadata.get("error_kind") == "REQUEST_TIMEOUT" or "timeout" in error_message:
+            return "REQUEST_TIMEOUT", metadata
+        if numeric_status is not None and 400 <= numeric_status < 500:
+            return "PERMANENT_CLIENT_ERROR", metadata
+        if (
+            metadata.get("error_kind") == "MODEL_OUTPUT_INVALID"
+            or "invalid json" in error_message
+            or "json schema" in error_message
+            or "out-of-range visual block" in error_message
+        ):
+            return "MODEL_OUTPUT_INVALID", metadata
+        return "OTHER", metadata
+
+    async def _update_page_status(
+        self,
+        db: AsyncSession,
+        parse_task: Any | None,
+        parse_task_service: Any | None,
+        *,
+        page_index: int,
+        total_pages: int,
+        processed_pages: int,
+        succeeded_pages: list[int],
+        failed_pages: list[int],
+        stage: str,
+        message: str,
+        attempt: int,
+        retry_after_seconds: int | None = None,
+        extra_metadata: dict[str, Any] | None = None,
+        commit: bool = False,
+    ) -> None:
+        metadata = {
+            "current_page": page_index, "total_pages": total_pages, "current_attempt": attempt,
+            "max_attempts": max(1, int(settings.VISUAL_MODEL_MAX_RETRIES)), "stage": stage,
+            "status_message": message, "retry_after_seconds": retry_after_seconds,
+            "succeeded_pages": len(succeeded_pages), "failed_pages": len(failed_pages),
+            "failed_page_numbers": list(failed_pages), "processed_pages": processed_pages,
+        }
+        if extra_metadata:
+            metadata.update(extra_metadata)
+        await self._update_parse_task(
+            db, parse_task, parse_task_service, stage=stage,
+            progress_percent=self._page_weighted_progress(25, 70, processed_pages, total_pages),
+            total_pages=total_pages, processed_pages=processed_pages, message=message, metadata=metadata, commit=commit,
+        )
 
     async def _get_task(self, db: AsyncSession, task_id: str, tenant_id: str) -> QuestionGenerationTask:
         task = await db.scalar(
@@ -562,18 +768,20 @@ class PdfVisualParseV2Service:
         return int(round(start + (end - start) * ratio))
 
     @classmethod
-    def _visual_parse_stats(cls, visual_blocks: list[DocumentVisualBlock]) -> dict[str, int]:
+    def _visual_parse_stats(cls, visual_blocks: list[DocumentVisualBlock]) -> dict[str, Any]:
         blocks_by_page: dict[int, list[DocumentVisualBlock]] = {}
         for block in visual_blocks:
             blocks_by_page.setdefault(block.page_number, []).append(block)
 
         success_page_count = 0
         failed_page_count = 0
+        failed_page_numbers: list[int] = []
         retry_count = 0
         provider_timeout_count = 0
         for page_blocks in blocks_by_page.values():
             if page_blocks and all(block.status == "FAILED" for block in page_blocks):
                 failed_page_count += 1
+                failed_page_numbers.append(page_blocks[0].page_number)
             else:
                 success_page_count += 1
             page_metadata = cls._page_provider_metadata(page_blocks)
@@ -582,6 +790,7 @@ class PdfVisualParseV2Service:
         return {
             "success_page_count": success_page_count,
             "failed_page_count": failed_page_count,
+            "failed_page_numbers": failed_page_numbers,
             "retry_count": retry_count,
             "provider_timeout_count": provider_timeout_count,
         }

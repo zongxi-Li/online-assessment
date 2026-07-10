@@ -51,6 +51,19 @@ def _pdf_with_two_visual_pages() -> bytes:
     return content
 
 
+def _pdf_with_four_visual_pages() -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    for page_number in range(1, 5):
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 82), f"A28 visual retry page {page_number}", fontsize=14)
+        page.insert_text((72, 130), "Scatter opening check: trim has no scatter opening and edge is flat.", fontsize=12)
+    content = doc.write()
+    doc.close()
+    return content
+
+
 async def _create_task(auth_client) -> tuple[str, str]:
     suffix = uuid4().hex[:8]
     workshop = await auth_client.post("/api/workshops", json={"name": f"V2 {suffix}", "code": f"V2-{suffix}"})
@@ -76,6 +89,32 @@ async def _upload_two_page_pdf(auth_client, task_id: str) -> dict:
     )
     assert upload.status_code == 200, upload.text
     return upload.json()["data"]
+
+
+async def _upload_four_page_pdf(auth_client, task_id: str) -> dict:
+    upload = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/documents",
+        files={"file": ("visual-v2-four-pages.pdf", _pdf_with_four_visual_pages(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    return upload.json()["data"]
+
+
+def _success_visual_block(page):  # noqa: ANN001
+    return DocumentVisualBlock(
+        tenant_id=page.tenant_id,
+        document_id=page.document_id,
+        page_id=page.id,
+        page_number=page.page_number,
+        block_type="STANDARD",
+        text=f"page {page.page_number} inspection standard",
+        bbox_json="[0.1, 0.1, 0.9, 0.2]",
+        confidence=0.9,
+        related_block_ids_json="[]",
+        visual_tags_json="[]",
+        raw_model_output_json="{}",
+        status="DETECTED",
+    )
 
 
 async def _wait_parse_task(auth_client, task_id: str) -> dict:
@@ -167,6 +206,7 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
         "app.services.visual_page_understanding_service.create_visual_understanding_provider",
         lambda: FailingVisualProvider(),
     )
+    monkeypatch.setattr(settings, "VISUAL_MODEL_RETRY_DELAYS", [0, 0, 0])
 
     _, task_id = await _create_task(auth_client)
     document = await _upload_pdf(auth_client, task_id)
@@ -176,7 +216,7 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
     )
     assert parsed.status_code == 200, parsed.text
     data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
-    assert data["status"] == "PARTIAL_SUCCEEDED"
+    assert data["status"] == "FAILED"
     assert data["metadata"]["page_count"] == 1
     assert data["metadata"]["visual_block_count"] == 1
     assert data["metadata"]["knowledge_block_count"] == 0
@@ -237,6 +277,9 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
         "app.services.visual_page_understanding_service.create_visual_understanding_provider",
         lambda: FlakyVisualProvider(),
     )
+    # This test specifically verifies a later parse task retries a persisted
+    # failed page; page-level provider retries are covered below.
+    monkeypatch.setattr(settings, "VISUAL_MODEL_MAX_RETRIES", 1)
 
     _, task_id = await _create_task(auth_client)
     document = await _upload_pdf(auth_client, task_id)
@@ -246,7 +289,7 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
     )
     assert first.status_code == 200, first.text
     first_data = await _wait_parse_task(auth_client, first.json()["data"]["taskId"])
-    assert first_data["status"] == "PARTIAL_SUCCEEDED"
+    assert first_data["status"] == "FAILED"
     assert first_data["metadata"]["failed_page_count"] == 1
 
     second = await auth_client.post(
@@ -285,9 +328,143 @@ async def test_pdf_visual_parse_v2_respects_page_concurrency_one(auth_client, mo
     )
     assert parsed.status_code == 200, parsed.text
     data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
-    assert data["status"] == "PARTIAL_SUCCEEDED"
+    assert data["status"] == "FAILED"
     assert data["metadata"]["page_count"] == 2
     assert max_active_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_four_pages_are_strictly_serial_and_report_page_counts(auth_client, monkeypatch):
+    active_calls = 0
+    max_active_calls = 0
+    call_order: list[int] = []
+
+    async def fake_understand_page(self, page):  # noqa: ANN001
+        nonlocal active_calls, max_active_calls
+        active_calls += 1
+        max_active_calls = max(max_active_calls, active_calls)
+        call_order.append(page.page_number)
+        await asyncio.sleep(0)
+        active_calls -= 1
+        return [_success_visual_block(page)]
+
+    monkeypatch.setattr(VisualPageUnderstandingService, "understand_page", fake_understand_page)
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_four_page_pdf(auth_client, task_id)
+    parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+
+    assert call_order == [1, 2, 3, 4]
+    assert max_active_calls == 1
+    assert data["status"] == "SUCCEEDED"
+    assert data["metadata"]["processed_pages"] == 4
+    assert data["metadata"]["success_page_count"] == 4
+    assert data["metadata"]["failed_page_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_retries_429_with_visible_backoff_and_continues(auth_client, monkeypatch):
+    calls: dict[int, int] = {}
+    status_updates: list[dict] = []
+
+    async def fake_understand_page(self, page):  # noqa: ANN001
+        calls[page.page_number] = calls.get(page.page_number, 0) + 1
+        if page.page_number == 2 and calls[2] == 1:
+            raise ProviderResponseError(
+                "HTTP 429 RequestBurstTooFast",
+                metadata={"http_status_code": 429, "provider_error_code": "RequestBurstTooFast"},
+            )
+        return [_success_visual_block(page)]
+
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    original_update = DocumentParseTaskService.update_progress
+
+    async def capture_update(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        status_updates.append({"stage": kwargs.get("stage"), "message": kwargs.get("message"), "metadata": kwargs.get("metadata")})
+        return await original_update(self, *args, **kwargs)
+
+    monkeypatch.setattr(settings, "VISUAL_MODEL_RETRY_DELAYS", [0, 0, 0])
+    monkeypatch.setattr(VisualPageUnderstandingService, "understand_page", fake_understand_page)
+    monkeypatch.setattr(DocumentParseTaskService, "update_progress", capture_update)
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_four_page_pdf(auth_client, task_id)
+    parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+
+    assert calls[2] == 2
+    assert calls[3] == 1 and calls[4] == 1
+    assert any(update["stage"] == "RATE_LIMIT_BACKOFF" for update in status_updates)
+    assert any("豆包限流" in str(update["message"]) for update in status_updates)
+    assert data["status"] == "SUCCEEDED"
+    assert data["metadata"]["retry_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_marks_429_page_failed_after_three_attempts_and_continues(auth_client, monkeypatch):
+    calls: dict[int, int] = {}
+
+    async def fake_understand_page(self, page):  # noqa: ANN001
+        calls[page.page_number] = calls.get(page.page_number, 0) + 1
+        if page.page_number == 2:
+            raise ProviderResponseError("HTTP 429", metadata={"http_status_code": 429})
+        return [_success_visual_block(page)]
+
+    monkeypatch.setattr(settings, "VISUAL_MODEL_RETRY_DELAYS", [0, 0, 0])
+    monkeypatch.setattr(VisualPageUnderstandingService, "understand_page", fake_understand_page)
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_four_page_pdf(auth_client, task_id)
+    parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+
+    assert calls[2] == 3
+    assert calls[3] == 1 and calls[4] == 1
+    assert data["status"] == "PARTIAL_SUCCEEDED"
+    assert data["metadata"]["failed_page_numbers"] == [2]
+    assert data["metadata"]["failed_page_count"] == 1
+    visual = await auth_client.get(f"/api/source-documents/{document['id']}/visual-blocks", params={"page_number": 2})
+    assert visual.json()["data"]["blocks"]["items"][0]["status"] == "FAILED"
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_retries_timeout_and_json_but_not_permanent_400(auth_client, monkeypatch):
+    calls: dict[int, int] = {}
+    observed_messages: list[str] = []
+
+    async def fake_understand_page(self, page):  # noqa: ANN001
+        calls[page.page_number] = calls.get(page.page_number, 0) + 1
+        if page.page_number == 1 and calls[1] == 1:
+            raise ProviderResponseError("ReadTimeout", metadata={"error_kind": "REQUEST_TIMEOUT"})
+        if page.page_number == 2:
+            raise ProviderResponseError("HTTP 400 invalid image", metadata={"http_status_code": 400})
+        if page.page_number == 3 and calls[3] == 1:
+            raise ProviderResponseError("visual provider JSON schema is invalid")
+        return [_success_visual_block(page)]
+
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    original_update = DocumentParseTaskService.update_progress
+
+    async def capture_update(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        observed_messages.append(str(kwargs.get("message") or ""))
+        return await original_update(self, *args, **kwargs)
+
+    monkeypatch.setattr(settings, "VISUAL_MODEL_RETRY_DELAYS", [0, 0, 0])
+    monkeypatch.setattr(VisualPageUnderstandingService, "understand_page", fake_understand_page)
+    monkeypatch.setattr(DocumentParseTaskService, "update_progress", capture_update)
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_four_page_pdf(auth_client, task_id)
+    parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+
+    assert calls[1] == 2
+    assert calls[2] == 1
+    assert calls[3] == 2
+    assert calls[4] == 1
+    assert any("模型请求超时" in message for message in observed_messages)
+    assert any("模型输出格式异常" in message for message in observed_messages)
+    assert data["status"] == "PARTIAL_SUCCEEDED"
+    assert data["metadata"]["failed_page_numbers"] == [2]
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,24 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-10 PDF Visual Parse V2：豆包限流可见状态修复
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - Kept `parse_visual_document_v2` as one Celery task and made PDF visual page calls strictly serial.
+  - Moved production page retry/backoff ownership to `PdfVisualParseV2Service.parse_page_with_retry()` so every 429, request timeout, and malformed model JSON wait writes persisted task progress metadata before sleeping.
+  - Added 10s connect / 90s read request defaults, three total attempts with `15,30,60` retry delays, validation for visual parse limits, and 120 DPI / 1400 px / 75 JPEG / 2048-token defaults.
+  - A permanent non-429 4xx response fails only its page; subsequent pages continue and already committed blocks are retained. All failed pages mark the overall parse task failed; mixed outcomes are `PARTIAL_SUCCEEDED` with failed page numbers.
+  - V2 progress panels now show current stage, page, attempt, status message, and success/failure page counts, including partial-completion guidance.
+- Verification:
+  - `python -m compileall apps/api/app apps/api/tests`: PASS
+  - `cd apps/api; ruff check app tests/test_pdf_visual_parse_v2.py tests/test_visual_parse_config.py tests/test_model_providers.py`: PASS
+  - `cd apps/api; pytest tests/test_container_refactor.py tests/test_pdf_visual_parse_v2.py tests/test_model_providers.py tests/test_visual_parse_config.py -q`: 28 passed
+  - `cd apps/admin; npm run build`: PASS, existing Rollup pure-comment and chunk-size warnings only
+  - `docker compose config --quiet`: PASS
+- Known issues:
+  - No new open issue. `IQ-0004` remains a separate real-provider multi-run verification item.
+- Commit: `22042ae fix: report PDF visual parse retry progress`.
+
 ## 2026-07-10 Phase C3：IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容
 - Status: COMPLETED
 - Migration: none.

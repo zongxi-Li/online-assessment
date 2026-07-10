@@ -35,7 +35,9 @@ def create_visual_understanding_provider() -> VisualUnderstandingProvider:
             write_timeout_seconds=settings.VISUAL_MODEL_WRITE_TIMEOUT_SECONDS,
             read_timeout_seconds=settings.VISUAL_MODEL_READ_TIMEOUT_SECONDS,
             pool_timeout_seconds=settings.VISUAL_MODEL_POOL_TIMEOUT_SECONDS,
-            max_retries=settings.VISUAL_MODEL_MAX_RETRIES,
+            # Page-level retries are owned by PdfVisualParseV2Service so each
+            # backoff is persisted to DocumentParseTask metadata.
+            max_retries=0,
             retry_backoff_seconds=settings.VISUAL_MODEL_RETRY_BACKOFF_SECONDS,
             image_max_side=settings.PDF_VISUAL_IMAGE_MAX_SIDE,
             image_quality=settings.PDF_VISUAL_IMAGE_QUALITY,

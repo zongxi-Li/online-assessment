@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +33,8 @@ class Settings(BaseSettings):
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
     CELERY_DOCUMENT_QUEUE: str = "document"
     CELERY_LAYOUT_QUEUE: str = "layout"
+    CELERY_TASK_SOFT_TIME_LIMIT: int = 900
+    CELERY_TASK_TIME_LIMIT: int = 1200
     DOCUMENT_WORKER_CONCURRENCY: int = 2
     LAYOUT_WORKER_CONCURRENCY: int = 1
     LAYOUT_WORKER_MODE: str = "cpu-fallback"
@@ -66,15 +69,17 @@ class Settings(BaseSettings):
     VISUAL_MODEL_BASE_URL: str = ""
     VISUAL_MODEL_API_KEY: str = ""
     VISUAL_MODEL_NAME: str = "doubao-seed-2-1-turbo-260628"
-    VISUAL_MODEL_TIMEOUT_SECONDS: int = 60
+    VISUAL_MODEL_TIMEOUT_SECONDS: int = 90
     VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS: int = 10
     VISUAL_MODEL_WRITE_TIMEOUT_SECONDS: int = 60
-    VISUAL_MODEL_READ_TIMEOUT_SECONDS: int = 180
+    VISUAL_MODEL_READ_TIMEOUT_SECONDS: int = 90
     VISUAL_MODEL_POOL_TIMEOUT_SECONDS: int = 30
-    VISUAL_MODEL_MAX_RETRIES: int = 2
+    # This is the total number of attempts for one page, not retries in addition to the first request.
+    VISUAL_MODEL_MAX_RETRIES: int = 3
+    VISUAL_MODEL_RETRY_DELAYS: list[int] = [15, 30, 60]
     VISUAL_MODEL_RETRY_BACKOFF_SECONDS: int = 2
     VISUAL_MODEL_PAGE_CONCURRENCY: int = 1
-    VISUAL_MODEL_MAX_OUTPUT_TOKENS: int = 4096
+    VISUAL_MODEL_MAX_OUTPUT_TOKENS: int = 2048
 
     QUESTION_MODEL_PROVIDER: str = "mock"
     QUESTION_MODEL_BASE_URL: str = "https://api.deepseek.com"
@@ -96,10 +101,10 @@ class Settings(BaseSettings):
     PDF_OCR_SCALE: float = 2.5
     PDF_OCR_LANG: str = "chi_sim+eng"
     DOCUMENT_IMAGE_RENDER_DPI: int = 220
-    PDF_VISUAL_RENDER_DPI: int = 144
-    PDF_VISUAL_IMAGE_MAX_SIDE: int = 1800
+    PDF_VISUAL_RENDER_DPI: int = 120
+    PDF_VISUAL_IMAGE_MAX_SIDE: int = 1400
     PDF_VISUAL_IMAGE_FORMAT: str = "jpeg"
-    PDF_VISUAL_IMAGE_QUALITY: int = 85
+    PDF_VISUAL_IMAGE_QUALITY: int = 75
     PDF_EMBEDDED_IMAGE_MIN_WIDTH: int = 80
     PDF_EMBEDDED_IMAGE_MIN_HEIGHT: int = 80
     PDF_EMBEDDED_IMAGE_MIN_BYTES: int = 5 * 1024
@@ -139,6 +144,45 @@ class Settings(BaseSettings):
     @property
     def cors_allowed_origins(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+
+    @field_validator("VISUAL_MODEL_RETRY_DELAYS", mode="before")
+    @classmethod
+    def parse_visual_model_retry_delays(cls, value: object) -> list[int]:
+        if isinstance(value, str):
+            value = [item.strip() for item in value.split(",") if item.strip()]
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("VISUAL_MODEL_RETRY_DELAYS must be a comma-separated integer list")
+        try:
+            delays = [int(item) for item in value]
+        except (TypeError, ValueError) as exc:
+            raise ValueError("VISUAL_MODEL_RETRY_DELAYS must contain integers") from exc
+        if not delays or any(delay < 0 for delay in delays):
+            raise ValueError("VISUAL_MODEL_RETRY_DELAYS must contain at least one non-negative delay")
+        return delays
+
+    @model_validator(mode="after")
+    def validate_visual_parse_limits(self) -> "Settings":
+        positive_fields = (
+            "CELERY_TASK_SOFT_TIME_LIMIT",
+            "CELERY_TASK_TIME_LIMIT",
+            "VISUAL_MODEL_TIMEOUT_SECONDS",
+            "VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS",
+            "VISUAL_MODEL_READ_TIMEOUT_SECONDS",
+            "VISUAL_MODEL_MAX_RETRIES",
+            "PDF_VISUAL_RENDER_DPI",
+            "PDF_VISUAL_IMAGE_MAX_SIDE",
+            "PDF_VISUAL_IMAGE_QUALITY",
+            "VISUAL_MODEL_MAX_OUTPUT_TOKENS",
+        )
+        if any(getattr(self, field_name) <= 0 for field_name in positive_fields):
+            raise ValueError("visual parse timeout and rendering settings must be positive")
+        if self.CELERY_TASK_SOFT_TIME_LIMIT >= self.CELERY_TASK_TIME_LIMIT:
+            raise ValueError("CELERY_TASK_SOFT_TIME_LIMIT must be smaller than CELERY_TASK_TIME_LIMIT")
+        if self.VISUAL_MODEL_PAGE_CONCURRENCY != 1:
+            raise ValueError("VISUAL_MODEL_PAGE_CONCURRENCY must be 1 for serial PDF visual parsing")
+        if not 1 <= self.PDF_VISUAL_IMAGE_QUALITY <= 100:
+            raise ValueError("PDF_VISUAL_IMAGE_QUALITY must be between 1 and 100")
+        return self
 
 
 @lru_cache

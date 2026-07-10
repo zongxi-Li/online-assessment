@@ -86,6 +86,38 @@ def _is_timeout_error(exc: Exception | None) -> bool:
     return isinstance(exc, httpx.TimeoutException) or "timeout" in type(exc).__name__.lower() if exc else False
 
 
+def _provider_error_metadata(exc: Exception | None) -> dict[str, Any]:
+    """Keep actionable provider diagnostics without retaining request credentials."""
+    metadata: dict[str, Any] = {}
+    if isinstance(exc, httpx.TimeoutException):
+        metadata["error_kind"] = "REQUEST_TIMEOUT"
+        return metadata
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response is None:
+        return metadata
+
+    response = exc.response
+    metadata["http_status_code"] = response.status_code
+    metadata["request_id"] = response.headers.get("x-request-id") or response.headers.get("x-tt-logid")
+    body: Any = None
+    try:
+        body = response.json()
+    except (ValueError, json.JSONDecodeError):
+        body = response.text[:500]
+    if isinstance(body, dict):
+        error = body.get("error") if isinstance(body.get("error"), dict) else body
+        metadata["provider_error_code"] = error.get("code") or error.get("Code")
+        metadata["provider_error_message"] = str(
+            error.get("message") or error.get("Message") or error.get("error_message") or ""
+        )[:500]
+    else:
+        metadata["provider_error_message"] = str(body or "")[:500]
+    if response.status_code == 429:
+        metadata["error_kind"] = "RATE_LIMIT"
+    elif 400 <= response.status_code < 500:
+        metadata["error_kind"] = "PERMANENT_CLIENT_ERROR"
+    return metadata
+
+
 class VisualBlockPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -404,6 +436,7 @@ class DoubaoVisualUnderstandingProvider:
             "retry_count": max(0, len(attempts) - 1),
             "provider_timeout_count": sum(1 for item in attempts if item.get("is_timeout")),
             "timeout_read_seconds": self.read_timeout_seconds,
+            **_provider_error_metadata(last_error),
         }
         raise ProviderResponseError(
             f"doubao visual provider failed: {_error_message(last_error)}",

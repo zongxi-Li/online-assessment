@@ -319,8 +319,10 @@
                 </div>
                 <el-progress :percentage="visualParsePercent" :status="visualParseProgressStatus" />
                 <div class="visual-parse-progress-meta">
-                  <span>页数 {{ visualParseProcessedPages }} / {{ visualParseTotalPages }}</span>
-                  <span>{{ visualParseTask.message || '-' }}</span>
+                  <span>当前页 {{ visualParseCurrentPage }} / {{ visualParseTotalPages }}</span>
+                  <span>当前尝试 {{ visualParseCurrentAttempt }} / {{ visualParseMaxAttempts }}</span>
+                  <span>成功 {{ visualParseSucceededPages }} 页，失败 {{ visualParseFailedPages }} 页</span>
+                  <span class="visual-parse-status-message">{{ visualParseStatusMessage }}</span>
                 </div>
                 <el-alert
                   v-if="['FAILED', 'PARTIAL_SUCCEEDED'].includes(visualParseTask.status)"
@@ -331,6 +333,7 @@
                 >
                   <template #default>
                     <div>失败阶段：{{ visualParseStageLabel }}</div>
+                    <div v-if="visualParseTask.status === 'PARTIAL_SUCCEEDED'">解析完成：成功 {{ visualParseSucceededPages }} 页，失败 {{ visualParseFailedPages }} 页；可继续使用成功页面生成的知识块。</div>
                     <pre v-if="visualParseTask.metadata" class="visual-parse-error-meta">{{ JSON.stringify(visualParseTask.metadata, null, 2) }}</pre>
                   </template>
                 </el-alert>
@@ -1289,6 +1292,13 @@ const visualParseStageLabel = computed(() =>
 )
 const visualParseProcessedPages = computed(() => Number(visualParseTask.value?.processedPages ?? visualParseTask.value?.processed_pages ?? 0))
 const visualParseTotalPages = computed(() => Number(visualParseTask.value?.totalPages ?? visualParseTask.value?.total_pages ?? 0))
+const visualParseMetadata = computed(() => visualParseTask.value?.metadata || {})
+const visualParseCurrentPage = computed(() => Number(visualParseMetadata.value.current_page ?? visualParseProcessedPages.value))
+const visualParseCurrentAttempt = computed(() => Number(visualParseMetadata.value.current_attempt ?? 1))
+const visualParseMaxAttempts = computed(() => Number(visualParseMetadata.value.max_attempts ?? 1))
+const visualParseSucceededPages = computed(() => Number(visualParseMetadata.value.succeeded_pages ?? visualParseMetadata.value.success_page_count ?? 0))
+const visualParseFailedPages = computed(() => Number(visualParseMetadata.value.failed_pages ?? visualParseMetadata.value.failed_page_count ?? 0))
+const visualParseStatusMessage = computed(() => visualParseMetadata.value.status_message || visualParseTask.value?.message || '-')
 const visualParseProgressStatus = computed(() => {
   if (visualParseTask.value?.status === 'SUCCEEDED') return 'success'
   if (visualParseTask.value?.status === 'PARTIAL_SUCCEEDED') return 'warning'
