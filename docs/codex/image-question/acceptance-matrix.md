@@ -18,7 +18,7 @@
 | V2R-06 | 429 耗尽后生成 FAILED visual block，任务部分完成 | PASS | `test_pdf_visual_parse_v2_marks_429_page_failed_after_three_attempts_and_continues` |
 | V2R-07 | 任务 metadata 持续包含页码、尝试、阶段、等待、成功/失败页数 | PASS | `_update_page_status()`；429 状态更新 spy test |
 | V2R-08 | 全部页失败时整体任务失败；部分失败保留成功页 | PASS | `all_pages_failed` 分支；既有失败页重跑回归 |
-| V2R-09 | 管理端展示阶段、页码、尝试、状态信息及成功/失败页数 | PASS | `generation/Index.vue`、`ReviewWorkbench.vue`；`npm run build` PASS |
+| V2R-09 | 管理端展示阶段、页码、尝试、状态信息及成功/失败页数 | PASS | `generation/Index.vue`；`npm run build` PASS |
 | V2R-10 | 后端定向回归、Ruff、Compose 配置校验 | PASS | `pytest ...`: 28 passed；`ruff check`: PASS；`docker compose config --quiet`: PASS |
 
 ## 2026-07-10 Phase C3：IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容

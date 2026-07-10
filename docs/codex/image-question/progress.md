@@ -8,7 +8,7 @@
   - Moved production page retry/backoff ownership to `PdfVisualParseV2Service.parse_page_with_retry()` so every 429, request timeout, and malformed model JSON wait writes persisted task progress metadata before sleeping.
   - Added 10s connect / 90s read request defaults, three total attempts with `15,30,60` retry delays, validation for visual parse limits, and 120 DPI / 1400 px / 75 JPEG / 2048-token defaults.
   - A permanent non-429 4xx response fails only its page; subsequent pages continue and already committed blocks are retained. All failed pages mark the overall parse task failed; mixed outcomes are `PARTIAL_SUCCEEDED` with failed page numbers.
-  - V2 progress panels now show current stage, page, attempt, status message, and success/failure page counts, including partial-completion guidance.
+  - The V2 progress panel now shows current stage, page, attempt, status message, and success/failure page counts, including partial-completion guidance.
 - Verification:
   - `python -m compileall apps/api/app apps/api/tests`: PASS
   - `cd apps/api; ruff check app tests/test_pdf_visual_parse_v2.py tests/test_visual_parse_config.py tests/test_model_providers.py`: PASS
