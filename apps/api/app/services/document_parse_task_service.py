@@ -36,6 +36,7 @@ STAGE_STEPS = {
     "SAVING_VISUAL_BLOCKS": 5,
     "ASSEMBLING_KNOWLEDGE_BLOCKS": 6,
     "VALIDATING_BLOCKS": 7,
+    "BINDING_IMAGES": 7,
     "COMPLETED": 8,
     "FAILED": 8,
 }
@@ -54,6 +55,7 @@ STAGE_LABELS = {
     "SAVING_VISUAL_BLOCKS": "正在保存视觉块",
     "ASSEMBLING_KNOWLEDGE_BLOCKS": "正在组装知识块",
     "VALIDATING_BLOCKS": "正在校验解析结果",
+    "BINDING_IMAGES": "正在关联图片与知识块",
     "COMPLETED": "解析完成",
     "FAILED": "解析失败",
 }
@@ -109,6 +111,26 @@ def _error_text(exc: BaseException) -> str:
 
 class DocumentParseTaskService:
     """Create, update and run PDF Visual Parse V2 tasks."""
+
+    async def get_active_parse_task(
+        self,
+        db: AsyncSession,
+        *,
+        tenant_id: str,
+        document_id: str,
+        parse_type: str = "PDF_VISUAL_PARSE_V2",
+    ) -> DocumentParseTask | None:
+        return await db.scalar(
+            select(DocumentParseTask)
+            .where(
+                DocumentParseTask.tenant_id == tenant_id,
+                DocumentParseTask.document_id == document_id,
+                DocumentParseTask.parse_type == parse_type,
+                DocumentParseTask.status.in_(("PENDING", "RUNNING")),
+            )
+            .order_by(DocumentParseTask.created_at.desc())
+            .limit(1)
+        )
 
     async def create_parse_task(
         self,

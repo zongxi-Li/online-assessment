@@ -13,6 +13,7 @@ from app.models.document_knowledge import (
     DocumentKnowledgePoint,
     DocumentParseTask,
     DocumentVisualBlock,
+    SourceDocument,
 )
 from app.models.question import GeneratedQuestionCandidate, Question
 from app.services.model_providers.base import (
@@ -592,3 +593,28 @@ async def test_pdf_visual_parse_v2_marks_parse_task_failed_on_exception(auth_cli
         assert parse_task is not None
         assert parse_task.status == "FAILED"
         assert "simulated parse failure" in (parse_task.error_message or "")
+
+
+@pytest.mark.asyncio
+async def test_pdf_visual_parse_v2_reuses_active_task_for_same_document(auth_client):
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    async with async_session_factory() as session:
+        source_document = await session.get(SourceDocument, document["id"])
+        active = await DocumentParseTaskService().create_parse_task(
+            session,
+            tenant_id=source_document.tenant_id,
+            document_id=source_document.id,
+            user_id=source_document.created_by or "",
+        )
+        active.status = "RUNNING"
+        active_id = active.id
+        await session.commit()
+
+    response = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["taskId"] == active_id
+    assert data["reusedActiveTask"] is True

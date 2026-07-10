@@ -1,9 +1,10 @@
 """Application settings."""
 
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -76,7 +77,7 @@ class Settings(BaseSettings):
     VISUAL_MODEL_POOL_TIMEOUT_SECONDS: int = 30
     # This is the total number of attempts for one page, not retries in addition to the first request.
     VISUAL_MODEL_MAX_RETRIES: int = 3
-    VISUAL_MODEL_RETRY_DELAYS: list[int] = [15, 30, 60]
+    VISUAL_MODEL_RETRY_DELAYS: Annotated[list[int], NoDecode] = [15, 30, 60]
     VISUAL_MODEL_RETRY_BACKOFF_SECONDS: int = 2
     VISUAL_MODEL_PAGE_CONCURRENCY: int = 1
     VISUAL_MODEL_MAX_OUTPUT_TOKENS: int = 2048

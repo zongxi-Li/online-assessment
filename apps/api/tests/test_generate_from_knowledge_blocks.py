@@ -62,6 +62,65 @@ async def test_generate_from_knowledge_blocks_writes_only_candidates(auth_client
     assert after_candidates == before_candidates + 1
     assert after_questions == before_questions
 
+    duplicate = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json={
+            "knowledge_block_ids": [block_id],
+            "question_types": ["single_choice"],
+            "option_count": 4,
+            "max_candidates": 20,
+        },
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    assert duplicate.json()["data"]["created"] == []
+    async with async_session_factory() as session:
+        active_count = await session.scalar(
+            select(func.count()).select_from(GeneratedQuestionCandidate).where(
+                GeneratedQuestionCandidate.generation_task_id == task_id,
+                GeneratedQuestionCandidate.deleted_at.is_(None),
+            )
+        )
+    assert active_count == 1
+
+
+@pytest.mark.asyncio
+async def test_regeneration_supersedes_failed_candidate_for_same_knowledge_block(auth_client):
+    task_id, _, block_id = await _confirmed_block(auth_client)
+    payload = {
+        "knowledge_block_ids": [block_id],
+        "question_types": ["single_choice"],
+        "option_count": 4,
+        "max_candidates": 1,
+    }
+    first = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json=payload,
+    )
+    assert first.status_code == 200, first.text
+    first_id = first.json()["data"]["created"][0]["id"]
+    async with async_session_factory() as session:
+        candidate = await session.get(GeneratedQuestionCandidate, first_id)
+        candidate.status = "FAILED"
+        candidate.validation_status = "FAILED"
+        await session.commit()
+
+    second = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json=payload,
+    )
+    assert second.status_code == 200, second.text
+    assert len(second.json()["data"]["created"]) == 1
+    async with async_session_factory() as session:
+        old_candidate = await session.get(GeneratedQuestionCandidate, first_id)
+        active_count = await session.scalar(
+            select(func.count()).select_from(GeneratedQuestionCandidate).where(
+                GeneratedQuestionCandidate.generation_task_id == task_id,
+                GeneratedQuestionCandidate.deleted_at.is_(None),
+            )
+        )
+    assert old_candidate.deleted_at is not None
+    assert active_count == 1
+
 
 @pytest.mark.asyncio
 async def test_generate_from_knowledge_blocks_requires_confirmed_and_four_options(auth_client):

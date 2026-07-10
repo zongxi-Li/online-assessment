@@ -17,6 +17,7 @@
 | IQ-0005 | C3 | OPEN | IMAGE_TO_TEXT Word/PDF 导出暂未嵌入题干图片 | Phase C3 明确只实现正式题、试卷快照、管理端和小程序在线展示兼容；`paper_export_service.py::build_paper_docx()` 仍按文本题干和选项导出 | 已在 C3 进度与验收矩阵记录边界；未在导出中使用 presigned URL | 在线题库、试卷预览、考试下发和小程序展示不受影响；Word/PDF 导出文件会缺少题干图片 | 在线查看和考试使用动态图片 URL；导出图片留后续独立阶段 | 后续导出适配应从 `question_image.storage_key` 读取 bytes 后嵌图，禁止把 presigned URL 写入导出模板或持久化数据 |
 
 ## 2026-07-08 Notes
+- 2026-07-10 V2 工作台轮询与候选题幂等修复：未新增开放已知问题。真实日志确认任务并非 worker 死锁，而是工作台在 180 秒停止轮询、豆包请求延迟返回 429，以及候选生成缺少按知识块覆盖去重共同造成；对应自动化和前端构建已通过。
 - 2026-07-10 PDF Visual Parse V2 豆包限流可见状态修复：未新增开放已知问题。自动化已覆盖 429、超时、JSON 输出异常、永久 400、连续 429、串行 4 页和状态持久化；`IQ-0004` 的真实 provider 多次长跑验证仍按原记录保留。
 - IQ-0004 | PDF Visual Parse V2 timeout hardening | OPEN_VERIFICATION | Three consecutive real A28 Doubao runs were requested as an acceptance target, but one full real run takes about 6-7 minutes. After prompt/output tightening, one real A28 run passed with 4/4 successful pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, and 0 provider timeouts. Continue manual or scheduled 3-run verification after rebuilding the API container.
 | IQ-0001 | 0 | OPEN | 旧学习/阅卷接口仍引用已清理旧表 | `learning.py`、`grading.py`、旧 `paper.py` 仍引用 `wrong_questions`、`favorite_questions`、`grading_tasks`、`submissions`、`paper_items` 等旧表 | 阶段 0 只做基线审计；图片题链路避开旧接口 | 调用旧学习/阅卷接口可能 500；当前图片题主链路不依赖 | 使用 `questions`、`paper_versions`、`exam_tasks` 主链路 | 删除旧路由或补迁移恢复必要表，并补接口测试 |

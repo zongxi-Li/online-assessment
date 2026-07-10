@@ -165,6 +165,16 @@ async def parse_source_document_v2(
 ):
     document, task = await _get_source_document(db, user, document_id)
     service = DocumentParseTaskService()
+    active_parse_task = await service.get_active_parse_task(
+        db,
+        tenant_id=user.tenant_id,
+        document_id=document.id,
+    )
+    if active_parse_task is not None:
+        response_payload = parse_task_out(active_parse_task)
+        response_payload["reused_active_task"] = True
+        response_payload["reusedActiveTask"] = True
+        return success(response_payload)
     parse_task = await service.create_parse_task(
         db,
         tenant_id=user.tenant_id,

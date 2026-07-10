@@ -355,6 +355,7 @@ class PdfVisualParseV2Service:
                     commit=True,
                 )
 
+        parse_stats = self._visual_parse_stats(visual_blocks)
         if parse_task is not None:
             parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
         await self._update_parse_task(
@@ -368,6 +369,26 @@ class PdfVisualParseV2Service:
             message="正在校验解析结果",
         )
 
+        if parse_task is not None:
+            parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+        await self._update_parse_task(
+            db,
+            parse_task,
+            parse_task_service,
+            stage="BINDING_IMAGES",
+            progress_percent=99,
+            total_pages=len(pages),
+            processed_pages=len(pages),
+            message=f"正在关联 PDF 原图与知识块，单次模型请求最长 {settings.IMAGE_BINDING_MODEL_TIMEOUT_SECONDS} 秒",
+            metadata={
+                "stage": "BINDING_IMAGES",
+                "status_message": "正在关联 PDF 原图与知识块",
+                "succeeded_pages": parse_stats["success_page_count"],
+                "failed_pages": parse_stats["failed_page_count"],
+            },
+            commit=True,
+        )
+
         image_binding_stats = await self._bind_images_to_knowledge_blocks(
             db,
             task=task,
@@ -376,7 +397,6 @@ class PdfVisualParseV2Service:
             knowledge_block_count=len(knowledge_blocks),
             force_reparse=force_reparse,
         )
-        parse_stats = self._visual_parse_stats(visual_blocks)
         metadata = json_loads(document.metadata_json, {})
         metadata["last_visual_parse_v2"] = {
             "started_at": started_at.isoformat(),

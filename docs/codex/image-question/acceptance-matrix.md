@@ -6,6 +6,19 @@
 - 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
+## 2026-07-10 V2 工作台轮询与候选题幂等修复
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| V2F-01 | 工作台轮询覆盖 Celery 1200 秒硬超时，不再 180 秒后静默停止 | PASS | `ReviewWorkbench.vue::pollParseTask()`；真实任务 211 秒后正常进入终态 |
+| V2F-02 | 同一资料已有 PENDING/RUNNING 解析任务时复用原任务 | PASS | `DocumentParseTaskService.get_active_parse_task()`；API 测试断言相同 taskId |
+| V2F-03 | 工作台展示 metadata 当前页、尝试、成功/失败页数和状态消息 | PASS | `ReviewWorkbench.vue`；`npm run build` PASS |
+| V2F-04 | 图片知识块绑定阶段有独立可见状态 | PASS | `BINDING_IMAGES`；进入模型绑定前提交状态和单次最长等待提示 |
+| V2F-05 | 已有可审核、已批准或已入库题的知识块不重复生成 | PASS | `KnowledgeBlockCandidateGenerationService._covered_block_ids()`；幂等测试 |
+| V2F-06 | 同一知识块重新生成后旧 FAILED/REJECTED 尝试软删除 | PASS | `test_regeneration_supersedes_failed_candidate_for_same_knowledge_block` |
+| V2F-07 | 工作台按知识块来源折叠历史候选，组卷预览不重复使用同一来源 | PASS | `effectiveCandidateRows`、`publishedCandidateRows` |
+| V2F-08 | 后端相关回归与前端构建 | PASS | pytest 34 passed；Ruff PASS；管理端 build PASS |
+
 ## 2026-07-10 PDF Visual Parse V2 豆包限流可见状态修复
 
 | ID | Acceptance item | Result | Evidence |

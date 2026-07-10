@@ -220,7 +220,16 @@ class KnowledgeBlockCandidateGenerationService:
         if any(item != "single_choice" for item in question_types):
             raise HTTPException(status_code=422, detail="知识块候选题当前仅支持 single_choice")
         blocks = await self._load_blocks(db, task, knowledge_block_ids)
+        existing_candidates = await self._load_existing_candidates(db, task)
+        covered_block_ids = self._covered_block_ids(existing_candidates)
+        blocks = [block for block in blocks if block.id not in covered_block_ids]
         created: list[GeneratedQuestionCandidate] = []
+        if not blocks:
+            await self._recalculate_counts(db, task)
+            task.status = "PENDING_REVIEW"
+            task.stage = "pending_manual_review"
+            task.error_message = None
+            return created
         task.status = "PROCESSING"
         task.stage = "knowledge_block_candidate_generation"
         task.error_message = None
@@ -245,16 +254,39 @@ class KnowledgeBlockCandidateGenerationService:
             db.add(candidate)
             created.append(candidate)
             await db.flush()
+            await self._supersede_failed_attempts(
+                db,
+                existing_candidates,
+                knowledge_block_ids=failure_payload["knowledgeBlockIds"],
+                replacement_candidate_id=candidate.id,
+                user_id=user_id,
+            )
         else:
             block_by_id = {block.id: block for block in blocks}
+            generated_block_ids: set[str] = set()
             for draft in drafts[:max_candidates]:
                 payload = self._payload_from_draft(draft, block_by_id)
+                payload_block_ids = {str(item) for item in payload["knowledgeBlockIds"]}
+                if (
+                    not payload_block_ids
+                    or not payload_block_ids.issubset(block_by_id)
+                    or payload_block_ids & generated_block_ids
+                ):
+                    continue
                 validation_blocks = [block_by_id[block_id] for block_id in payload["knowledgeBlockIds"] if block_id in block_by_id]
                 validation = self.validator.validate(payload, validation_blocks)
                 candidate = self._candidate_from_payload(task, user_id, payload, validation, provider_metadata)
                 db.add(candidate)
                 created.append(candidate)
+                generated_block_ids.update(payload_block_ids)
                 await db.flush()
+                await self._supersede_failed_attempts(
+                    db,
+                    existing_candidates,
+                    knowledge_block_ids=payload["knowledgeBlockIds"],
+                    replacement_candidate_id=candidate.id,
+                    user_id=user_id,
+                )
 
         await self._recalculate_counts(db, task)
         passed = [candidate for candidate in created if candidate.validation_status == "PASSED"]
@@ -290,6 +322,67 @@ class KnowledgeBlockCandidateGenerationService:
         if any(row.status != "CONFIRMED" for row in rows):
             raise HTTPException(status_code=422, detail="只能使用已确认知识块生成候选题")
         return list(rows)
+
+    async def _load_existing_candidates(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+    ) -> list[GeneratedQuestionCandidate]:
+        return list(
+            (
+                await db.scalars(
+                    select(GeneratedQuestionCandidate).where(
+                        GeneratedQuestionCandidate.generation_task_id == task.id,
+                        GeneratedQuestionCandidate.tenant_id == task.tenant_id,
+                        GeneratedQuestionCandidate.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+        )
+
+    @classmethod
+    def _candidate_block_ids(cls, candidate: GeneratedQuestionCandidate) -> set[str]:
+        metadata = json_loads(candidate.model_metadata, {})
+        block_ids = {str(item) for item in metadata.get("knowledgeBlockIds", []) if item}
+        for item in json_loads(candidate.source_evidence, []):
+            if not isinstance(item, dict):
+                continue
+            block_id = item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id")
+            if block_id:
+                block_ids.add(str(block_id))
+        return block_ids
+
+    @classmethod
+    def _covered_block_ids(cls, candidates: list[GeneratedQuestionCandidate]) -> set[str]:
+        covered: set[str] = set()
+        for candidate in candidates:
+            is_usable = candidate.status in {"APPROVED", "PUBLISHED"} or (
+                candidate.status == "PENDING_REVIEW" and candidate.validation_status == "PASSED"
+            )
+            if is_usable:
+                covered.update(cls._candidate_block_ids(candidate))
+        return covered
+
+    @classmethod
+    async def _supersede_failed_attempts(
+        cls,
+        db: AsyncSession,
+        candidates: list[GeneratedQuestionCandidate],
+        *,
+        knowledge_block_ids: list[str],
+        replacement_candidate_id: str,
+        user_id: str,
+    ) -> None:
+        target_ids = {str(item) for item in knowledge_block_ids}
+        now = datetime.now(UTC)
+        for candidate in candidates:
+            if candidate.id == replacement_candidate_id or candidate.status not in {"FAILED", "REJECTED"}:
+                continue
+            if not (cls._candidate_block_ids(candidate) & target_ids):
+                continue
+            candidate.deleted_at = now
+            candidate.updated_by = user_id
+        await db.flush()
 
     def _candidate_from_payload(
         self,

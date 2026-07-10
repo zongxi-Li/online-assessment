@@ -53,8 +53,8 @@
         </div>
         <div class="status-card">
           <span>候选题</span>
-          <strong>{{ candidates.length }}</strong>
-          <small>{{ approvedCount }} 已批准，{{ publishedCount }} 已入库</small>
+          <strong>{{ effectiveCandidateRows.length }}</strong>
+          <small>{{ approvedCount }} 已批准，{{ publishedCount }} 已入库；{{ candidates.length }} 条历史记录</small>
         </div>
         <div class="status-card">
           <span>下一步</span>
@@ -144,8 +144,10 @@
                 </div>
                 <el-progress :percentage="parseTaskProgressPercent" :status="parseProgressStatus" />
                 <div class="parse-progress-meta">
-                  <span>页数 {{ parseTaskProcessedPages }} / {{ parseTaskTotalPages }}</span>
-                  <span>{{ visualParseTask.message || '-' }}</span>
+                  <span>当前页 {{ parseTaskCurrentPage }} / {{ parseTaskTotalPages }}</span>
+                  <span>当前尝试 {{ parseTaskCurrentAttempt }} / {{ parseTaskMaxAttempts }}</span>
+                  <span>成功 {{ parseTaskSucceededPages }} 页，失败 {{ parseTaskFailedPages }} 页</span>
+                  <span>{{ parseTaskStatusMessage }}</span>
                 </div>
                 <el-alert
                   v-if="['FAILED', 'PARTIAL_SUCCEEDED'].includes(visualParseTask.status)"
@@ -241,7 +243,7 @@
                 <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
                 <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">驳回选中 {{ selectedRejectableCandidates.length || '' }}</el-button>
               </div>
-              <el-table v-loading="loadingCandidates" :data="candidates" border height="430" @selection-change="rows => selectedCandidateRows = rows">
+              <el-table v-loading="loadingCandidates" :data="effectiveCandidateRows" border height="430" @selection-change="rows => selectedCandidateRows = rows">
                 <el-table-column type="selection" width="42" />
                 <el-table-column type="expand">
                   <template #default="{ row }">
@@ -568,20 +570,48 @@ const confirmedBlockCount = computed(() => confirmedBlockRows.value.length)
 const selectedReviewableKnowledgeRows = computed(() =>
   selectedKnowledgeRows.value.filter(item => item.status === 'PENDING_REVIEW' && item.quality_status !== 'FAILED'),
 )
+const effectiveCandidateRows = computed(() => {
+  const rowsBySource = new Map()
+  const priority = { PUBLISHED: 5, APPROVED: 4, PENDING_REVIEW: 3, VALIDATING: 2, FAILED: 1, REJECTED: 0 }
+  for (const row of candidates.value) {
+    const sourceIds = candidateKnowledgeBlockIds(row)
+    const key = sourceIds.length ? sourceIds.slice().sort().join('|') : `candidate:${row.id}`
+    const current = rowsBySource.get(key)
+    const rowPriority = priority[row.status] ?? 0
+    const currentPriority = priority[current?.status] ?? -1
+    if (!current || rowPriority > currentPriority || (rowPriority === currentPriority && String(row.created_at || '') > String(current.created_at || ''))) {
+      rowsBySource.set(key, row)
+    }
+  }
+  return [...rowsBySource.values()]
+})
+const coveredCandidateBlockIds = computed(() => {
+  const ids = new Set()
+  for (const row of effectiveCandidateRows.value) {
+    if (row.status === 'PUBLISHED' || row.status === 'APPROVED' || (row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED')) {
+      candidateKnowledgeBlockIds(row).forEach(id => ids.add(id))
+    }
+  }
+  return ids
+})
 const candidateSourceBlocks = computed(() => {
   const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
-  return selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
+  const source = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
+  return source.filter(item => !coveredCandidateBlockIds.value.has(String(item.id)))
 })
 const imageCandidateSourceBlocks = computed(() =>
   candidateSourceBlocks.value.filter(item => (item.relatedImages || item.related_images || []).some(image => image.reviewStatus === 'CONFIRMED' || image.review_status === 'CONFIRMED')),
 )
-const approvedCount = computed(() => candidates.value.filter(item => item.status === 'APPROVED').length)
+const approvedCount = computed(() => effectiveCandidateRows.value.filter(item => item.status === 'APPROVED').length)
 const publishedCandidateRows = computed(() => {
-  const seen = new Set()
+  const seenQuestions = new Set()
+  const seenSources = new Set()
   return candidates.value.filter(item => {
     const questionId = item.published_question_id || item.publishedQuestionId
-    if (item.status !== 'PUBLISHED' || !questionId || seen.has(questionId)) return false
-    seen.add(questionId)
+    const sourceKey = candidateKnowledgeBlockIds(item).slice().sort().join('|')
+    if (item.status !== 'PUBLISHED' || !questionId || seenQuestions.has(questionId) || (sourceKey && seenSources.has(sourceKey))) return false
+    seenQuestions.add(questionId)
+    if (sourceKey) seenSources.add(sourceKey)
     return true
   })
 })
@@ -610,13 +640,20 @@ const nextAction = computed(() => {
   if (!taskDocuments.value.length) return { title: '补充资料', detail: '在左侧上传资料或关联已有资料' }
   if (!knowledgeBlocks.value.length) return { title: '解析资料', detail: '运行视觉解析 V2，得到机器结构化结果' }
   if (!confirmedBlockCount.value) return { title: '确认知识块', detail: '人工选择可信知识块，确认后才允许出题' }
-  if (!candidates.value.length) return { title: '生成候选题', detail: '从已确认知识块生成四选候选题' }
+  if (!effectiveCandidateRows.value.length) return { title: '生成候选题', detail: '从已确认知识块生成四选候选题' }
   if (!publishedCount.value) return { title: '审核入库', detail: '批准候选题并发布到正式题库' }
   return { title: '生成试卷草稿', detail: '选择题型与题量，进入试卷预览后再发布下发' }
 })
 const parseTaskProgressPercent = computed(() => Number(visualParseTask.value?.progressPercent ?? visualParseTask.value?.progress_percent ?? 0))
 const parseTaskTotalPages = computed(() => Number(visualParseTask.value?.totalPages ?? visualParseTask.value?.total_pages ?? 0))
 const parseTaskProcessedPages = computed(() => Number(visualParseTask.value?.processedPages ?? visualParseTask.value?.processed_pages ?? 0))
+const parseTaskMetadata = computed(() => visualParseTask.value?.metadata || {})
+const parseTaskCurrentPage = computed(() => Number(parseTaskMetadata.value.current_page ?? parseTaskProcessedPages.value))
+const parseTaskCurrentAttempt = computed(() => Number(parseTaskMetadata.value.current_attempt ?? 1))
+const parseTaskMaxAttempts = computed(() => Number(parseTaskMetadata.value.max_attempts ?? 1))
+const parseTaskSucceededPages = computed(() => Number(parseTaskMetadata.value.succeeded_pages ?? parseTaskMetadata.value.success_page_count ?? 0))
+const parseTaskFailedPages = computed(() => Number(parseTaskMetadata.value.failed_pages ?? parseTaskMetadata.value.failed_page_count ?? 0))
+const parseTaskStatusMessage = computed(() => parseTaskMetadata.value.status_message || visualParseTask.value?.message || '-')
 const parseTaskStageLabel = computed(() =>
   visualParseTask.value?.currentStageLabel || visualParseTask.value?.current_stage_label || visualParseTask.value?.currentStage || visualParseTask.value?.current_stage || '等待解析',
 )
@@ -732,6 +769,17 @@ function sourceEvidenceItems(row) {
 
 function sourceEvidence(row) {
   return sourceEvidenceItems(row)[0] || {}
+}
+
+function candidateKnowledgeBlockIds(row) {
+  const metadata = candidateMetadata(row)
+  const values = [
+    ...(metadata.knowledgeBlockIds || metadata.knowledge_block_ids || []),
+    ...sourceEvidenceItems(row).map(item => (
+      item.knowledgeBlockId || item.knowledge_block_id || item.sourceKnowledgeBlockId || item.source_knowledge_block_id
+    )),
+  ]
+  return [...new Set(values.filter(Boolean).map(String))]
 }
 
 function imageEvidence(row) {
@@ -1098,7 +1146,11 @@ async function parseSelectedDocument() {
   try {
     const res = await parseSourceDocumentV2(selectedDocument.value.id, { mode: 'auto', enable_visual: true, force_reparse: false })
     visualParseTask.value = res.data
-    ElMessage.success('视觉解析 V2 已启动')
+    if (res.data.reusedActiveTask || res.data.reused_active_task) {
+      ElMessage.info('该资料已有解析任务在运行，已继续跟踪原任务')
+    } else {
+      ElMessage.success('视觉解析 V2 已启动')
+    }
     await pollParseTask(res.data.taskId || res.data.task_id)
   } finally {
     parsingDocumentId.value = ''
@@ -1107,7 +1159,8 @@ async function parseSelectedDocument() {
 
 async function pollParseTask(taskId) {
   if (!taskId) return
-  for (let i = 0; i < 180; i += 1) {
+  const deadline = Date.now() + 21 * 60 * 1000
+  while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 1000))
     const res = await getSourceDocumentParseTask(taskId)
     visualParseTask.value = res.data
@@ -1122,6 +1175,7 @@ async function pollParseTask(taskId) {
       return
     }
   }
+  ElMessage.warning('解析任务仍未进入终态，请稍后刷新；后台任务不会因此中断')
 }
 
 async function extractImageAssets() {
@@ -1177,7 +1231,12 @@ async function generateCandidatesFromBlocks() {
       option_count: 4,
       max_candidates: candidateSourceBlocks.value.length,
     })
-    ElMessage.success(`已生成四选候选题 ${res.data.created?.length || 0} 道`)
+    const createdCount = res.data.created?.length || 0
+    if (createdCount) {
+      ElMessage.success(`已生成四选候选题 ${createdCount} 道`)
+    } else {
+      ElMessage.info('所选知识块已有可审核或已入库候选题，本次未重复生成')
+    }
     await loadCandidates()
   } finally {
     generatingCandidates.value = false

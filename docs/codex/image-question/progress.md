@@ -1,5 +1,25 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-10 V2 工作台轮询与候选题幂等修复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - Recent real parse tasks completed as 3/4-page partial success in about 114, 191 and 211 seconds; the workbench stopped polling after 180 seconds, leaving the last response rendered as RUNNING even when the backend later completed.
+  - Runtime `.env` still overrode `VISUAL_MODEL_MAX_RETRIES=2`; local runtime settings are now aligned with the requested timeout/retry defaults.
+  - The affected task had 14 candidate history rows for 10 unique knowledge-block sources, with only 8 sources currently covered by a usable candidate. The UI sent all 10 confirmed blocks again on every generation click.
+- Scope:
+  - Extended workbench polling to the Celery hard-time-limit window and reused an existing active parse task for the same document.
+  - Added visible `BINDING_IMAGES` progress before the optional image/knowledge model request.
+  - Added backend knowledge-block candidate idempotency: covered sources are skipped, duplicate drafts from one provider response are ignored, and replaced failed/rejected attempts are soft-deleted.
+  - Workbench candidate counts and rows are now collapsed by knowledge-block source; generation only sends uncovered confirmed blocks and paper preview deduplicates published questions by source.
+- Verification:
+  - `python -m compileall apps/api/app apps/api/tests`: PASS
+  - targeted Ruff: PASS
+  - related backend regression: 34 passed
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only
+- Known issues: no new open issue.
+- Commit: pending final review.
+
 ## 2026-07-10 PDF Visual Parse V2：豆包限流可见状态修复
 - Status: COMPLETED
 - Migration: none.
