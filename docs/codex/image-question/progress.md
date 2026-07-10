@@ -17,6 +17,9 @@
   - targeted Ruff: PASS
   - related backend regression: 34 passed
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only
+  - `docker compose up -d --build api worker admin-web`: PASS; rebuilt services are healthy.
+  - API and worker effective settings: page concurrency 1, connect/read timeout 10/90 seconds, max retries 3, retry delays `[15,30,60]`, Celery soft/hard limits 900/1200 seconds.
+  - API health: PASS; Celery worker inspect ping: one node online.
 - Known issues: no new open issue.
 - Commit: `ea55a5a fix: keep V2 parsing and candidate flow progressing`.
 
