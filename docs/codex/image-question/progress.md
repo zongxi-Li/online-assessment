@@ -17,7 +17,7 @@
   - `docker compose config --quiet`: PASS
 - Known issues:
   - No new open issue. `IQ-0004` remains a separate real-provider multi-run verification item.
-- Commit: `22042ae fix: report PDF visual parse retry progress`.
+- Commit: `ea92750 fix: report PDF visual parse retry progress`.
 
 ## 2026-07-10 Phase C3：IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容
 - Status: COMPLETED
