@@ -18,7 +18,7 @@
   - related backend regression: 34 passed
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only
 - Known issues: no new open issue.
-- Commit: pending final review.
+- Commit: `ea55a5a fix: keep V2 parsing and candidate flow progressing`.
 
 ## 2026-07-10 PDF Visual Parse V2：豆包限流可见状态修复
 - Status: COMPLETED
