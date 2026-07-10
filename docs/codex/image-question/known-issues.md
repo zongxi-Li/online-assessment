@@ -14,6 +14,7 @@
 
 | 编号 | 阶段 | 状态 | 问题 | 根因判断 | 已处理 | 影响范围 | 临时规避 | 后续建议 |
 |---|---:|---|---|---|---|---|---|---|
+| IQ-0005 | C3 | OPEN | IMAGE_TO_TEXT Word/PDF 导出暂未嵌入题干图片 | Phase C3 明确只实现正式题、试卷快照、管理端和小程序在线展示兼容；`paper_export_service.py::build_paper_docx()` 仍按文本题干和选项导出 | 已在 C3 进度与验收矩阵记录边界；未在导出中使用 presigned URL | 在线题库、试卷预览、考试下发和小程序展示不受影响；Word/PDF 导出文件会缺少题干图片 | 在线查看和考试使用动态图片 URL；导出图片留后续独立阶段 | 后续导出适配应从 `question_image.storage_key` 读取 bytes 后嵌图，禁止把 presigned URL 写入导出模板或持久化数据 |
 
 ## 2026-07-08 Notes
 - IQ-0004 | PDF Visual Parse V2 timeout hardening | OPEN_VERIFICATION | Three consecutive real A28 Doubao runs were requested as an acceptance target, but one full real run takes about 6-7 minutes. After prompt/output tightening, one real A28 run passed with 4/4 successful pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, and 0 provider timeouts. Continue manual or scheduled 3-run verification after rebuilding the API container.
@@ -22,6 +23,8 @@
 | IQ-0003 | 5 | OPEN | 任务取消、单页重试和 MinIO 孤儿对象巡检未完整实现 | 当前阶段优先完成可运行闭环；已有整文档 force 重跑、删除对象清理和任务状态查询，但缺少细粒度任务控制 | 已增加 route_counts、页数/像素限制、损坏 PDF 防护和健康检查 | 不影响当前主流程；影响大文件失败后的运维便利性 | 使用整文档强制重跑；异常资源可通过审核页删除 | 增加单页重试、取消接口、对象巡检命令和补偿任务 |
 
 ## 阶段更新
+
+- 2026-07-10 Phase C3 IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容：新增 `IQ-0005`。正式题和考试链路已保存稳定 `question-bank/...` 图片对象并动态返回预签名 URL；Word/PDF 导出嵌图按本阶段边界保留为后续独立工作。
 
 - 2026-07-10 容器重构：`IQ-0002` 的“无独立 layout-worker”部分已处理。新增 `document-worker` / `layout-worker` Compose 服务、独立 `infra/docker/Dockerfile.layout-worker`、Celery `document` / `layout` 队列路由、`parse_visual_document_v2` 任务、`PDF_VISUAL_PARSE_EXECUTOR` 切换和 `/api/admin/documents/layout-worker/health`。当前仍为 CPU fallback，专业版面模型未接入，故问题状态为 `PARTIALLY_RESOLVED`。
 

@@ -55,6 +55,7 @@
         <el-table-column label="题目" min-width="360">
           <template #default="{ row }">
             <div class="stem-cell">
+              <QuestionImagePreview :question="row" compact />
               <span class="stem-text">{{ row.stem }}</span>
               <span class="mobile-source">{{ sourceSummary(row) }}</span>
             </div>
@@ -96,6 +97,7 @@
             <el-tag effect="plain" size="small">{{ questionTypeLabel(row.question_type) }}</el-tag>
             <el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
           </div>
+          <QuestionImagePreview :question="row" compact />
           <p class="card-stem">{{ row.stem }}</p>
           <div class="card-source"><strong>{{ documentName(row.source_document_id) }}</strong><span>{{ sourceMeta(row) }}</span></div>
           <footer>
@@ -128,6 +130,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { Edit, MagicStick, MoreFilled, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { approveQuestion, deleteQuestion, disableQuestion, listQuestions, listTrainingDocuments, listWorkshops, rejectQuestion, submitReview } from '@/api'
+import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 import { displayLabel, questionTypeLabel } from '@/utils/display'
 import { useUserStore } from '@/stores/user'
 

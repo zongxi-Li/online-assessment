@@ -37,6 +37,7 @@
           <el-form-item label="分值"><el-input-number v-model="form.score" :min="0.5" :max="100" :step="0.5" /></el-form-item>
         </div>
 
+        <QuestionImagePreview v-if="isEdit" :question="questionPayload" />
         <el-form-item label="题干" prop="stem"><el-input v-model="form.stem" type="textarea" :rows="4" placeholder="请输入与生产培训内容相关的题干" /></el-form-item>
 
         <el-form-item v-if="usesOptions" :label="form.question_type === 'ordering' ? '排序步骤' : '选项'">
@@ -68,9 +69,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Check, Delete, Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { createQuestion, getQuestion, getQuestionSourceTraces, listTrainingDocuments, listWorkshops, updateQuestion } from '@/api'
+import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute(), router = useRouter(), formRef = ref()
-const loading = ref(false), saving = ref(false), workshops = ref([]), documents = ref([]), sourceTraces = ref([])
+const loading = ref(false), saving = ref(false), workshops = ref([]), documents = ref([]), sourceTraces = ref([]), questionPayload = ref({})
 const isEdit = computed(() => Boolean(route.params.id))
 const typeOptions = [
   { label: '单项选择题', value: 'single_choice' }, { label: '多项选择题', value: 'multiple_choice' },
@@ -133,7 +135,7 @@ onMounted(async () => {
   loading.value = true
   try {
     const [workshopRes, documentRes] = await Promise.all([listWorkshops(), listTrainingDocuments()]); workshops.value = workshopRes.data || []; documents.value = documentRes.data || []; form.workshop_id = workshops.value[0]?.id || ''
-    if (isEdit.value) { const question = (await getQuestion(route.params.id)).data; Object.assign(form, { workshop_id: question.workshop_id, question_type: question.question_type, stem: question.stem, analysis: question.analysis || '', difficulty: normalizeDifficulty(question.difficulty), score: question.score, tags: question.tags || [], source_document_id: question.source_document_id, source_page: question.source_page, source_quote: question.source_quote }); options.value = question.options?.length ? question.options : defaultOptions(); applyAnswer(question); sourceTraces.value = (await getQuestionSourceTraces(route.params.id)).data.traces || [] }
+    if (isEdit.value) { const question = (await getQuestion(route.params.id)).data; questionPayload.value = question || {}; Object.assign(form, { workshop_id: question.workshop_id, question_type: question.question_type, stem: question.stem, analysis: question.analysis || '', difficulty: normalizeDifficulty(question.difficulty), score: question.score, tags: question.tags || [], source_document_id: question.source_document_id, source_page: question.source_page, source_quote: question.source_quote }); options.value = question.options?.length ? question.options : defaultOptions(); applyAnswer(question); sourceTraces.value = (await getQuestionSourceTraces(route.params.id)).data.traces || [] }
   } finally { loading.value = false }
 })
 </script>

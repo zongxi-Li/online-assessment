@@ -1,5 +1,35 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-10 Phase C3：IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - Added `QuestionImageEvidenceService` to centralize IMAGE_TO_TEXT recognition, candidate evidence parsing, source image validation, stable formal image copy, trace payload construction, dynamic preview URL generation, and snapshot image fields.
+  - `CandidatePublishService.publish()` now copies confirmed source image bytes to a stable `question-bank/{tenant_id}/questions/{question_id}/versions/{question_version_id}/media/{sha256}.{ext}` key before writing image evidence into `QuestionSourceTrace`.
+  - `QuestionSourceTrace.evidence_snapshot_json` now stores the formal `questionImage.storageKey`, image mode, mime type, sha256, source image IDs, source knowledge block ID, page and bbox evidence. Presigned URLs are not persisted.
+  - Knowledge-block trace creation now recognizes `sourceKnowledgeBlockId` / `source_knowledge_block_id` while keeping normal text knowledge-block candidates compatible.
+  - Formal question APIs dynamically add `image_preview`, `imagePreview`, `source_image_url`, and `sourceImageUrl` from trace evidence.
+  - `question_snapshot_with_image()` adds stable `question_image.storage_key` and `image_question_mode` to paper snapshots without saving temporary URLs.
+  - Paper version detail and exam delivery dynamically add image URLs from stable snapshot keys; unsubmitted exam payloads still strip answers.
+  - Admin question list/edit, paper version editor, exam answer and exam result pages display stem images through a shared `QuestionImagePreview` component.
+  - Mini-program exam and report pages now also recognize `image_preview.image_url` / `imagePreview.imageUrl`, while preserving existing `source_image_url` handling.
+  - `single_choice` answer shape and grading logic remain unchanged; `grading_service.py::grade_objective()` was not modified.
+- Verification:
+  - `python -m compileall apps/api/app`: PASS
+  - `cd apps/api; ruff check app tests/test_publish_image_candidate.py`: PASS
+  - `cd apps/api; pytest tests/test_publish_image_candidate.py -q`: 4 passed
+  - `cd apps/api; pytest tests/test_generate_image_candidates_from_assets.py -q`: 7 passed
+  - `cd apps/api; pytest tests/test_generate_from_knowledge_blocks.py -q`: 2 passed
+  - `cd apps/api; pytest tests/test_visual_image_knowledge_binding.py -q`: 9 passed
+  - `cd apps/api; pytest tests/test_source_document_image_assets.py -q`: 3 passed
+  - `cd apps/api; pytest tests/test_pdf_visual_parse_v2.py -q`: 8 passed
+  - Combined C3 regression: 33 passed
+  - `cd apps/admin; npm run build`: PASS, existing Rollup pure-comment and chunk-size warnings only
+  - `apps/mp` JavaScript syntax check via `node --check`: PASS
+- Known issues:
+  - `IQ-0005` records the deliberate C3 boundary: Word/PDF export does not yet embed IMAGE_TO_TEXT stem images. Future export work must read bytes from `question_image.storage_key`, not presigned URLs.
+- Commit: pending final working tree review.
+
 ## 2026-07-10 容器重构：document-worker / layout-worker 分离
 - Status: COMPLETED
 - Migration: none.

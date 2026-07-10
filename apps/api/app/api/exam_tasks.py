@@ -21,6 +21,7 @@ from app.schemas.common import success
 from app.schemas.workshop_training import ExamTaskCreate, SnapshotAnswerBatch, SnapshotSubmit
 from app.services.audit_service import add_audit_log
 from app.services.grading_service import grade_snapshot_attempt
+from app.services.question_image_evidence_service import question_image_evidence_service
 
 router = APIRouter(tags=["考试任务"])
 WORKER_ROLES = ["WORKER", "worker"]
@@ -373,6 +374,7 @@ async def _attempt_paper(exam: Exam, attempt: ExamAttempt, include_answers: bool
     for item in items:
         copied = json.loads(json.dumps(item, ensure_ascii=False))
         question = copied["question"]
+        await question_image_evidence_service.add_preview_to_snapshot(question)
         if exam.shuffle_options and isinstance(question.get("options"), list):
             rng.shuffle(question["options"])
         if not include_answers:
@@ -639,6 +641,7 @@ async def get_worker_result(
         questions = []
         for row in rows:
             question_snapshot = snapshot.get(row.paper_question_id, {})
+            await question_image_evidence_service.add_preview_to_snapshot(question_snapshot)
             questions.append(
                 {
                 "paper_question_id": row.paper_question_id,

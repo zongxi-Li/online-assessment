@@ -27,6 +27,7 @@
           <span>{{ current.score }} 分</span>
         </div>
         <h1>{{ current.question.stem }}</h1>
+        <QuestionImagePreview :question="current.question" />
 
         <div v-if="choiceType" class="options">
           <button
@@ -81,6 +82,7 @@ import { ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { saveWorkerAnswers, startWorkerExam, submitWorkerExam } from '@/api'
 import { questionTypeLabel } from '@/utils/display'
+import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute()
 const router = useRouter()

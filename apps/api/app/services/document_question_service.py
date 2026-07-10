@@ -425,6 +425,22 @@ def question_snapshot(question: Question, version: QuestionVersion, options: lis
     }
 
 
+async def question_snapshot_with_image(
+    db: AsyncSession, question: Question, version: QuestionVersion, options: list[dict[str, str]]
+) -> dict[str, Any]:
+    from app.services.question_image_evidence_service import question_image_evidence_service
+
+    snapshot = question_snapshot(question, version, options)
+    image_evidence = await question_image_evidence_service.image_evidence_for_question(
+        db,
+        question.id,
+        question_version_id=version.id,
+        tenant_id=question.tenant_id,
+    )
+    snapshot.update(question_image_evidence_service.snapshot_image_fields(image_evidence))
+    return snapshot
+
+
 async def generate_document_paper(
     db: AsyncSession, user: User, request: DocumentQuestionGeneration
 ) -> tuple[Paper, PaperVersion, QuestionGenerationTask, list[Question]]:
@@ -603,7 +619,7 @@ async def generate_document_paper(
                         sort_order=sort_order,
                         score=type_config.score,
                         question_snapshot=json.dumps(
-                            question_snapshot(question, version, item["options"]), ensure_ascii=False
+                            await question_snapshot_with_image(db, question, version, item["options"]), ensure_ascii=False
                         ),
                         created_by=user.id,
                     )

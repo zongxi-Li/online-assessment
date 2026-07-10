@@ -24,6 +24,7 @@
             <span :class="item.is_correct ? 'correct' : 'wrong'">{{ item.score }} / {{ item.max_score }} 分</span>
           </header>
           <p v-if="item.question?.stem" class="stem">{{ item.question.stem }}</p>
+          <QuestionImagePreview :question="item.question" />
           <p>你的答案：{{ answerText(item.student_answer) }}</p>
           <p>标准答案：{{ answerText(item.correct_answer) }}</p>
           <blockquote v-if="item.analysis">{{ item.analysis }}</blockquote>
@@ -40,6 +41,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { getWorkerExamResult } from '@/api'
+import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute()
 const loading = ref(false)

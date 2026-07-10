@@ -42,7 +42,7 @@ Page({
       const answers = {}
       detail.questions.forEach((item, index) => {
         item.question.question_type_label = typeLabels[item.question.question_type] || '客观题'
-        item.question.display_image_url = item.question.source_image_url || item.question.source_context_image_url || ''
+        item.question.display_image_url = item.question.source_image_url || item.question.source_context_image_url || item.question.image_preview?.image_url || item.question.imagePreview?.imageUrl || ''
         const saved = detail.saved_answers[item.paper_question_id]
         if (saved && Object.keys(saved).length) answers[index] = saved
       })

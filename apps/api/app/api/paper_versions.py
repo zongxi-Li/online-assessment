@@ -27,9 +27,10 @@ from app.schemas.workshop_training import (
     QuestionRegenerateRequest,
 )
 from app.services.audit_service import add_audit_log
-from app.services.document_question_service import question_snapshot
+from app.services.document_question_service import question_snapshot_with_image
 from app.services.paper_export_service import build_paper_docx
 from app.services.paper_version_service import current_options, parse_json, regenerate_paper_question
+from app.services.question_image_evidence_service import question_image_evidence_service
 
 router = APIRouter(tags=["试卷版本"])
 
@@ -60,6 +61,7 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
     questions = []
     for row in rows:
         snapshot = parse_json(row.question_snapshot, {})
+        await question_image_evidence_service.add_preview_to_snapshot(snapshot)
         questions.append(
             {
                 "id": row.id,
@@ -282,7 +284,7 @@ async def create_paper_version(
                 section_name=item.section_name,
                 sort_order=item.sort_order,
                 score=item.score,
-                question_snapshot=json.dumps(question_snapshot(question, current, options), ensure_ascii=False),
+                question_snapshot=json.dumps(await question_snapshot_with_image(db, question, current, options), ensure_ascii=False),
                 manually_modified=question.manually_modified,
                 created_by=user.id,
             )
@@ -489,7 +491,7 @@ async def edit_paper_question(
     if data.sort_order is not None:
         item.sort_order = data.sort_order
     item.question_version_id = new_version.id
-    item.question_snapshot = json.dumps(question_snapshot(question, new_version, options), ensure_ascii=False)
+    item.question_snapshot = json.dumps(await question_snapshot_with_image(db, question, new_version, options), ensure_ascii=False)
     item.manually_modified = True
     item.updated_by = user.id
     version.total_score = await db.scalar(

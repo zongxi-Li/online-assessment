@@ -45,6 +45,7 @@
         <div class="panel-title">题目编辑 <span>{{ selected.score }} 分</span></div>
         <el-form label-position="top" :disabled="!editable">
           <el-form-item label="题干">
+            <QuestionImagePreview :question="selected.snapshot" />
             <el-input v-model="editor.stem" type="textarea" :rows="4" />
           </el-form-item>
           <el-form-item v-if="editor.options.length" label="选项">
@@ -141,6 +142,7 @@ import {
   updatePaperQuestion,
 } from '@/api'
 import { displayLabel, questionTypeLabel } from '@/utils/display'
+import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute()
 const userStore = useUserStore()

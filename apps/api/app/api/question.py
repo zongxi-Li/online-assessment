@@ -63,6 +63,7 @@ from app.services.candidate_review_publish_service import (
 )
 from app.services.image_knowledge_candidate_generation_service import ImageKnowledgeCandidateGenerationService
 from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateGenerationService
+from app.services.question_image_evidence_service import question_image_evidence_service
 from app.services.question_service import (
     get_current_question_version,
     get_question_options,
@@ -175,7 +176,7 @@ async def question_to_out(db: AsyncSession, q: Question) -> dict:
     d["knowledge_point_ids"] = parse_json_value(q.knowledge_point_ids, [])
     d["tags"] = parse_json_value(q.tags, [])
     d["options"] = await get_question_options(db, q)
-    return d
+    return await question_image_evidence_service.add_preview_to_question_payload(db, d, tenant_id=q.tenant_id)
 
 
 def generation_task_to_out(task: QuestionGenerationTask) -> dict:

@@ -31,7 +31,7 @@ Page({
           ...item,
           student_answer_text: displayAnswer(item.student_answer),
           correct_answer_text: displayAnswer(item.correct_answer),
-          display_image_url: item.question?.source_image_url || item.question?.source_context_image_url || '',
+          display_image_url: item.question?.source_image_url || item.question?.source_context_image_url || item.question?.image_preview?.image_url || item.question?.imagePreview?.imageUrl || '',
         }))
       }
       this.setData({ result })

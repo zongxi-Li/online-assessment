@@ -6,6 +6,26 @@
 - 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
+## 2026-07-10 Phase C3：IMAGE_TO_TEXT 正式发布、试卷快照与考试展示兼容
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| C3-01 | IMAGE_TO_TEXT 候选题可发布为正式 `single_choice` | PASS | `CandidatePublishService.publish()`; `tests/test_publish_image_candidate.py::test_image_to_text_candidate_publish_preserves_formal_image_evidence` |
+| C3-02 | 发布时复制图片到稳定 `question-bank/...` 路径 | PASS | `QuestionImageEvidenceService.copy_image_for_question_version()`; tests assert stable key prefix and copied bytes |
+| C3-03 | 正式题不依赖 source document 临时图片 | PASS | test removes source image object and reads formal `question-bank` object successfully |
+| C3-04 | `QuestionSourceTrace` 保存图片证据快照且不持久化 presigned URL | PASS | `QuestionImageEvidenceService.build_image_trace_payload()`; tests assert `questionImage.storageKey`, source IDs, no `url` |
+| C3-05 | 兼容 `sourceKnowledgeBlockId` / `source_knowledge_block_id` 创建 trace | PASS | `CandidatePublishService._is_knowledge_block_candidate()` / `_load_knowledge_blocks_for_candidate()`; publish test asserts source knowledge block trace |
+| C3-06 | 正式题查询动态返回图片 URL | PASS | `question_to_out()` calls `add_preview_to_question_payload()`; publish test asserts `image_preview.image_url` |
+| C3-07 | 试卷快照保存稳定图片 key，不保存临时 URL | PASS | `question_snapshot_with_image()`; exam test asserts stored `PaperQuestion.question_snapshot` has `question_image.storage_key` and no URL |
+| C3-08 | 考试下发动态返回 `source_image_url` 且未交卷不泄露答案 | PASS | `_attempt_paper()`; exam test asserts image URL exists and `answer` / `accepted_answers` / `analysis` absent |
+| C3-09 | 管理端正式题、试卷编辑、考试查看显示题干图片 | PASS | `QuestionImagePreview.vue`; modified question list/edit, paper version editor, exam answer/result pages; `npm run build` PASS |
+| C3-10 | 小程序答题页和成绩页可识别新图片字段 | PASS | `apps/mp/pages/exam/exam.js`; `apps/mp/pages/report/report.js`; `node --check` PASS |
+| C3-11 | `single_choice` 判分不变 | PASS | `grading_service.py::grade_objective()` unchanged; exam/grading tests assert correct/wrong scoring |
+| C3-12 | 旧图片题 API 仍为 404，`option_count=2` 仍为 422 | PASS | `test_image_candidate_publish_idempotent_and_old_chain_protections` |
+| C3-13 | 图片复制后数据库发布失败执行 best-effort 清理 | PASS | `test_image_copy_is_cleaned_when_publish_db_step_fails` |
+| C3-14 | Word/PDF 导出嵌入题干图片 | NOT_APPLICABLE | 本阶段明确不实现；已登记 `IQ-0005`，后续需用 `question_image.storage_key` 读取 bytes 嵌图 |
+| C3-15 | 后端 C3 回归、管理端构建、小程序语法检查 | PASS | C3 pytest set: 33 passed; `npm run build` PASS; `node --check` PASS |
+
 ## 阶段 0：基线
 
 ## 2026-07-10 容器重构：document-worker / layout-worker 分离

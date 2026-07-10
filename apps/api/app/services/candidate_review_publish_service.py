@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import string
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -33,10 +34,12 @@ from app.services.candidate_generation_service import (
     knowledge_point_snapshot,
     recalculate_generation_task_counts,
 )
-from app.services.storage_service import presigned_get_object
+from app.services.question_image_evidence_service import question_image_evidence_service
+from app.services.storage_service import presigned_get_object, remove_object
 
 BLOCKING_DUPLICATE_LEVELS = {"EXACT_DUPLICATE", "NEAR_DUPLICATE"}
 PUNCT_TABLE = str.maketrans("", "", string.punctuation + "，。！？、；：“”‘’（）【】《》—－-~～ \t\r\n")
+logger = logging.getLogger(__name__)
 
 
 def json_loads(value: Any, default: Any) -> Any:
@@ -695,7 +698,11 @@ class CandidateReviewService:
     def _is_knowledge_block_candidate(self, candidate: GeneratedQuestionCandidate) -> bool:
         metadata = json_loads(candidate.model_metadata, {})
         evidence = json_loads(candidate.source_evidence, [])
-        return metadata.get("source") == "document_knowledge_blocks" or any(item.get("knowledgeBlockId") for item in evidence)
+        return (
+            metadata.get("source") == "document_knowledge_blocks"
+            or any(item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id") for item in evidence)
+            or bool(metadata.get("knowledgeBlockIds") or metadata.get("sourceKnowledgeBlockId") or metadata.get("source_knowledge_block_id"))
+        )
 
     async def _ensure_knowledge_blocks(
         self,
@@ -704,9 +711,19 @@ class CandidateReviewService:
         candidate: GeneratedQuestionCandidate,
     ) -> None:
         evidence = json_loads(candidate.source_evidence, [])
-        block_ids = [str(item.get("knowledgeBlockId")) for item in evidence if item.get("knowledgeBlockId")]
-        metadata_ids = [str(item) for item in json_loads(candidate.model_metadata, {}).get("knowledgeBlockIds", [])]
-        block_ids = list(dict.fromkeys([*block_ids, *metadata_ids]))
+        block_ids = [
+            str(item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id"))
+            for item in evidence
+            if item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id")
+        ]
+        metadata = json_loads(candidate.model_metadata, {})
+        metadata_ids = [str(item) for item in metadata.get("knowledgeBlockIds", [])]
+        direct_metadata_ids = [
+            str(item)
+            for item in [metadata.get("sourceKnowledgeBlockId"), metadata.get("source_knowledge_block_id")]
+            if item
+        ]
+        block_ids = list(dict.fromkeys([*block_ids, *metadata_ids, *direct_metadata_ids]))
         if not block_ids:
             raise HTTPException(status_code=422, detail="知识块候选题缺少 knowledgeBlockId 来源")
         rows = (
@@ -782,115 +799,133 @@ class CandidatePublishService:
         first_evidence = evidence[0] if evidence else {}
         uses_knowledge_block_trace = self._is_knowledge_block_candidate(candidate)
         publish_question_type = normalize_candidate_question_type(candidate.question_type)
-        question = Question(
-            tenant_id=task.tenant_id,
-            workshop_id=task.workshop_id,
-            course_id=task.course_id,
-            question_type=publish_question_type,
-            stem=candidate.stem,
-            answer=answer,
-            accepted_answers="[]",
-            analysis=None,
-            difficulty=(task.difficulty_min + task.difficulty_max) / 2 if task else 0.5,
-            score=1.0,
-            status="draft",
-            source="DOCUMENT_AI",
-            source_task_id=task.id,
-            source_quote=first_evidence.get("sourceText"),
-            source_document_id=None if uses_knowledge_block_trace else first_evidence.get("documentId") or candidate.source_document_id,
-            source_page=first_evidence.get("sourcePage") or first_evidence.get("sourcePageIndex"),
-            source_section_title=first_evidence.get("sectionTitle"),
-            is_ai_generated=True,
-            knowledge_point_ids=json_dumps(payload.get("knowledge_point_ids", [])),
-            generation_prompt_version=candidate.generation_prompt_version,
-            generation_time=candidate.generated_at,
-            created_by=user.id,
-        )
-        db.add(question)
-        await db.flush()
-        version = QuestionVersion(
-            tenant_id=task.tenant_id,
-            question_id=question.id,
-            version_number=1,
-            question_type=publish_question_type,
-            stem=candidate.stem,
-            options=json_dumps([{"key": option_key(option, index), "text": option_text(option)} for index, option in enumerate(options)]),
-            answer=answer,
-            accepted_answers="[]",
-            analysis=None,
-            difficulty=question.difficulty,
-            score=question.score,
-            created_by_model="document-ai",
-            prompt_version=candidate.generation_prompt_version,
-            source_quote=question.source_quote,
-            source_document_id=question.source_document_id,
-            source_page=question.source_page,
-            source_section_title=question.source_section_title,
-            created_by=user.id,
-        )
-        db.add(version)
-        await db.flush()
-        correct_keys = {str(item).upper() for item in json_loads(candidate.correct_answers, [])}
-        for index, option in enumerate(options):
-            key = option_key(option, index)
-            db.add(
-                QuestionOption(
-                    tenant_id=task.tenant_id,
-                    question_id=question.id,
-                    question_version_id=version.id,
-                    option_key=key,
-                    content=option_text(option),
-                    sort_order=index,
-                    is_correct=key in correct_keys,
-                    created_by=user.id,
-                )
+        copied_image_key: str | None = None
+        try:
+            question = Question(
+                tenant_id=task.tenant_id,
+                workshop_id=task.workshop_id,
+                course_id=task.course_id,
+                question_type=publish_question_type,
+                stem=candidate.stem,
+                answer=answer,
+                accepted_answers="[]",
+                analysis=None,
+                difficulty=(task.difficulty_min + task.difficulty_max) / 2 if task else 0.5,
+                score=1.0,
+                status="draft",
+                source="DOCUMENT_AI",
+                source_task_id=task.id,
+                source_quote=first_evidence.get("sourceText"),
+                source_document_id=None if uses_knowledge_block_trace else first_evidence.get("documentId") or candidate.source_document_id,
+                source_page=first_evidence.get("sourcePage") or first_evidence.get("sourcePageIndex"),
+                source_section_title=first_evidence.get("sectionTitle"),
+                is_ai_generated=True,
+                knowledge_point_ids=json_dumps(payload.get("knowledge_point_ids", [])),
+                generation_prompt_version=candidate.generation_prompt_version,
+                generation_time=candidate.generated_at,
+                created_by=user.id,
             )
-        points = await self._load_points(db, task, payload.get("knowledge_point_ids", []))
-        evidence_by_point = {
-            item.get("knowledgePointId") or item.get("knowledge_point_id"): item for item in evidence
-        }
-        for point in points:
-            item = evidence_by_point.get(point.id, {})
-            db.add(
-                QuestionDocumentAiSource(
-                    tenant_id=task.tenant_id,
-                    question_id=question.id,
-                    question_version_id=version.id,
-                    candidate_id=candidate.id,
-                    generation_task_id=task.id,
-                    knowledge_point_id=point.id,
-                    document_id=item.get("documentId") or point.document_id,
-                    page_id=item.get("pageId") or point.page_id,
-                    region_id=item.get("regionId") or point.region_id,
-                    source_text_snapshot=item.get("sourceText") or point.source_text,
-                    source_locator_snapshot=json_dumps(json_loads(point.source_locator, {})),
-                    knowledge_point_snapshot=json_dumps(knowledge_point_snapshot(point)),
-                    candidate_snapshot=json_dumps(candidate_out(candidate)),
-                    published_by=user.id,
-                )
+            db.add(question)
+            await db.flush()
+            version = QuestionVersion(
+                tenant_id=task.tenant_id,
+                question_id=question.id,
+                version_number=1,
+                question_type=publish_question_type,
+                stem=candidate.stem,
+                options=json_dumps([{"key": option_key(option, index), "text": option_text(option)} for index, option in enumerate(options)]),
+                answer=answer,
+                accepted_answers="[]",
+                analysis=None,
+                difficulty=question.difficulty,
+                score=question.score,
+                created_by_model="document-ai",
+                prompt_version=candidate.generation_prompt_version,
+                source_quote=question.source_quote,
+                source_document_id=question.source_document_id,
+                source_page=question.source_page,
+                source_section_title=question.source_section_title,
+                created_by=user.id,
             )
-        await self._create_source_traces(db, task, candidate, question, version, user)
-        candidate.status = "PUBLISHED"
-        candidate.published_question_id = question.id
-        candidate.published_question_version_id = version.id
-        candidate.published_by = user.id
-        candidate.published_at = utcnow()
-        candidate.updated_by = user.id
-        await CandidateStatisticsService().recalculate(db, task)
-        add_audit_log(
-            db,
-            user,
-            "publish",
-            "generated_question_candidate",
-            candidate.id,
-            after={"question_id": question.id, "question_version_id": version.id},
-        )
-        return {
-            "candidate": candidate_out(candidate),
-            "questionId": question.id,
-            "questionVersionId": version.id,
-            "idempotent": False,
-        }
+            db.add(version)
+            await db.flush()
+            question_image = await question_image_evidence_service.copy_image_for_question_version(
+                db,
+                candidate=candidate,
+                question=question,
+                question_version=version,
+                task_id=task.id,
+                tenant_id=task.tenant_id,
+            )
+            copied_image_key = question_image["storageKey"] if question_image else None
+            correct_keys = {str(item).upper() for item in json_loads(candidate.correct_answers, [])}
+            for index, option in enumerate(options):
+                key = option_key(option, index)
+                db.add(
+                    QuestionOption(
+                        tenant_id=task.tenant_id,
+                        question_id=question.id,
+                        question_version_id=version.id,
+                        option_key=key,
+                        content=option_text(option),
+                        sort_order=index,
+                        is_correct=key in correct_keys,
+                        created_by=user.id,
+                    )
+                )
+            points = await self._load_points(db, task, payload.get("knowledge_point_ids", []))
+            evidence_by_point = {
+                item.get("knowledgePointId") or item.get("knowledge_point_id"): item for item in evidence
+            }
+            for point in points:
+                item = evidence_by_point.get(point.id, {})
+                db.add(
+                    QuestionDocumentAiSource(
+                        tenant_id=task.tenant_id,
+                        question_id=question.id,
+                        question_version_id=version.id,
+                        candidate_id=candidate.id,
+                        generation_task_id=task.id,
+                        knowledge_point_id=point.id,
+                        document_id=item.get("documentId") or point.document_id,
+                        page_id=item.get("pageId") or point.page_id,
+                        region_id=item.get("regionId") or point.region_id,
+                        source_text_snapshot=item.get("sourceText") or point.source_text,
+                        source_locator_snapshot=json_dumps(json_loads(point.source_locator, {})),
+                        knowledge_point_snapshot=json_dumps(knowledge_point_snapshot(point)),
+                        candidate_snapshot=json_dumps(candidate_out(candidate)),
+                        published_by=user.id,
+                    )
+                )
+            await self._create_source_traces(db, task, candidate, question, version, user, question_image=question_image)
+            candidate.status = "PUBLISHED"
+            candidate.published_question_id = question.id
+            candidate.published_question_version_id = version.id
+            candidate.published_by = user.id
+            candidate.published_at = utcnow()
+            candidate.updated_by = user.id
+            await CandidateStatisticsService().recalculate(db, task)
+            add_audit_log(
+                db,
+                user,
+                "publish",
+                "generated_question_candidate",
+                candidate.id,
+                after={"question_id": question.id, "question_version_id": version.id},
+            )
+            return {
+                "candidate": candidate_out(candidate),
+                "questionId": question.id,
+                "questionVersionId": version.id,
+                "idempotent": False,
+            }
+        except Exception:
+            if copied_image_key:
+                try:
+                    await remove_object(copied_image_key)
+                except Exception as cleanup_exc:  # noqa: BLE001
+                    logger.warning("failed to clean copied question image %s: %s", copied_image_key, cleanup_exc)
+            raise
 
     def _ensure_publishable(self, candidate: GeneratedQuestionCandidate) -> None:
         ensure_candidate_hash(candidate)
@@ -904,7 +939,11 @@ class CandidatePublishService:
     def _is_knowledge_block_candidate(self, candidate: GeneratedQuestionCandidate) -> bool:
         metadata = json_loads(candidate.model_metadata, {})
         evidence = json_loads(candidate.source_evidence, [])
-        return metadata.get("source") == "document_knowledge_blocks" or any(item.get("knowledgeBlockId") for item in evidence)
+        return (
+            metadata.get("source") == "document_knowledge_blocks"
+            or any(item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id") for item in evidence)
+            or bool(metadata.get("knowledgeBlockIds") or metadata.get("sourceKnowledgeBlockId") or metadata.get("source_knowledge_block_id"))
+        )
 
     async def _load_knowledge_blocks_for_candidate(
         self,
@@ -913,9 +952,19 @@ class CandidatePublishService:
         candidate: GeneratedQuestionCandidate,
     ) -> dict[str, DocumentKnowledgeBlock]:
         evidence = json_loads(candidate.source_evidence, [])
-        block_ids = [str(item.get("knowledgeBlockId")) for item in evidence if item.get("knowledgeBlockId")]
+        block_ids = [
+            str(item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id"))
+            for item in evidence
+            if item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id")
+        ]
         metadata_ids = [str(item) for item in json_loads(candidate.model_metadata, {}).get("knowledgeBlockIds", [])]
-        block_ids = list(dict.fromkeys([*block_ids, *metadata_ids]))
+        metadata = json_loads(candidate.model_metadata, {})
+        direct_metadata_ids = [
+            str(item)
+            for item in [metadata.get("sourceKnowledgeBlockId"), metadata.get("source_knowledge_block_id")]
+            if item
+        ]
+        block_ids = list(dict.fromkeys([*block_ids, *metadata_ids, *direct_metadata_ids]))
         if not block_ids:
             raise HTTPException(status_code=409, detail="知识块候选题缺少 knowledgeBlockId 来源")
         rows = (
@@ -944,15 +993,22 @@ class CandidatePublishService:
         question: Question,
         version: QuestionVersion,
         user: User,
+        *,
+        question_image: dict[str, Any] | None = None,
     ) -> None:
         if not self._is_knowledge_block_candidate(candidate):
             return
         block_by_id = await self._load_knowledge_blocks_for_candidate(db, task, candidate)
         evidence = json_loads(candidate.source_evidence, [])
-        evidence_by_block = {str(item.get("knowledgeBlockId")): item for item in evidence if item.get("knowledgeBlockId")}
+        evidence_by_block = {
+            str(item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id")): item
+            for item in evidence
+            if item.get("knowledgeBlockId") or item.get("sourceKnowledgeBlockId") or item.get("source_knowledge_block_id")
+        }
         for block_id, block in block_by_id.items():
             item = evidence_by_block.get(block_id, {})
             visual_block_ids = item.get("sourceBlockIds") or json_loads(block.source_block_ids_json, [])
+            source_kind = "knowledge_block"
             source_locator = {
                 "document_id": block.document_id,
                 "page_id": block.page_id,
@@ -973,13 +1029,28 @@ class CandidatePublishService:
                 "candidate": candidate_out(candidate),
                 "evidence": item,
             }
+            if question_image and block_id == question_image.get("sourceKnowledgeBlockId"):
+                image_snapshot, image_locator = question_image_evidence_service.build_image_trace_payload(question_image)
+                source_kind = "document_ai_image"
+                source_locator.update(image_locator)
+                safe_item = dict(item)
+                safe_item.pop("imageStorageKey", None)
+                safe_item.pop("image_storage_key", None)
+                safe_candidate = candidate_out(candidate)
+                for evidence_item in safe_candidate.get("source_evidence", []) or []:
+                    if isinstance(evidence_item, dict):
+                        evidence_item.pop("imageStorageKey", None)
+                        evidence_item.pop("image_storage_key", None)
+                snapshot["evidence"] = safe_item
+                snapshot["candidate"] = safe_candidate
+                snapshot.update(image_snapshot)
             db.add(
                 QuestionSourceTrace(
                     tenant_id=task.tenant_id,
                     question_id=question.id,
                     question_version_id=version.id,
                     candidate_id=candidate.id,
-                    source_kind="knowledge_block",
+                    source_kind=source_kind,
                     source_document_id=block.document_id,
                     source_page=block.page_number,
                     knowledge_block_id=block.id,

@@ -13,7 +13,7 @@ from app.models.question import Question, QuestionVersion
 from app.models.question_detail import QuestionOption
 from app.models.training import DocumentChunk
 from app.schemas.workshop_training import QuestionTypeConfig
-from app.services.document_question_service import DIFFICULTY, _generate_one, question_snapshot
+from app.services.document_question_service import DIFFICULTY, _generate_one, question_snapshot_with_image
 
 
 def parse_json(value, default):
@@ -140,7 +140,7 @@ async def regenerate_paper_question(
         )
     paper_question.question_version_id = version.id
     paper_question.question_snapshot = json.dumps(
-        question_snapshot(question, version, generated["options"]), ensure_ascii=False
+        await question_snapshot_with_image(db, question, version, generated["options"]), ensure_ascii=False
     )
     paper_question.manually_modified = False
     paper_question.updated_by = user.id
