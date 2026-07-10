@@ -1,3 +1,27 @@
+x-api-build: &api_build
+  context: .
+  dockerfile: infra/docker/Dockerfile.api
+
+x-api-env: &api_env
+  DATABASE_URL: postgresql+psycopg://smartexam:smartexam@postgres:5432/smartexam
+  REDIS_URL: redis://redis:6379/0
+  CELERY_BROKER_URL: redis://redis:6379/1
+  CELERY_RESULT_BACKEND: redis://redis:6379/2
+  CELERY_DOCUMENT_QUEUE: document
+  CELERY_LAYOUT_QUEUE: layout
+  MINIO_ENDPOINT: minio:9000
+  PDF_PARSE_MODE: ocr
+  PDF_VISUAL_PARSE_EXECUTOR: celery
+  LAYOUT_WORKER_MODE: cpu-fallback
+
+x-api-depends: &api_depends
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  minio:
+    condition: service_healthy
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -45,49 +69,82 @@ services:
       retries: 10
 
   api:
-    build:
-      context: .
-      dockerfile: infra/docker/Dockerfile.api
+    build: *api_build
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://smartexam:smartexam@postgres:5432/smartexam
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
-      MINIO_ENDPOINT: minio:9000
-      PDF_PARSE_MODE: ocr
+      <<: *api_env
     ports:
       - "8000:8000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+    depends_on: *api_depends
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/system/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
     command: >
       sh -c "alembic upgrade head &&
              python -m app.seed &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
-  worker:
-    build:
-      context: .
-      dockerfile: infra/docker/Dockerfile.api
+  document-worker:
+    build: *api_build
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://smartexam:smartexam@postgres:5432/smartexam
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
-      MINIO_ENDPOINT: minio:9000
-      PDF_PARSE_MODE: ocr
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+      <<: *api_env
+      DOCUMENT_WORKER_CONCURRENCY: ${DOCUMENT_WORKER_CONCURRENCY:-2}
+    depends_on: *api_depends
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d document-worker@$$HOSTNAME | grep -q pong"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    command: >
+      celery -A app.worker.celery_app worker
+      --loglevel=info
+      --concurrency=${DOCUMENT_WORKER_CONCURRENCY:-2}
+      -Q document
+      -n document-worker@%h
+
+  layout-worker:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile.layout-worker
+    env_file: .env
+    environment:
+      <<: *api_env
+      LAYOUT_WORKER_CONCURRENCY: ${LAYOUT_WORKER_CONCURRENCY:-1}
+    depends_on: *api_depends
+    volumes:
+      - layout_model_cache:/models
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d layout-worker@$$HOSTNAME | grep -q pong"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    command: >
+      celery -A app.worker.celery_app worker
+      --loglevel=info
+      --concurrency=${LAYOUT_WORKER_CONCURRENCY:-1}
+      -Q layout
+      -n layout-worker@%h
+
+  worker:
+    profiles: ["legacy-worker"]
+    build: *api_build
+    env_file: .env
+    environment:
+      <<: *api_env
+      DOCUMENT_WORKER_CONCURRENCY: ${DOCUMENT_WORKER_CONCURRENCY:-2}
+    depends_on: *api_depends
+    command: >
+      celery -A app.worker.celery_app worker
+      --loglevel=info
+      --concurrency=${DOCUMENT_WORKER_CONCURRENCY:-2}
+      -Q document
+      -n worker@%h
 
   admin-web:
     build:
@@ -96,9 +153,11 @@ services:
     ports:
       - "5173:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   pg_data:
   redis_data:
   minio_data:
+  layout_model_cache:

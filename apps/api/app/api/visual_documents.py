@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.deps import CurrentUser, ensure_workshop_access, require_permission, require_roles
 from app.database import get_db
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, DocumentVisualBlock, SourceDocument
@@ -176,15 +177,97 @@ async def parse_source_document_v2(
             "force_reparse": payload.force_reparse,
         },
     )
-    add_audit_log(db, user, "parse_v2_task_create", "source_document", document.id, after=parse_task_out(parse_task))
-    await db.commit()
-    background_tasks.add_task(
-        run_visual_parse_v2_task_sync,
-        parse_task.id,
-        enable_visual=payload.enable_visual,
-        force_reparse=payload.force_reparse,
-    )
-    return success(parse_task_out(parse_task))
+    executor = settings.PDF_VISUAL_PARSE_EXECUTOR.strip().lower()
+    task_metadata = {
+        "parse_executor": executor,
+        "layout_worker_mode": settings.LAYOUT_WORKER_MODE,
+    }
+    if executor == "celery":
+        from app.worker.celery_app import parse_visual_document_v2_task
+
+        task_metadata.update({"layout_queue": settings.CELERY_LAYOUT_QUEUE})
+        current_metadata = {**(parse_task_out(parse_task)["metadata"] or {}), **task_metadata}
+        queued_message = "解析任务准备提交至 layout-worker 队列"
+        parse_task.message = queued_message
+        parse_task.metadata_json = json_dumps(current_metadata)
+        response_payload = parse_task_out(parse_task)
+        add_audit_log(db, user, "parse_v2_task_create", "source_document", document.id, after=response_payload)
+        await db.commit()
+        celery_result = parse_visual_document_v2_task.apply_async(
+            args=[parse_task.id],
+            kwargs={
+                "enable_visual": payload.enable_visual,
+                "force_reparse": payload.force_reparse,
+            },
+            queue=settings.CELERY_LAYOUT_QUEUE,
+        )
+        current_metadata["celery_task_id"] = celery_result.id
+        submitted_message = "解析任务已提交至 layout-worker 队列"
+        parse_task.message = submitted_message
+        parse_task.metadata_json = json_dumps(current_metadata)
+        response_payload = {**response_payload, "message": submitted_message, "metadata": current_metadata}
+        await db.commit()
+    elif executor == "background":
+        background_tasks.add_task(
+            run_visual_parse_v2_task_sync,
+            parse_task.id,
+            enable_visual=payload.enable_visual,
+            force_reparse=payload.force_reparse,
+        )
+        parse_task.message = "解析任务已提交至 Web 后台任务"
+        parse_task.metadata_json = json_dumps({**(parse_task_out(parse_task)["metadata"] or {}), **task_metadata})
+        add_audit_log(db, user, "parse_v2_task_create", "source_document", document.id, after=parse_task_out(parse_task))
+        response_payload = parse_task_out(parse_task)
+        await db.commit()
+    else:
+        raise HTTPException(status_code=500, detail="PDF_VISUAL_PARSE_EXECUTOR 配置非法")
+    return success(response_payload)
+
+
+@router.get("/admin/documents/layout-worker/health")
+async def get_layout_worker_health(
+    user: CurrentUser,
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    executor = settings.PDF_VISUAL_PARSE_EXECUTOR.strip().lower()
+    queue = settings.CELERY_LAYOUT_QUEUE
+    worker_name = "layout-worker"
+    mode = settings.LAYOUT_WORKER_MODE
+    response = {
+        "status": "healthy" if executor == "background" else "degraded",
+        "mode": mode,
+        "worker": "web-background" if executor == "background" else worker_name,
+        "executor": executor,
+        "queue": queue,
+        "concurrency": settings.LAYOUT_WORKER_CONCURRENCY,
+        "tenant_id": user.tenant_id,
+        "celery": {
+            "reachable_workers": [],
+            "queue_bound_workers": [],
+        },
+    }
+    if executor != "celery":
+        return success(response)
+
+    try:
+        from app.worker.celery_app import celery_app
+
+        inspector = celery_app.control.inspect(timeout=1.0)
+        active_queues = inspector.active_queues() or {}
+        reachable_workers = sorted(active_queues.keys())
+        queue_bound_workers = sorted(
+            worker
+            for worker, queues in active_queues.items()
+            if any(item.get("name") == queue for item in queues)
+        )
+        response["celery"] = {
+            "reachable_workers": reachable_workers,
+            "queue_bound_workers": queue_bound_workers,
+        }
+        response["status"] = "healthy" if queue_bound_workers else "degraded"
+    except Exception as exc:  # noqa: BLE001 - health endpoint must report diagnostics
+        response["celery"]["error"] = str(exc)[:300]
+    return success(response)
 
 
 @router.get("/source-documents/parse-tasks/{task_id}")

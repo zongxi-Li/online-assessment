@@ -1,0 +1,28 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 update && \
+    apt-get install -y --no-install-recommends \
+    -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+    build-essential libpq-dev curl \
+    tesseract-ocr tesseract-ocr-chi-sim && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY apps/api/pyproject.toml ./
+
+RUN mkdir -p app /models && touch app/__init__.py
+RUN pip install --no-cache-dir -e ".[dev]"
+
+COPY apps/api/app ./app
+COPY apps/api/tests ./tests
+COPY apps/api/alembic.ini ./
+COPY apps/api/alembic ./alembic
+
+RUN useradd -m -u 10001 appuser && chown -R appuser:appuser /app /models
+USER appuser
+
+ENV LAYOUT_WORKER_MODE=cpu-fallback
+ENV MODEL_CACHE_DIR=/models
+
+CMD ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=1", "-Q", "layout", "-n", "layout-worker@%h"]

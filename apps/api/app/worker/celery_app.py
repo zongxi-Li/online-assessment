@@ -22,6 +22,15 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
+    task_default_queue=settings.CELERY_DOCUMENT_QUEUE,
+    task_routes={
+        "parse_document": {"queue": settings.CELERY_DOCUMENT_QUEUE},
+        "generate_questions": {"queue": settings.CELERY_DOCUMENT_QUEUE},
+        "generate_question_candidates": {"queue": settings.CELERY_DOCUMENT_QUEUE},
+        "grade_submission": {"queue": settings.CELERY_DOCUMENT_QUEUE},
+        "generate_report": {"queue": settings.CELERY_DOCUMENT_QUEUE},
+        "parse_visual_document_v2": {"queue": settings.CELERY_LAYOUT_QUEUE},
+    },
 )
 
 
@@ -79,6 +88,23 @@ def generate_question_candidates_task(self, task_id: str, tenant_id: str, user_i
                 option_count=payload.get("optionCount", 4),
             )
             await db.commit()
+
+    asyncio.run(_run())
+
+
+@celery_app.task(name="parse_visual_document_v2", bind=True, max_retries=2)
+def parse_visual_document_v2_task(self, parse_task_id: str, enable_visual: bool = True, force_reparse: bool = False):
+    """Run PDF Visual Parse V2 in the dedicated layout queue."""
+    import asyncio
+
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    async def _run():
+        await DocumentParseTaskService().run_visual_parse_v2_task(
+            parse_task_id,
+            enable_visual=enable_visual,
+            force_reparse=force_reparse,
+        )
 
     asyncio.run(_run())
 

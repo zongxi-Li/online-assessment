@@ -1,5 +1,37 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-10 容器重构：document-worker / layout-worker 分离
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - Refactored `docker-compose.yml` with shared anchors and default role-based services: `api`, `document-worker`, `layout-worker`, `admin-web`, `postgres`, `redis`, `minio`.
+  - Added independent `infra/docker/Dockerfile.layout-worker` for layout/OCR CPU fallback work and a `layout_model_cache` volume mounted at `/models`.
+  - Kept legacy `worker` service behind the `legacy-worker` profile for old commands.
+  - Added settings for Celery queues, worker concurrency, layout-worker mode, and `PDF_VISUAL_PARSE_EXECUTOR`.
+  - Split Celery routing into `document` and `layout` queues; added `parse_visual_document_v2` task.
+  - Changed `parse-v2` to use `background` executor by default and Docker `celery` executor via Compose.
+  - Added `GET /api/admin/documents/layout-worker/health` with executor, queue, mode, concurrency and Celery diagnostics.
+  - Updated `.env.example`, deployment guide, architecture doc, test report, acceptance matrix and known issues.
+- Verification:
+  - `python -m compileall apps/api/app`: PASS
+  - `cd apps/api; ruff check app tests/test_container_refactor.py tests/test_pdf_visual_parse_v2.py`: PASS
+  - `cd apps/api; pytest tests/test_container_refactor.py -q`: 2 passed
+  - `cd apps/api; pytest tests/test_pdf_visual_parse_v2.py -q`: 8 passed
+  - `cd apps/api; pytest tests/test_container_refactor.py tests/test_pdf_visual_parse_v2.py -q`: 10 passed
+  - `docker compose config --quiet`: PASS
+  - `docker compose build api document-worker layout-worker admin-web`: initially failed while `layout-worker` downloaded Debian packages from `deb.debian.org`; root cause was transient network timeout, not code compilation.
+  - First repair: added apt download retry/timeout options in `infra/docker/Dockerfile.layout-worker`.
+  - `docker compose build layout-worker`: PASS after first repair.
+  - `docker compose up -d api document-worker layout-worker admin-web`: PASS
+  - `docker compose ps`: PASS; `api`, `document-worker`, `layout-worker`, `postgres`, `redis`, `minio` healthy; `admin-web` running.
+  - `Invoke-RestMethod http://localhost:8000/api/system/health`: PASS, `status=healthy`.
+  - `docker compose exec -T document-worker celery -A app.worker.celery_app inspect ping`: PASS, `document-worker` and `layout-worker` pong.
+  - `docker compose exec -T document-worker celery -A app.worker.celery_app inspect active_queues`: PASS, `document-worker` consumes `document`, `layout-worker` consumes `layout`.
+  - `docker compose exec -T api alembic current`: PASS, `0028 (head)`.
+- Known issues:
+  - `IQ-0002` changed from `OPEN` to `PARTIALLY_RESOLVED`: independent layout-worker and layout queue are implemented; professional layout model remains future work.
+- Commit: pending final working tree review.
+
 ## 2026-07-09 Phase B：基于标注页面图的图片资产与知识块绑定
 - Status: COMPLETED
 - Migration: `apps/api/alembic/versions/0028_source_document_image_references.py`

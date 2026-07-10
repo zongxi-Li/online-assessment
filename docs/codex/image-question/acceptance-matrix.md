@@ -8,6 +8,19 @@
 
 ## 阶段 0：基线
 
+## 2026-07-10 容器重构：document-worker / layout-worker 分离
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| CR-01 | Compose 默认服务拆分为 `api`、`document-worker`、`layout-worker` | PASS | `docker-compose.yml`; `docker compose config --quiet` PASS |
+| CR-02 | `layout-worker` 使用独立 Dockerfile | PASS | `infra/docker/Dockerfile.layout-worker` |
+| CR-03 | Celery 文档任务和视觉/布局任务使用独立队列 | PASS | `app.worker.celery_app` task routes; `test_container_refactor.py` |
+| CR-04 | `parse-v2` 在 Docker 配置下提交到 layout queue，本地测试默认 background | PASS | `PDF_VISUAL_PARSE_EXECUTOR`; `parse_source_document_v2`; V2 tests PASS |
+| CR-05 | 提供 layout-worker 健康接口 | PASS | `GET /api/admin/documents/layout-worker/health`; `test_layout_worker_health_reports_background_executor` |
+| CR-06 | Compose 配置可解析 | PASS | `docker compose config --quiet` PASS |
+| CR-07 | V2 解析回归未破坏 | PASS | `pytest tests/test_pdf_visual_parse_v2.py -q`: 8 passed |
+| CR-08 | 镜像构建与服务启动 | PASS | `docker compose build api document-worker layout-worker admin-web`: first layout-worker apt download failed, fixed with apt retry options, then `docker compose build layout-worker` PASS; `docker compose up -d api document-worker layout-worker admin-web` PASS |
+
 ## 2026-07-09 Phase B：基于标注页面图的图片资产与知识块绑定
 
 | ID | Acceptance item | Result | Evidence |
@@ -176,7 +189,7 @@
 | P-06 | 损坏、超大和异常 PDF 有保护 | PASS | 上传入口拒绝损坏 PDF；提取限制页数与页面像素；`test_image_extraction_rejects_broken_and_oversized_pdf` |
 | P-07 | 权限和签名 URL 无明显越权 | PASS | 图片接口复用 `ensure_workshop_access`；worker 无权访问管理接口；签名 URL 服务端生成 |
 | P-08 | Docker Compose 可启动 | PASS | `docker compose up -d --build api worker admin-web` 成功，`docker compose ps` 服务运行 |
-| P-09 | document-worker 和 layout-worker 健康 | BLOCKED_KNOWN_ISSUE | API/worker 健康；`/layout-worker/health` 返回 CPU fallback；无独立 layout-worker 服务，见 `IQ-0002` |
+| P-09 | document-worker 和 layout-worker 健康 | PASS | `document-worker` / `layout-worker` 已在 Compose 默认服务中分离；`GET /api/admin/documents/layout-worker/health` 返回 executor/queue/mode；`test_container_refactor.py` PASS |
 | P-10 | 标准、扫描、混合 PDF 端到端通过 | PASS | 自动化测试覆盖标准 embedded、扫描页 fallback、混合路由和通道 B 出题 |
 | P-11 | 原有核心功能回归已执行 | PASS | `pytest` 最终 `68 passed`，覆盖认证、邀请、题库、考试、统计相关回归 |
 | P-12 | 部署、测试、交付和故障文档完整 | PASS | 新增 `docs/图片题系统总体架构.md`、部署指南、测试报告、故障排查、交付报告 |

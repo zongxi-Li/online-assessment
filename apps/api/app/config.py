@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = "redis://localhost:6379/1"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
+    CELERY_DOCUMENT_QUEUE: str = "document"
+    CELERY_LAYOUT_QUEUE: str = "layout"
+    DOCUMENT_WORKER_CONCURRENCY: int = 2
+    LAYOUT_WORKER_CONCURRENCY: int = 1
+    LAYOUT_WORKER_MODE: str = "cpu-fallback"
+    PDF_VISUAL_PARSE_EXECUTOR: str = "background"  # background/celery
 
     # MinIO
     MINIO_ENDPOINT: str = "localhost:9000"
