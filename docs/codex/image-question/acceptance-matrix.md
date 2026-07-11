@@ -6,6 +6,17 @@
 - 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
+## 2026-07-11 V2 工作台图片题独立入口
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| IMG-UI-01 | 候选题闸门提供独立、醒目的图片题生成按钮 | PASS | `ReviewWorkbench.vue`：`生成图片题` 按钮带图片图标、可用数量和禁用状态 |
+| IMG-UI-02 | 图片题生成精确提交已确认且未覆盖的图片绑定 | PASS | `imageCandidateReferences`；请求包含 `document_id`、`knowledge_block_ids`、`image_reference_ids` |
+| IMG-UI-03 | 同一知识块的文字题和图片题不会互相遮蔽 | PASS | `candidateIdentityKey()` 分别使用 `text:knowledge-block` 与 `image:reference-id`；新增后端交叉通道测试 PASS |
+| IMG-UI-04 | 试卷预览可独立选择图片题 | PASS | “混合单选题 / 图片单选题 / 普通文字题”按钮和 `paperScopeCandidateRows` |
+| IMG-UI-05 | 图片题保持现有四选单选题判分协议 | PASS | 后端仍为 `question_type=single_choice`，前端仅按 `IMAGE_TO_TEXT` 展示/筛选，不新增题型 |
+| IMG-UI-06 | 管理端构建和图片题后端回归通过 | PASS | 管理端 build PASS；图片生成/发布测试 12 passed |
+
 ## 2026-07-10 V2 工作台轮询与候选题幂等修复
 
 | ID | Acceptance item | Result | Evidence |

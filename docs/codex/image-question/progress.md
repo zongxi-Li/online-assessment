@@ -1,5 +1,22 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 V2 工作台图片题独立入口
+- Status: COMPLETED
+- Migration: none.
+- Root cause:
+  - 后端已支持 `generate-image-candidates-from-assets` 和 `IMAGE_TO_TEXT` 正式题，但工作台只按 `single_choice` 展示组卷类型。
+  - 候选题列表此前仅按知识块折叠，同一知识块的普通文字题会遮蔽图片题，图片题入口也没有按图片绑定精确传参。
+- Scope:
+  - 候选题闸门增加醒目的“生成图片题”按钮，仅使用已确认且尚未生成的图片绑定。
+  - 普通文字题按知识块去重，图片题按图片绑定 ID 去重；同一知识块允许同时生成一条文字题和一条图片题。
+  - 试卷预览增加“混合单选题 / 图片单选题 / 普通文字题”独立按钮和数量，图片题仍复用现有四选单选判分。
+  - 图片题组卷只选 `IMAGE_TO_TEXT` 已入库题，并保留题干图片预览与图片题分组名称。
+- Verification:
+  - `pytest tests/test_generate_image_candidates_from_assets.py tests/test_publish_image_candidate.py -q`: 12 passed.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue; `IQ-0005` remains limited to Word/PDF export image embedding.
+- Commit: pending.
+
 ## 2026-07-10 V2 工作台轮询与候选题幂等修复
 - Status: COMPLETED
 - Migration: none.

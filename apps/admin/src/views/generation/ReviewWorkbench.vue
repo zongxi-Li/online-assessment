@@ -236,8 +236,14 @@
                 <el-button type="primary" :disabled="!candidateSourceBlocks.length" :loading="generatingCandidates" @click="generateCandidatesFromBlocks">
                   生成四选候选题 {{ candidateSourceBlocks.length || '' }}
                 </el-button>
-                <el-button type="primary" plain :loading="generatingCandidates" @click="generateImageCandidatesFromBindings">
-                  生成图片单选候选题 {{ imageCandidateSourceBlocks.length || '' }}
+                <el-button
+                  type="success"
+                  :icon="Picture"
+                  :disabled="!imageCandidateReferences.length"
+                  :loading="generatingCandidates"
+                  @click="generateImageCandidatesFromBindings"
+                >
+                  生成图片题 {{ imageCandidateReferences.length || '' }}
                 </el-button>
                 <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">批准选中 {{ selectedApprovableCandidates.length || '' }}</el-button>
                 <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
@@ -353,7 +359,7 @@
               <div class="dispatch-panel">
                 <el-alert type="success" :closable="false" show-icon title="这里只生成试卷草稿并进入预览/编辑；考试下发继续在试卷管理和考试下发页面完成。" />
                 <el-descriptions :column="4" border>
-                  <el-descriptions-item label="选中题型">{{ paperQuestionTypeText }}</el-descriptions-item>
+                  <el-descriptions-item label="组卷内容">{{ paperQuestionScopeText }}</el-descriptions-item>
                   <el-descriptions-item label="可组卷题目">{{ paperQuestionRows.length }}</el-descriptions-item>
                   <el-descriptions-item label="总分">{{ dispatchTotalScore }}</el-descriptions-item>
                   <el-descriptions-item label="已入库题">{{ publishedCount }}</el-descriptions-item>
@@ -364,7 +370,7 @@
                     <template #default="{ row }">{{ (row.correct_answers || []).join('、') || '-' }}</template>
                   </el-table-column>
                   <el-table-column label="题型" width="120">
-                    <template #default="{ row }">{{ questionTypeText(row.question_type) }}</template>
+                    <template #default="{ row }">{{ candidateQuestionTypeText(row) }}</template>
                   </el-table-column>
                   <el-table-column label="正式题 ID" min-width="180" show-overflow-tooltip>
                     <template #default="{ row }">{{ row.published_question_id || row.publishedQuestionId }}</template>
@@ -377,12 +383,15 @@
                       <el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" />
                     </el-select>
                   </el-form-item>
+                  <el-form-item label="组卷内容" class="dispatch-mode-field">
+                    <el-radio-group v-model="dispatchForm.questionMode">
+                      <el-radio-button value="all">混合单选题（{{ publishedCount }}）</el-radio-button>
+                      <el-radio-button value="image">图片单选题（{{ publishedImageCount }}）</el-radio-button>
+                      <el-radio-button value="text">普通文字题（{{ publishedTextCount }}）</el-radio-button>
+                    </el-radio-group>
+                    <div class="dispatch-mode-help">图片题仍复用四选单选判分，仅题干必须结合图片作答。</div>
+                  </el-form-item>
                   <div class="form-grid">
-                    <el-form-item label="题型">
-                      <el-select v-model="dispatchForm.questionType">
-                        <el-option label="四选单选题" value="single_choice" />
-                      </el-select>
-                    </el-form-item>
                     <el-form-item label="题量">
                       <el-input-number v-model="dispatchForm.questionCount" :min="1" :max="availablePaperQuestionCount || 1" />
                     </el-form-item>
@@ -530,6 +539,7 @@ const dispatchForm = reactive({
   paperName: '',
   workshopId: '',
   questionType: 'single_choice',
+  questionMode: 'all',
   questionCount: 20,
   scorePerQuestion: 5,
   passingScore: 60,
@@ -574,8 +584,7 @@ const effectiveCandidateRows = computed(() => {
   const rowsBySource = new Map()
   const priority = { PUBLISHED: 5, APPROVED: 4, PENDING_REVIEW: 3, VALIDATING: 2, FAILED: 1, REJECTED: 0 }
   for (const row of candidates.value) {
-    const sourceIds = candidateKnowledgeBlockIds(row)
-    const key = sourceIds.length ? sourceIds.slice().sort().join('|') : `candidate:${row.id}`
+    const key = candidateIdentityKey(row)
     const current = rowsBySource.get(key)
     const rowPriority = priority[row.status] ?? 0
     const currentPriority = priority[current?.status] ?? -1
@@ -585,10 +594,10 @@ const effectiveCandidateRows = computed(() => {
   }
   return [...rowsBySource.values()]
 })
-const coveredCandidateBlockIds = computed(() => {
+const coveredTextCandidateBlockIds = computed(() => {
   const ids = new Set()
   for (const row of effectiveCandidateRows.value) {
-    if (row.status === 'PUBLISHED' || row.status === 'APPROVED' || (row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED')) {
+    if (!isImageToTextCandidate(row) && isUsableCandidate(row)) {
       candidateKnowledgeBlockIds(row).forEach(id => ids.add(id))
     }
   }
@@ -597,39 +606,61 @@ const coveredCandidateBlockIds = computed(() => {
 const candidateSourceBlocks = computed(() => {
   const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
   const source = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
-  return source.filter(item => !coveredCandidateBlockIds.value.has(String(item.id)))
+  return source.filter(item => !coveredTextCandidateBlockIds.value.has(String(item.id)))
 })
-const imageCandidateSourceBlocks = computed(() =>
-  candidateSourceBlocks.value.filter(item => (item.relatedImages || item.related_images || []).some(image => image.reviewStatus === 'CONFIRMED' || image.review_status === 'CONFIRMED')),
-)
+const coveredImageReferenceIds = computed(() => new Set(
+  effectiveCandidateRows.value
+    .filter(isImageToTextCandidate)
+    .map(row => String(imageEvidenceValue(row, 'sourceImageReferenceId') || ''))
+    .filter(Boolean),
+))
+const imageCandidateReferences = computed(() => {
+  const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
+  const blocks = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
+  const references = new Map()
+  for (const block of blocks) {
+    for (const image of block.relatedImages || block.related_images || []) {
+      const reviewStatus = image.reviewStatus || image.review_status
+      const referenceId = String(image.referenceId || image.reference_id || '')
+      if (reviewStatus === 'CONFIRMED' && referenceId && !coveredImageReferenceIds.value.has(referenceId)) {
+        references.set(referenceId, { ...image, referenceId, knowledgeBlockId: String(block.id) })
+      }
+    }
+  }
+  return [...references.values()]
+})
 const approvedCount = computed(() => effectiveCandidateRows.value.filter(item => item.status === 'APPROVED').length)
 const publishedCandidateRows = computed(() => {
   const seenQuestions = new Set()
   const seenSources = new Set()
   return candidates.value.filter(item => {
     const questionId = item.published_question_id || item.publishedQuestionId
-    const sourceKey = candidateKnowledgeBlockIds(item).slice().sort().join('|')
-    if (item.status !== 'PUBLISHED' || !questionId || seenQuestions.has(questionId) || (sourceKey && seenSources.has(sourceKey))) return false
+    const sourceKey = candidateIdentityKey(item)
+    if (item.status !== 'PUBLISHED' || !questionId || seenQuestions.has(questionId) || seenSources.has(sourceKey)) return false
     seenQuestions.add(questionId)
-    if (sourceKey) seenSources.add(sourceKey)
+    seenSources.add(sourceKey)
     return true
   })
 })
 const publishedCount = computed(() => publishedCandidateRows.value.length)
+const publishedImageCount = computed(() => publishedCandidateRows.value.filter(isImageToTextCandidate).length)
+const publishedTextCount = computed(() => publishedCandidateRows.value.filter(item => !isImageToTextCandidate(item)).length)
 const selectedApprovableCandidates = computed(() =>
   selectedCandidateRows.value.filter(item => item.status === 'PENDING_REVIEW' && item.validation_status === 'PASSED'),
 )
 const selectedPublishableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status === 'APPROVED'))
 const selectedRejectableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status !== 'PUBLISHED'))
-const availablePaperQuestionCount = computed(() =>
-  publishedCandidateRows.value.filter(item => normalizeQuestionType(item.question_type) === dispatchForm.questionType).length,
-)
+const paperScopeCandidateRows = computed(() => publishedCandidateRows.value.filter(item => {
+  if (normalizeQuestionType(item.question_type) !== dispatchForm.questionType) return false
+  if (dispatchForm.questionMode === 'image') return isImageToTextCandidate(item)
+  if (dispatchForm.questionMode === 'text') return !isImageToTextCandidate(item)
+  return true
+}))
+const availablePaperQuestionCount = computed(() => paperScopeCandidateRows.value.length)
 const paperQuestionRows = computed(() =>
-  publishedCandidateRows.value
-    .filter(item => normalizeQuestionType(item.question_type) === dispatchForm.questionType)
-    .slice(0, Number(dispatchForm.questionCount) || 0),
+  paperScopeCandidateRows.value.slice(0, Number(dispatchForm.questionCount) || 0),
 )
-const paperQuestionTypeText = computed(() => questionTypeText(dispatchForm.questionType))
+const paperQuestionScopeText = computed(() => ({ all: '混合单选题', image: '图片单选题', text: '普通文字题' }[dispatchForm.questionMode] || '混合单选题'))
 const dispatchTotalScore = computed(() =>
   Number((paperQuestionRows.value.length * (Number(dispatchForm.scorePerQuestion) || 0)).toFixed(2)),
 )
@@ -782,6 +813,10 @@ function candidateKnowledgeBlockIds(row) {
   return [...new Set(values.filter(Boolean).map(String))]
 }
 
+function isUsableCandidate(row) {
+  return row.status === 'PUBLISHED' || row.status === 'APPROVED' || (row.status === 'PENDING_REVIEW' && row.validation_status === 'PASSED')
+}
+
 function imageEvidence(row) {
   return sourceEvidence(row)
 }
@@ -810,6 +845,15 @@ function isImageToTextCandidate(row) {
     metadata.image_question_mode === 'IMAGE_TO_TEXT' ||
     imageEvidenceValue(row, 'imageQuestionMode') === 'IMAGE_TO_TEXT'
   )
+}
+
+function candidateIdentityKey(row) {
+  const blockKey = candidateKnowledgeBlockIds(row).slice().sort().join('|')
+  if (isImageToTextCandidate(row)) {
+    const referenceId = imageEvidenceValue(row, 'sourceImageReferenceId')
+    return `image:${referenceId || blockKey || row.id}`
+  }
+  return `text:${blockKey || row.id}`
 }
 
 function candidateImagePreview(row) {
@@ -877,6 +921,10 @@ function questionTypeText(type) {
   return { single_choice: '四选单选题' }[normalizeQuestionType(type)] || type || '-'
 }
 
+function candidateQuestionTypeText(row) {
+  return isImageToTextCandidate(row) ? '图片单选题' : questionTypeText(row.question_type)
+}
+
 function candidateStatusText(status) {
   return { PENDING_REVIEW: '待审核', APPROVED: '已批准', REJECTED: '已驳回', FAILED: '失败', PUBLISHED: '已入库', VALIDATING: '校验中' }[status] || status || '-'
 }
@@ -938,6 +986,7 @@ function initDispatchDefaults() {
   dispatchForm.paperName = `${name}试卷`
   dispatchForm.workshopId = selectedTask.value?.workshop_id || workshops.value[0]?.id || ''
   dispatchForm.questionType = 'single_choice'
+  dispatchForm.questionMode = 'all'
   dispatchForm.questionCount = Math.max(1, Math.min(20, publishedCandidateRows.value.length || 20))
   dispatchForm.passingScore = Math.ceil(dispatchTotalScore.value * 0.6)
 }
@@ -1244,16 +1293,20 @@ async function generateCandidatesFromBlocks() {
 }
 
 async function generateImageCandidatesFromBindings() {
+  if (!imageCandidateReferences.value.length) return
   await ElMessageBox.confirm(
-    '将基于已确认图片绑定生成 IMAGE_TO_TEXT 图片单选候选题。生成结果只进入候选题审核，不会直接入正式题库。',
+    `将基于 ${imageCandidateReferences.value.length} 个已确认且尚未出题的图片绑定生成图片单选候选题。生成结果只进入候选题审核，不会直接入正式题库。`,
     '生成图片单选候选题',
     { type: 'info' },
   )
   generatingCandidates.value = true
   try {
     const res = await generateImageCandidatesFromAssets(selectedTask.value.id, {
+      document_id: selectedDocumentId.value || undefined,
+      knowledge_block_ids: [...new Set(imageCandidateReferences.value.map(item => item.knowledgeBlockId))],
+      image_reference_ids: imageCandidateReferences.value.map(item => item.referenceId),
       option_count: 4,
-      max_candidates: 20,
+      max_candidates: imageCandidateReferences.value.length,
     })
     const data = res.data || {}
     const generatedCount = data.generatedCount ?? data.generated_count ?? 0
@@ -1330,7 +1383,7 @@ async function rejectSelectedCandidates() {
 async function createPaperDraft() {
   if (!canCreatePaperDraft.value) return
   await ElMessageBox.confirm(
-    `将使用 ${paperQuestionRows.value.length} 道${paperQuestionTypeText.value}生成试卷草稿。生成后会进入试卷预览/编辑页面，考试下发仍在试卷管理流程完成。确定继续？`,
+    `将使用 ${paperQuestionRows.value.length} 道${paperQuestionScopeText.value}生成试卷草稿。生成后会进入试卷预览/编辑页面，考试下发仍在试卷管理流程完成。确定继续？`,
     '生成试卷草稿',
     { type: 'info' },
   )
@@ -1345,12 +1398,13 @@ async function createPaperDraft() {
         source: 'v2-review-workbench',
         generation_task_id: selectedTask.value.id,
         question_type: dispatchForm.questionType,
+        question_mode: dispatchForm.questionMode,
         shuffle_questions: dispatchForm.shuffleQuestions,
         shuffle_options: dispatchForm.shuffleOptions,
       },
       questions: paperQuestionRows.value.map((row, index) => ({
         question_id: row.published_question_id || row.publishedQuestionId,
-        section_name: questionTypeText(row.question_type),
+        section_name: candidateQuestionTypeText(row),
         sort_order: index + 1,
         score: dispatchForm.scorePerQuestion,
       })),
@@ -1387,6 +1441,11 @@ watch(() => route.query.taskId, value => {
     selectedTaskId.value = String(value)
     loadSelectedTask()
   }
+})
+
+watch(availablePaperQuestionCount, count => {
+  dispatchForm.questionCount = Math.max(1, Math.min(Number(dispatchForm.questionCount) || 1, count || 1))
+  dispatchForm.passingScore = Math.min(dispatchForm.passingScore, dispatchTotalScore.value)
 })
 
 onMounted(loadWorkbench)
@@ -1445,6 +1504,8 @@ onMounted(loadWorkbench)
 .validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
 .issue-line{margin-top:6px;color:#c45656;font-size:12px}
 .dispatch-panel{display:grid;gap:14px}
+.dispatch-mode-field :deep(.el-form-item__content){display:block}
+.dispatch-mode-help{margin-top:7px;color:#909399;font-size:12px;line-height:1.4}
 .dispatch-form{max-width:820px}
 .dispatch-form :deep(.el-select),.dispatch-form :deep(.el-date-editor){width:100%}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}

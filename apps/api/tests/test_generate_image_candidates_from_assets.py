@@ -225,6 +225,42 @@ async def test_generate_image_candidates_from_confirmed_binding_writes_only_cand
 
 
 @pytest.mark.asyncio
+async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_block(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client)
+
+    text_response = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-from-knowledge-blocks",
+        json={
+            "knowledge_block_ids": [fixture["block_id"]],
+            "question_types": ["single_choice"],
+            "option_count": 4,
+            "max_candidates": 1,
+        },
+    )
+    assert text_response.status_code == 200, text_response.text
+    assert len(text_response.json()["data"]["created"]) == 1
+
+    image_response = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={
+            "document_id": fixture["document_id"],
+            "knowledge_block_ids": [fixture["block_id"]],
+            "image_reference_ids": [fixture["reference_id"]],
+            "option_count": 4,
+            "max_candidates": 1,
+        },
+    )
+    assert image_response.status_code == 200, image_response.text
+    assert image_response.json()["data"]["generatedCount"] == 1
+
+    listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["data"]["items"]
+    assert len(items) == 2
+    assert sum(item["model_metadata"].get("imageQuestionMode") == "IMAGE_TO_TEXT" for item in items) == 1
+
+
+@pytest.mark.asyncio
 async def test_generate_image_candidates_rejects_binary_and_old_image_api(auth_client):
     fixture = await _seed_image_candidate_fixture(auth_client)
     response = await auth_client.post(
