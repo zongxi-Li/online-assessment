@@ -15,7 +15,7 @@
   - targeted Ruff: PASS.
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
 - Known issues: no new open issue.
-- Commit: pending.
+- Commit: `96d5f86 fix: approve distinct image questions and restore paper counts`.
 
 ## 2026-07-11 V2 工作台图片题独立入口
 - Status: COMPLETED
