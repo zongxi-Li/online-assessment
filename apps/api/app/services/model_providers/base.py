@@ -102,7 +102,13 @@ class VisualUnderstandingProvider(Protocol):
     model_name: str
     prompt_version: str
 
-    async def understand_page(self, page: DocumentPage) -> VisualPageResult:
+    async def understand_page(
+        self,
+        page: DocumentPage,
+        *,
+        attempt: int = 1,
+        max_attempts: int = 1,
+    ) -> VisualPageResult:
         """Return normalized visual and knowledge block drafts for one PDF page."""
 
 

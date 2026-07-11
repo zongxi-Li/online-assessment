@@ -133,8 +133,41 @@ def test_doubao_visual_retry_image_degrades_quality_and_size():
     assert provider.chat_completions_url == "https://example.com/api/v3/chat/completions"
 
 
+def test_doubao_visual_default_attempt_profiles_match_runtime_limits():
+    provider = DoubaoVisualUnderstandingProvider(
+        base_url="https://example.com/api/v3",
+        api_key="k",
+        model_name="m",
+        image_max_side=1400,
+        image_quality=75,
+        max_output_tokens=1536,
+        read_timeout_seconds=90,
+        max_retries=0,
+    )
+    image = _sample_jpeg()
+    first = provider.prepare_image_for_attempt(image, attempt=1)
+    second = provider.prepare_image_for_attempt(image, attempt=2)
+
+    assert (first.max_side, first.quality, provider._max_tokens_for_attempt(1), provider.timeout_for_attempt(1).read) == (
+        1400,
+        75,
+        1536,
+        90,
+    )
+    assert (second.max_side, second.quality, provider._max_tokens_for_attempt(2), provider.timeout_for_attempt(2).read) == (
+        1100,
+        70,
+        1024,
+        75,
+    )
+    assert second.width < first.width
+    assert second.image_bytes < first.image_bytes
+    assert "at most 8 visual_blocks" in provider._build_prompt(DocumentPage(page_number=1), attempt=1)
+    assert "at most 5 visual_blocks" in provider._build_prompt(DocumentPage(page_number=1), attempt=2)
+
+
 @pytest.mark.asyncio
-async def test_doubao_visual_read_timeout_retries_and_succeeds(monkeypatch):
+async def test_doubao_visual_outer_attempt_degrades_after_timeout_and_succeeds(monkeypatch):
     image_key = "test/doubao/page.jpg"
     await put_object(image_key, _sample_jpeg(), "image/jpeg")
     page = DocumentPage(
@@ -193,17 +226,24 @@ async def test_doubao_visual_read_timeout_retries_and_succeeds(monkeypatch):
         base_url="https://example.com/api/v3",
         api_key="k",
         model_name="m",
-        read_timeout_seconds=123,
-        max_retries=2,
+        read_timeout_seconds=90,
+        max_retries=0,
         retry_backoff_seconds=0,
     )
-    result = await provider.understand_page(page)
+    with pytest.raises(ValueError):
+        await provider.understand_page(page, attempt=1, max_attempts=2)
+    result = await provider.understand_page(page, attempt=2, max_attempts=2)
     assert len(calls) == 2
     assert result.visual_blocks[0].block_type == "STANDARD"
-    assert result.metadata.raw_request["retry_count"] == 1
-    assert result.metadata.raw_request["provider_timeout_count"] == 1
-    assert calls[0]["timeout"].read == 123
-    assert calls[0]["json"]["max_tokens"] == settings.VISUAL_MODEL_MAX_OUTPUT_TOKENS
+    assert result.metadata.raw_request["retry_count"] == 0
+    assert result.metadata.raw_request["provider_timeout_count"] == 0
+    assert calls[0]["timeout"].read == 90
+    assert calls[1]["timeout"].read == 75
+    assert calls[0]["json"]["max_tokens"] == 1536
+    assert calls[1]["json"]["max_tokens"] == 1024
+    first_image = calls[0]["json"]["messages"][1]["content"][1]["image_url"]["url"]
+    second_image = calls[1]["json"]["messages"][1]["content"][1]["image_url"]["url"]
+    assert len(second_image) < len(first_image)
 
 
 @pytest.mark.asyncio

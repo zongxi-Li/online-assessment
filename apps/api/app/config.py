@@ -75,12 +75,14 @@ class Settings(BaseSettings):
     VISUAL_MODEL_WRITE_TIMEOUT_SECONDS: int = 60
     VISUAL_MODEL_READ_TIMEOUT_SECONDS: int = 90
     VISUAL_MODEL_POOL_TIMEOUT_SECONDS: int = 30
-    # This is the total number of attempts for one page, not retries in addition to the first request.
-    VISUAL_MODEL_MAX_RETRIES: int = 3
-    VISUAL_MODEL_RETRY_DELAYS: Annotated[list[int], NoDecode] = [15, 30, 60]
+    # Total calls allowed for one page. MAX_RETRIES remains an environment-only
+    # compatibility alias for deployments created before this setting was renamed.
+    VISUAL_MODEL_MAX_ATTEMPTS: int = 2
+    VISUAL_MODEL_MAX_RETRIES: int | None = None
+    VISUAL_MODEL_RETRY_DELAYS: Annotated[list[int], NoDecode] = [15]
     VISUAL_MODEL_RETRY_BACKOFF_SECONDS: int = 2
     VISUAL_MODEL_PAGE_CONCURRENCY: int = 1
-    VISUAL_MODEL_MAX_OUTPUT_TOKENS: int = 2048
+    VISUAL_MODEL_MAX_OUTPUT_TOKENS: int = 1536
 
     QUESTION_MODEL_PROVIDER: str = "mock"
     QUESTION_MODEL_BASE_URL: str = "https://api.deepseek.com"
@@ -163,13 +165,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_visual_parse_limits(self) -> "Settings":
+        if self.VISUAL_MODEL_MAX_RETRIES is not None and "VISUAL_MODEL_MAX_ATTEMPTS" not in self.model_fields_set:
+            self.VISUAL_MODEL_MAX_ATTEMPTS = self.VISUAL_MODEL_MAX_RETRIES
         positive_fields = (
             "CELERY_TASK_SOFT_TIME_LIMIT",
             "CELERY_TASK_TIME_LIMIT",
             "VISUAL_MODEL_TIMEOUT_SECONDS",
             "VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS",
             "VISUAL_MODEL_READ_TIMEOUT_SECONDS",
-            "VISUAL_MODEL_MAX_RETRIES",
+            "VISUAL_MODEL_MAX_ATTEMPTS",
             "PDF_VISUAL_RENDER_DPI",
             "PDF_VISUAL_IMAGE_MAX_SIDE",
             "PDF_VISUAL_IMAGE_QUALITY",

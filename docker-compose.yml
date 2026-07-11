@@ -18,11 +18,11 @@ x-api-env: &api_env
   PDF_VISUAL_IMAGE_MAX_SIDE: ${PDF_VISUAL_IMAGE_MAX_SIDE:-1400}
   PDF_VISUAL_IMAGE_QUALITY: ${PDF_VISUAL_IMAGE_QUALITY:-75}
   VISUAL_MODEL_PAGE_CONCURRENCY: ${VISUAL_MODEL_PAGE_CONCURRENCY:-1}
-  VISUAL_MODEL_MAX_OUTPUT_TOKENS: ${VISUAL_MODEL_MAX_OUTPUT_TOKENS:-2048}
+  VISUAL_MODEL_MAX_OUTPUT_TOKENS: ${VISUAL_MODEL_MAX_OUTPUT_TOKENS:-1536}
   VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS: ${VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS:-10}
   VISUAL_MODEL_READ_TIMEOUT_SECONDS: ${VISUAL_MODEL_READ_TIMEOUT_SECONDS:-90}
-  VISUAL_MODEL_MAX_RETRIES: ${VISUAL_MODEL_MAX_RETRIES:-3}
-  VISUAL_MODEL_RETRY_DELAYS: ${VISUAL_MODEL_RETRY_DELAYS:-15,30,60}
+  VISUAL_MODEL_MAX_ATTEMPTS: ${VISUAL_MODEL_MAX_ATTEMPTS:-2}
+  VISUAL_MODEL_RETRY_DELAYS: ${VISUAL_MODEL_RETRY_DELAYS:-15}
   LAYOUT_WORKER_MODE: cpu-fallback
 
 x-api-depends: &api_depends
@@ -99,6 +99,7 @@ services:
              uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
   document-worker:
+    profiles: ["split-workers"]
     build: *api_build
     env_file: .env
     environment:
@@ -119,6 +120,7 @@ services:
       -n document-worker@%h
 
   layout-worker:
+    profiles: ["split-workers"]
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.layout-worker
@@ -143,18 +145,23 @@ services:
       -n layout-worker@%h
 
   worker:
-    profiles: ["legacy-worker"]
     build: *api_build
     env_file: .env
     environment:
       <<: *api_env
       DOCUMENT_WORKER_CONCURRENCY: ${DOCUMENT_WORKER_CONCURRENCY:-2}
     depends_on: *api_depends
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d worker@$$HOSTNAME | grep -q pong"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
     command: >
       celery -A app.worker.celery_app worker
       --loglevel=info
       --concurrency=${DOCUMENT_WORKER_CONCURRENCY:-2}
-      -Q document
+      -Q document,layout
       -n worker@%h
 
   admin-web:

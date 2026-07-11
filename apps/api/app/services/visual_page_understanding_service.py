@@ -32,9 +32,19 @@ class VisualPageUnderstandingService:
         except ProviderResponseError as exc:
             raise ValueError(str(exc)) from exc
 
-    async def understand_page(self, page: DocumentPage) -> list[DocumentVisualBlock]:
+    async def understand_page(
+        self,
+        page: DocumentPage,
+        *,
+        attempt: int = 1,
+        max_attempts: int = 1,
+    ) -> list[DocumentVisualBlock]:
         try:
-            result = await self.provider.understand_page(page)
+            result = await self.provider.understand_page(
+                page,
+                attempt=attempt,
+                max_attempts=max_attempts,
+            )
         except ProviderResponseError:
             raise
         raw_output = visual_result_to_raw_json(result)

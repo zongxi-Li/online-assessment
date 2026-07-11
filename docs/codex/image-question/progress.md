@@ -1,5 +1,27 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 PDF Visual Parse V2 重试降级透传修复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - `PdfVisualParseV2Service.parse_page_with_retry()` 维护外层 attempt，但 facade 和豆包 Provider 每次都按 attempt 1 构造请求，导致重试没有降低图片、token、prompt 和 read timeout。
+  - Provider 单次 metadata 会覆盖任务侧观测字段，现场发生两次 90 秒超时但仅保存一次 attempt。
+- Scope:
+  - `attempt/max_attempts` 从编排层传入 `VisualPageUnderstandingService`、Mock Provider 和豆包 Provider；Provider SDK 保持单次调用，不自行重试。
+  - 默认两档为 1400/75/1536/90 秒与 1100/70/1024/75 秒，第二档视觉块/知识块上限约缩减 40%。
+  - 默认总尝试数改为 2，退避 15 秒；四页最坏模型等待 720 秒，低于 Celery 900/1200 秒限制。
+  - 外层累计 `attempt_history`，保存尺寸、bytes、质量、token、timeout、时间和错误码，并据此计算 retry/timeout 统计。
+  - 软删除资料或所属任务不可用时快速写 `CANCELLED + SOURCE_DOCUMENT_UNAVAILABLE`，不调用 Provider。
+- Verification:
+  - First targeted run: 24 passed, 4 failed; failures were legacy assertions for provider-internal retry and three attempts. Tests were migrated to the new outer two-attempt contract without removing coverage.
+  - `python -m compileall app tests`: PASS.
+  - targeted Ruff: PASS.
+  - related regression: 41 passed.
+  - final core retry suite (`pytest tests/test_model_providers.py tests/test_pdf_visual_parse_v2.py tests/test_visual_parse_config.py -q`): 31 passed.
+  - `docker compose config --quiet`: PASS.
+  - six-container runtime verified: max attempts 2, retry delays `[15]`, max tokens 1536, read timeout 90s, Celery limits 900/1200s, page concurrency 1.
+- Known issues: no new open issue. `IQ-0004` still tracks repeated real-provider acceptance after deployment.
+
 ## 2026-07-11 混合组卷数量与题干对外表述修复
 - Status: COMPLETED
 - Migration: none.

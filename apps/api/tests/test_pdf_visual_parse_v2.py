@@ -193,7 +193,7 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
         model_name = "doubao-test"
         prompt_version = "test"
 
-        async def understand_page(self, page):  # noqa: ANN001
+        async def understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
             raise ProviderResponseError(
                 "doubao visual provider failed: ReadTimeout",
                 metadata={"retry_count": 2, "provider_timeout_count": 3, "attempts": [{"error_type": "ReadTimeout"}]},
@@ -223,8 +223,10 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
     assert data["metadata"]["knowledge_block_count"] == 0
     assert data["metadata"]["success_page_count"] == 0
     assert data["metadata"]["failed_page_count"] == 1
-    assert data["metadata"]["retry_count"] == 2
-    assert data["metadata"]["provider_timeout_count"] == 3
+    assert data["metadata"]["retry_count"] == 1
+    assert data["metadata"]["provider_timeout_count"] == 2
+    assert data["metadata"]["stored_attempts"] == 2
+    assert [item["attempt"] for item in data["metadata"]["attempt_history"]] == [1, 2]
 
     async with async_session_factory() as session:
         visual_blocks = (
@@ -236,7 +238,9 @@ async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_bac
         assert visual_blocks[0].status == "FAILED"
         assert "ReadTimeout" in (visual_blocks[0].summary or "")
         raw_output = json.loads(visual_blocks[0].raw_model_output_json)
-        assert raw_output["metadata"]["provider_timeout_count"] == 3
+        assert raw_output["metadata"]["stored_attempts"] == 2
+        assert raw_output["metadata"]["retry_count"] == 1
+        assert raw_output["metadata"]["provider_timeout_count"] == 2
 
     pages = await auth_client.get(f"/api/question-generation-tasks/{task_id}/documents/{document['id']}/pages")
     assert pages.status_code == 200, pages.text
@@ -252,7 +256,7 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
         model_name = "doubao-test"
         prompt_version = "test"
 
-        async def understand_page(self, page):  # noqa: ANN001
+        async def understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -280,7 +284,7 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
     )
     # This test specifically verifies a later parse task retries a persisted
     # failed page; page-level provider retries are covered below.
-    monkeypatch.setattr(settings, "VISUAL_MODEL_MAX_RETRIES", 1)
+    monkeypatch.setattr(settings, "VISUAL_MODEL_MAX_ATTEMPTS", 1)
 
     _, task_id = await _create_task(auth_client)
     document = await _upload_pdf(auth_client, task_id)
@@ -310,7 +314,7 @@ async def test_pdf_visual_parse_v2_respects_page_concurrency_one(auth_client, mo
     active_calls = 0
     max_active_calls = 0
 
-    async def fake_understand_page(self, page):  # noqa: ANN001
+    async def fake_understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
         nonlocal active_calls, max_active_calls
         active_calls += 1
         max_active_calls = max(max_active_calls, active_calls)
@@ -340,7 +344,7 @@ async def test_pdf_visual_parse_v2_four_pages_are_strictly_serial_and_report_pag
     max_active_calls = 0
     call_order: list[int] = []
 
-    async def fake_understand_page(self, page):  # noqa: ANN001
+    async def fake_understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
         nonlocal active_calls, max_active_calls
         active_calls += 1
         max_active_calls = max(max_active_calls, active_calls)
@@ -368,7 +372,7 @@ async def test_pdf_visual_parse_v2_retries_429_with_visible_backoff_and_continue
     calls: dict[int, int] = {}
     status_updates: list[dict] = []
 
-    async def fake_understand_page(self, page):  # noqa: ANN001
+    async def fake_understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
         calls[page.page_number] = calls.get(page.page_number, 0) + 1
         if page.page_number == 2 and calls[2] == 1:
             raise ProviderResponseError(
@@ -402,13 +406,22 @@ async def test_pdf_visual_parse_v2_retries_429_with_visible_backoff_and_continue
 
 
 @pytest.mark.asyncio
-async def test_pdf_visual_parse_v2_marks_429_page_failed_after_three_attempts_and_continues(auth_client, monkeypatch):
+async def test_pdf_visual_parse_v2_marks_429_page_failed_after_two_attempts_and_continues(auth_client, monkeypatch):
     calls: dict[int, int] = {}
+    attempts: dict[int, list[tuple[int, int]]] = {}
 
-    async def fake_understand_page(self, page):  # noqa: ANN001
+    async def fake_understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
         calls[page.page_number] = calls.get(page.page_number, 0) + 1
+        attempts.setdefault(page.page_number, []).append((attempt, max_attempts))
         if page.page_number == 2:
-            raise ProviderResponseError("HTTP 429", metadata={"http_status_code": 429})
+            raise ProviderResponseError(
+                "HTTP 429",
+                metadata={
+                    "http_status_code": 429,
+                    "retry_count": 999,
+                    "attempts": [{"attempt": attempt, "error_type": "HTTPStatusError"}],
+                },
+            )
         return [_success_visual_block(page)]
 
     monkeypatch.setattr(settings, "VISUAL_MODEL_RETRY_DELAYS", [0, 0, 0])
@@ -418,13 +431,20 @@ async def test_pdf_visual_parse_v2_marks_429_page_failed_after_three_attempts_an
     parsed = await auth_client.post(f"/api/source-documents/{document['id']}/parse-v2", json={})
     data = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
 
-    assert calls[2] == 3
+    assert calls[2] == 2
+    assert attempts[2] == [(1, 2), (2, 2)]
     assert calls[3] == 1 and calls[4] == 1
     assert data["status"] == "PARTIAL_SUCCEEDED"
     assert data["metadata"]["failed_page_numbers"] == [2]
     assert data["metadata"]["failed_page_count"] == 1
     visual = await auth_client.get(f"/api/source-documents/{document['id']}/visual-blocks", params={"page_number": 2})
-    assert visual.json()["data"]["blocks"]["items"][0]["status"] == "FAILED"
+    failed_block = visual.json()["data"]["blocks"]["items"][0]
+    assert failed_block["status"] == "FAILED"
+    history = failed_block["raw_model_output"]["metadata"]["attempt_history"]
+    assert [item["attempt"] for item in history] == [1, 2]
+    assert failed_block["raw_model_output"]["metadata"]["stored_attempts"] == 2
+    assert failed_block["raw_model_output"]["metadata"]["retry_count"] == 1
+    assert calls[3] == 1
 
 
 @pytest.mark.asyncio
@@ -432,7 +452,7 @@ async def test_pdf_visual_parse_v2_retries_timeout_and_json_but_not_permanent_40
     calls: dict[int, int] = {}
     observed_messages: list[str] = []
 
-    async def fake_understand_page(self, page):  # noqa: ANN001
+    async def fake_understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
         calls[page.page_number] = calls.get(page.page_number, 0) + 1
         if page.page_number == 1 and calls[1] == 1:
             raise ProviderResponseError("ReadTimeout", metadata={"error_kind": "REQUEST_TIMEOUT"})
@@ -466,6 +486,47 @@ async def test_pdf_visual_parse_v2_retries_timeout_and_json_but_not_permanent_40
     assert any("模型输出格式异常" in message for message in observed_messages)
     assert data["status"] == "PARTIAL_SUCCEEDED"
     assert data["metadata"]["failed_page_numbers"] == [2]
+
+
+@pytest.mark.asyncio
+async def test_soft_deleted_source_document_cancels_without_calling_provider(auth_client, monkeypatch):
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    provider_called = False
+
+    async def fail_if_parse_called(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        nonlocal provider_called
+        provider_called = True
+        raise AssertionError("provider orchestration must not run for a deleted document")
+
+    monkeypatch.setattr(PdfVisualParseV2Service, "parse_document", fail_if_parse_called)
+    async with async_session_factory() as session:
+        parse_task = await DocumentParseTaskService().create_parse_task(
+            session,
+            tenant_id="test-tenant",
+            document_id=document["id"],
+            user_id="test-admin-id",
+        )
+        source_document = await session.get(SourceDocument, document["id"])
+        source_document.deleted_at = datetime.now(UTC)
+        await session.commit()
+        parse_task_id = parse_task.id
+
+    await DocumentParseTaskService().run_visual_parse_v2_task(
+        parse_task_id,
+        enable_visual=True,
+        force_reparse=False,
+    )
+
+    async with async_session_factory() as session:
+        cancelled = await session.get(DocumentParseTask, parse_task_id)
+        assert cancelled.status == "CANCELLED"
+        assert cancelled.current_stage == "CANCELLED"
+        assert cancelled.error_message == "SOURCE_DOCUMENT_UNAVAILABLE"
+        assert json.loads(cancelled.metadata_json)["error_code"] == "SOURCE_DOCUMENT_UNAVAILABLE"
+    assert provider_called is False
 
 
 @pytest.mark.asyncio

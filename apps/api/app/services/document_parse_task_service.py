@@ -39,6 +39,7 @@ STAGE_STEPS = {
     "BINDING_IMAGES": 7,
     "COMPLETED": 8,
     "FAILED": 8,
+    "CANCELLED": 8,
 }
 
 STAGE_LABELS = {
@@ -58,6 +59,7 @@ STAGE_LABELS = {
     "BINDING_IMAGES": "正在关联图片与知识块",
     "COMPLETED": "解析完成",
     "FAILED": "解析失败",
+    "CANCELLED": "解析已取消",
 }
 
 
@@ -276,7 +278,16 @@ class DocumentParseTaskService:
             )
         )
         if document is None:
-            raise RuntimeError("source document disappeared before visual parse v2")
+            await self.update_progress(
+                db,
+                parse_task,
+                stage="CANCELLED",
+                status="CANCELLED",
+                message="源资料不可用，解析任务已取消",
+                error_message="SOURCE_DOCUMENT_UNAVAILABLE",
+                metadata={"error_code": "SOURCE_DOCUMENT_UNAVAILABLE"},
+            )
+            return
         generation_task = await db.scalar(
             select(QuestionGenerationTask).where(
                 QuestionGenerationTask.id == document.generation_task_id,
@@ -285,7 +296,16 @@ class DocumentParseTaskService:
             )
         )
         if generation_task is None:
-            raise RuntimeError("question generation task disappeared before visual parse v2")
+            await self.update_progress(
+                db,
+                parse_task,
+                stage="CANCELLED",
+                status="CANCELLED",
+                message="源资料所属任务不可用，解析任务已取消",
+                error_message="SOURCE_DOCUMENT_UNAVAILABLE",
+                metadata={"error_code": "SOURCE_DOCUMENT_UNAVAILABLE"},
+            )
+            return
         await PdfVisualParseV2Service().parse_document(
             db,
             task=generation_task,

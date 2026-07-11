@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import logging
@@ -238,7 +237,14 @@ class MockVisualUnderstandingProvider:
     model_name = "mock-visual-page-understanding"
     prompt_version = VISUAL_PROMPT_VERSION
 
-    async def understand_page(self, page: DocumentPage) -> VisualPageResult:
+    async def understand_page(
+        self,
+        page: DocumentPage,
+        *,
+        attempt: int = 1,
+        max_attempts: int = 1,
+    ) -> VisualPageResult:
+        del attempt, max_attempts
         text = _normalize_text(page.raw_text or page.normalized_text)
         lines = [line for line in text.splitlines() if line.strip()]
         visual_blocks: list[VisualBlockResult] = []
@@ -358,30 +364,55 @@ class DoubaoVisualUnderstandingProvider:
 
     @property
     def timeout(self) -> httpx.Timeout:
+        return self.timeout_for_attempt(1)
+
+    def timeout_for_attempt(self, attempt: int) -> httpx.Timeout:
+        read_timeout = self.read_timeout_seconds if attempt <= 1 else min(self.read_timeout_seconds, 75)
         return httpx.Timeout(
             timeout=self.timeout_seconds,
             connect=self.connect_timeout_seconds,
             write=self.write_timeout_seconds,
-            read=self.read_timeout_seconds,
+            read=read_timeout,
             pool=self.pool_timeout_seconds,
         )
 
-    async def understand_page(self, page: DocumentPage) -> VisualPageResult:
+    async def understand_page(
+        self,
+        page: DocumentPage,
+        *,
+        attempt: int = 1,
+        max_attempts: int = 1,
+    ) -> VisualPageResult:
         if not page.rendered_image_key:
             raise ProviderResponseError("rendered image is required for doubao visual provider")
+        attempt = max(1, min(int(attempt), max(1, int(max_attempts))))
         original_image = await get_object(page.rendered_image_key)
         attempts: list[dict[str, Any]] = []
         started_at = time.perf_counter()
         last_error: Exception | None = None
-        total_attempts = max(self.max_retries, 0) + 1
+        # Production retry ownership is the parse service. Keep this provider
+        # call single-shot so the persisted outer attempt is the only source of truth.
+        total_attempts = 1
 
-        for attempt in range(1, total_attempts + 1):
+        for _ in range(total_attempts):
             prompt = self._build_prompt(page, attempt=attempt)
             prepared = self.prepare_image_for_attempt(original_image, attempt=attempt)
             request_payload = self._build_request_payload(prompt, prepared, attempt=attempt)
+            logger.info(
+                "doubao visual request attempt=%s/%s page=%s image=%sx%s bytes=%s quality=%s max_tokens=%s read_timeout=%s",
+                attempt,
+                max_attempts,
+                page.page_number,
+                prepared.width,
+                prepared.height,
+                prepared.image_bytes,
+                prepared.quality,
+                request_payload["max_tokens"],
+                self.timeout_for_attempt(attempt).read,
+            )
             attempt_started_at = time.perf_counter()
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with httpx.AsyncClient(timeout=self.timeout_for_attempt(attempt)) as client:
                     response = await client.post(
                         self.chat_completions_url,
                         headers={"Authorization": f"Bearer {self.api_key}"},
@@ -423,10 +454,7 @@ class DoubaoVisualUnderstandingProvider:
                 attempt_meta["is_timeout"] = _is_timeout_error(exc)
                 attempts.append(attempt_meta)
                 logger.warning("doubao visual request failed", extra=attempt_meta)
-                should_retry = attempt < total_attempts and _is_transient_network_error(exc)
-                if not should_retry:
-                    break
-                await asyncio.sleep(self.retry_backoff_seconds * attempt)
+                break
 
         failure_metadata = {
             "provider": self.provider_name,
@@ -435,7 +463,7 @@ class DoubaoVisualUnderstandingProvider:
             "attempts": attempts,
             "retry_count": max(0, len(attempts) - 1),
             "provider_timeout_count": sum(1 for item in attempts if item.get("is_timeout")),
-            "timeout_read_seconds": self.read_timeout_seconds,
+            "timeout_read_seconds": self.timeout_for_attempt(attempt).read,
             **_provider_error_metadata(last_error),
         }
         raise ProviderResponseError(
@@ -448,7 +476,7 @@ class DoubaoVisualUnderstandingProvider:
 
     def prepare_image_for_attempt(self, image_bytes: bytes, *, attempt: int) -> PreparedVisualImage:
         step = max(0, attempt - 1)
-        max_side = max(900, int(self.image_max_side) - step * 200)
+        max_side = max(900, int(self.image_max_side) - step * 300)
         quality = max(60, int(self.image_quality) - step * 5)
         return prepare_visual_image_from_bytes(
             image_bytes,
@@ -478,8 +506,8 @@ class DoubaoVisualUnderstandingProvider:
         }
 
     def _build_prompt(self, page: DocumentPage, *, attempt: int = 1) -> str:
-        visual_limit = max(4, 8 - (attempt - 1) * 2)
-        knowledge_limit = max(3, 5 - (attempt - 1))
+        visual_limit = 8 if attempt <= 1 else 5
+        knowledge_limit = 5 if attempt <= 1 else 3
         text_limit = max(100, 180 - (attempt - 1) * 40)
         text_layer = _normalize_text(page.raw_text or page.normalized_text)[:900]
         return (
@@ -505,10 +533,8 @@ class DoubaoVisualUnderstandingProvider:
 
     def _max_tokens_for_attempt(self, attempt: int) -> int:
         if attempt <= 1:
-            return self.max_output_tokens
-        if attempt == 2:
-            return min(self.max_output_tokens, 2048)
-        return min(self.max_output_tokens, 1536)
+            return min(self.max_output_tokens, 1536)
+        return min(self.max_output_tokens, 1024)
 
     def _attempt_metadata(
         self,
@@ -528,7 +554,8 @@ class DoubaoVisualUnderstandingProvider:
             "image_format": image.format,
             "image_quality": image.quality,
             "image_max_side": image.max_side,
-            "timeout_read_seconds": self.read_timeout_seconds,
+            "timeout_read_seconds": self.timeout_for_attempt(attempt).read,
+            "max_tokens": self._max_tokens_for_attempt(attempt),
             "latency_ms": latency_ms,
             "provider": self.provider_name,
             "model_name": self.model_name,

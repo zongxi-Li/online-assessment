@@ -50,6 +50,7 @@ class PdfVisualParseV2Service:
         self.understanding = VisualPageUnderstandingService()
         self.assembler = KnowledgeBlockAssemblerService()
         self._page_attempts: dict[str, int] = {}
+        self._page_attempt_history: dict[str, list[dict[str, Any]]] = {}
 
     async def parse_document(
         self,
@@ -263,7 +264,8 @@ class PdfVisualParseV2Service:
                         if page_failed
                         else f"第 {page_index}/{len(pages)} 页解析成功"
                     ),
-                    attempt=settings.VISUAL_MODEL_MAX_RETRIES if page_failed else self._page_attempts.pop(page.id, 1),
+                    attempt=settings.VISUAL_MODEL_MAX_ATTEMPTS if page_failed else self._page_attempts.pop(page.id, 1),
+                    extra_metadata=self._attempt_history_metadata(self._page_attempt_history.pop(page.id, [])),
                     commit=True,
                 )
 
@@ -600,9 +602,10 @@ class PdfVisualParseV2Service:
         parse_task_service: Any | None,
     ) -> list[DocumentVisualBlock]:
         """Call the provider once per attempt and persist every wait state."""
-        max_attempts = max(1, int(settings.VISUAL_MODEL_MAX_RETRIES))
+        max_attempts = max(1, int(settings.VISUAL_MODEL_MAX_ATTEMPTS))
         retry_delays = list(settings.VISUAL_MODEL_RETRY_DELAYS)
-        timeout_count = 0
+        attempt_history: list[dict[str, Any]] = []
+        self._page_attempt_history[page.id] = attempt_history
 
         for attempt in range(1, max_attempts + 1):
             if parse_task is not None:
@@ -612,23 +615,58 @@ class PdfVisualParseV2Service:
                 processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
                 stage="VISUAL_MODEL_REQUEST",
                 message=(f"正在请求豆包解析第 {page_index}/{total_pages} 页" if attempt == 1 else f"正在重试第 {page_index}/{total_pages} 页"),
-                attempt=attempt, commit=True,
+                attempt=attempt,
+                extra_metadata=self._attempt_history_metadata(attempt_history),
+                commit=True,
             )
+            started_at = datetime.now(UTC)
+            started_clock = asyncio.get_running_loop().time()
             try:
-                blocks = await self.understanding.understand_page(page)
+                blocks = await self.understanding.understand_page(
+                    page,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
+                finished_at = datetime.now(UTC)
+                attempt_history.append(
+                    self._build_attempt_history_entry(
+                        attempt=attempt,
+                        status="SUCCEEDED",
+                        started_at=started_at,
+                        finished_at=finished_at,
+                        duration_ms=int((asyncio.get_running_loop().time() - started_clock) * 1000),
+                        provider_metadata=self._provider_metadata_from_blocks(blocks),
+                    )
+                )
                 self._page_attempts[page.id] = attempt
-                self._record_page_retry_metadata(blocks, attempt=attempt, timeout_count=timeout_count)
+                self._record_page_retry_metadata(blocks, attempt_history=attempt_history)
+                if parse_task is not None:
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                await self._update_page_status(
+                    db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
+                    processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
+                    stage="VISUAL_MODEL_REQUEST", message=f"第 {page_index}/{total_pages} 页模型响应完成",
+                    attempt=attempt, extra_metadata=self._attempt_history_metadata(attempt_history), commit=True,
+                )
                 return blocks
             except Exception as exc:  # noqa: BLE001 - retry classification is the provider boundary
+                finished_at = datetime.now(UTC)
                 error_kind, error_metadata = self._classify_page_error(exc)
-                timeout_count += int(error_kind == "REQUEST_TIMEOUT")
+                attempt_history.append(
+                    self._build_attempt_history_entry(
+                        attempt=attempt,
+                        status="FAILED",
+                        started_at=started_at,
+                        finished_at=finished_at,
+                        duration_ms=int((asyncio.get_running_loop().time() - started_clock) * 1000),
+                        provider_metadata=dict(getattr(exc, "metadata", {}) or {}),
+                        error_type=type(exc).__name__,
+                        error_code=str(error_metadata.get("provider_error_code") or error_kind),
+                    )
+                )
                 if error_kind not in {"RATE_LIMIT", "REQUEST_TIMEOUT", "MODEL_OUTPUT_INVALID"} or attempt >= max_attempts:
-                    metadata = dict(getattr(exc, "metadata", {}) or {})
-                    metadata.update(error_metadata)
-                    metadata.update({
-                        "error_type": type(exc).__name__, "error_kind": error_kind, "attempts": attempt,
-                        "retry_count": max(0, attempt - 1), "provider_timeout_count": timeout_count,
-                    })
+                    metadata = {**error_metadata, **self._attempt_history_metadata(attempt_history)}
+                    metadata.update({"error_type": type(exc).__name__, "error_kind": error_kind})
                     raise ProviderResponseError(_error_text(exc), metadata=metadata) from exc
 
                 delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
@@ -647,6 +685,7 @@ class PdfVisualParseV2Service:
                     extra_metadata={
                         **error_metadata, "last_error_type": type(exc).__name__,
                         "last_error_message": _error_text(exc)[:500],
+                        **self._attempt_history_metadata(attempt_history),
                     },
                     commit=True,
                 )
@@ -658,11 +697,9 @@ class PdfVisualParseV2Service:
     def _record_page_retry_metadata(
         blocks: list[DocumentVisualBlock],
         *,
-        attempt: int,
-        timeout_count: int,
+        attempt_history: list[dict[str, Any]],
     ) -> None:
-        if attempt <= 1 and timeout_count <= 0:
-            return
+        history_metadata = PdfVisualParseV2Service._attempt_history_metadata(attempt_history)
         for block in blocks:
             raw = json_loads(block.raw_model_output_json, {})
             if not isinstance(raw, dict):
@@ -670,10 +707,66 @@ class PdfVisualParseV2Service:
             metadata = raw.get("metadata")
             if not isinstance(metadata, dict):
                 metadata = {}
-            metadata["retry_count"] = max(0, attempt - 1)
-            metadata["provider_timeout_count"] = timeout_count
+            metadata.update(history_metadata)
             raw["metadata"] = metadata
             block.raw_model_output_json = json_dumps(raw)
+
+    @staticmethod
+    def _provider_metadata_from_blocks(blocks: list[DocumentVisualBlock]) -> dict[str, Any]:
+        if not blocks:
+            return {}
+        raw = json_loads(blocks[0].raw_model_output_json, {})
+        metadata = raw.get("metadata") if isinstance(raw, dict) else {}
+        raw_request = metadata.get("raw_request") if isinstance(metadata, dict) else {}
+        return raw_request if isinstance(raw_request, dict) else {}
+
+    @staticmethod
+    def _build_attempt_history_entry(
+        *,
+        attempt: int,
+        status: str,
+        started_at: datetime,
+        finished_at: datetime,
+        duration_ms: int,
+        provider_metadata: dict[str, Any],
+        error_type: str | None = None,
+        error_code: str | None = None,
+    ) -> dict[str, Any]:
+        provider_attempts = provider_metadata.get("attempts")
+        provider_attempt = provider_attempts[-1] if isinstance(provider_attempts, list) and provider_attempts else {}
+        image = provider_metadata.get("image") if isinstance(provider_metadata.get("image"), dict) else {}
+        return {
+            "attempt": attempt,
+            "status": status,
+            "started_at": started_at.isoformat(),
+            "finished_at": finished_at.isoformat(),
+            "duration_ms": max(0, duration_ms),
+            "image_width": provider_attempt.get("image_width", image.get("width")),
+            "image_height": provider_attempt.get("image_height", image.get("height")),
+            "image_size_bytes": provider_attempt.get("image_bytes", image.get("image_bytes")),
+            "image_quality": provider_attempt.get("image_quality", image.get("quality")),
+            "max_tokens": provider_attempt.get("max_tokens", provider_metadata.get("max_tokens")),
+            "timeout_seconds": provider_attempt.get(
+                "timeout_read_seconds", provider_metadata.get("timeout_read_seconds")
+            ),
+            "error_type": provider_attempt.get("error_type") or error_type,
+            "error_code": error_code or provider_metadata.get("provider_error_code"),
+        }
+
+    @staticmethod
+    def _attempt_history_metadata(attempt_history: list[dict[str, Any]]) -> dict[str, Any]:
+        stored_attempts = len(attempt_history)
+        return {
+            "attempt_history": list(attempt_history),
+            "stored_attempts": stored_attempts,
+            "retry_count": max(0, stored_attempts - 1),
+            "provider_timeout_count": sum(
+                1
+                for item in attempt_history
+                if item.get("error_code") == "REQUEST_TIMEOUT" or item.get("error_type") in {"ReadTimeout", "TimeoutError"}
+            ),
+            "current_attempt": attempt_history[-1]["attempt"] if attempt_history else 1,
+        }
 
     @staticmethod
     def _classify_page_error(exc: BaseException) -> tuple[str, dict[str, Any]]:
@@ -719,7 +812,7 @@ class PdfVisualParseV2Service:
     ) -> None:
         metadata = {
             "current_page": page_index, "total_pages": total_pages, "current_attempt": attempt,
-            "max_attempts": max(1, int(settings.VISUAL_MODEL_MAX_RETRIES)), "stage": stage,
+            "max_attempts": max(1, int(settings.VISUAL_MODEL_MAX_ATTEMPTS)), "stage": stage,
             "status_message": message, "retry_after_seconds": retry_after_seconds,
             "succeeded_pages": len(succeeded_pages), "failed_pages": len(failed_pages),
             "failed_page_numbers": list(failed_pages), "processed_pages": processed_pages,
