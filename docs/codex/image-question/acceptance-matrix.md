@@ -16,6 +16,8 @@
 | IMG-UI-04 | 试卷预览可独立选择图片题 | PASS | “混合单选题 / 图片单选题 / 普通文字题”按钮和 `paperScopeCandidateRows` |
 | IMG-UI-05 | 图片题保持现有四选单选题判分协议 | PASS | 后端仍为 `question_type=single_choice`，前端仅按 `IMAGE_TO_TEXT` 展示/筛选，不新增题型 |
 | IMG-UI-06 | 管理端构建和图片题后端回归通过 | PASS | 管理端 build PASS；图片生成/发布测试 12 passed |
+| IMG-UI-07 | 待审核图片绑定不会造成图片题入口死锁 | PASS | 知识块闸门提供逐条确认/驳回；候选题页显示待确认数量并可确认后继续生成 |
+| IMG-UI-08 | 图片绑定审核和图片候选生成回归通过 | PASS | `test_visual_image_knowledge_binding.py` + `test_generate_image_candidates_from_assets.py`: 17 passed |
 
 ## 2026-07-10 V2 工作台轮询与候选题幂等修复
 

@@ -220,6 +220,42 @@
                 <el-table-column prop="inspection_object" label="对象" min-width="130" show-overflow-tooltip />
                 <el-table-column prop="inspection_action" label="动作" min-width="130" show-overflow-tooltip />
                 <el-table-column prop="standard" label="标准要求" min-width="260" show-overflow-tooltip />
+                <el-table-column label="绑定图片" min-width="230">
+                  <template #default="{ row }">
+                    <div v-if="relatedImages(row).length" class="related-image-list">
+                      <div v-for="image in relatedImages(row)" :key="image.referenceId || image.reference_id" class="related-image-item">
+                        <el-image
+                          class="related-image-thumb"
+                          :src="image.imageUrl || image.image_url"
+                          :preview-src-list="[image.imageUrl || image.image_url]"
+                          fit="cover"
+                          preview-teleported
+                        />
+                        <div class="related-image-meta">
+                          <el-tag size="small" :type="bindingStatusTag(image.reviewStatus || image.review_status)">
+                            {{ bindingStatusText(image.reviewStatus || image.review_status) }}
+                          </el-tag>
+                          <span class="binding-confidence">{{ formatConfidence(image.confidence) }}</span>
+                          <div class="related-image-actions">
+                            <el-button
+                              link
+                              type="success"
+                              :disabled="(image.reviewStatus || image.review_status) === 'CONFIRMED'"
+                              @click.stop="confirmImageBinding(image)"
+                            >确认</el-button>
+                            <el-button
+                              link
+                              type="danger"
+                              :disabled="(image.reviewStatus || image.review_status) === 'REJECTED'"
+                              @click.stop="rejectImageBinding(image)"
+                            >驳回</el-button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <span v-else class="muted-text">未绑定</span>
+                  </template>
+                </el-table-column>
                 <el-table-column label="问题" min-width="180" show-overflow-tooltip>
                   <template #default="{ row }">{{ issueText(row) }}</template>
                 </el-table-column>
@@ -239,12 +275,15 @@
                 <el-button
                   type="success"
                   :icon="Picture"
-                  :disabled="!imageCandidateReferences.length"
-                  :loading="generatingCandidates"
+                  :disabled="!imageCandidateReferences.length && !pendingImageReferences.length"
+                  :loading="generatingCandidates || reviewingImageBindings"
                   @click="generateImageCandidatesFromBindings"
                 >
                   生成图片题 {{ imageCandidateReferences.length || '' }}
                 </el-button>
+                <el-tag v-if="pendingImageReferences.length" type="warning" effect="plain">
+                  待确认图片绑定 {{ pendingImageReferences.length }}
+                </el-tag>
                 <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">批准选中 {{ selectedApprovableCandidates.length || '' }}</el-button>
                 <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
                 <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">驳回选中 {{ selectedRejectableCandidates.length || '' }}</el-button>
@@ -469,6 +508,7 @@ import {
   batchPublishQuestionGenerationTaskCandidates,
   batchRejectQuestionGenerationTaskCandidates,
   cleanKnowledgeBlocks,
+  confirmSourceDocumentImageKnowledgeBinding,
   createPaperVersion,
   extractSourceDocumentImageAssets,
   generateImageCandidatesFromAssets,
@@ -489,6 +529,7 @@ import {
   parseSourceDocumentV2,
   publishQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
+  rejectSourceDocumentImageKnowledgeBinding,
   uploadQuestionGenerationTaskDocument,
 } from '@/api'
 import { formatDateTime } from '@/utils/display'
@@ -503,6 +544,7 @@ const loadingImageAssets = ref(false)
 const extractingImageAssets = ref(false)
 const cleaningKnowledge = ref(false)
 const generatingCandidates = ref(false)
+const reviewingImageBindings = ref(false)
 const parsingDocumentId = ref('')
 const uploadingDocument = ref(false)
 const attachingDocument = ref(false)
@@ -608,6 +650,19 @@ const candidateSourceBlocks = computed(() => {
   const source = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
   return source.filter(item => !coveredTextCandidateBlockIds.value.has(String(item.id)))
 })
+const allImageReferences = computed(() => {
+  const references = new Map()
+  for (const block of knowledgeBlocks.value) {
+    for (const image of relatedImages(block)) {
+      const referenceId = String(image.referenceId || image.reference_id || '')
+      if (referenceId) references.set(referenceId, image)
+    }
+  }
+  return [...references.values()]
+})
+const pendingImageReferences = computed(() => allImageReferences.value.filter(
+  image => (image.reviewStatus || image.review_status) === 'PENDING_REVIEW',
+))
 const coveredImageReferenceIds = computed(() => new Set(
   effectiveCandidateRows.value
     .filter(isImageToTextCandidate)
@@ -782,6 +837,21 @@ function qualityTag(status) {
 function issueText(row) {
   const issues = row.quality_issues || []
   return issues.length ? issues.map(item => item.message || item.code).join('；') : '-'
+}
+
+function relatedImages(row) {
+  return row.relatedImages || row.related_images || []
+}
+
+function bindingStatusText(status) {
+  return { CONFIRMED: '已确认', REJECTED: '已驳回', PENDING_REVIEW: '待审核' }[status] || status || '-'
+}
+
+function bindingStatusTag(status) {
+  if (status === 'CONFIRMED') return 'success'
+  if (status === 'REJECTED') return 'danger'
+  if (status === 'PENDING_REVIEW') return 'warning'
+  return 'info'
 }
 
 function optionSummary(row) {
@@ -1269,6 +1339,44 @@ async function disableSelectedBlocks() {
   await loadKnowledgeBlocks()
 }
 
+async function confirmImageBinding(image, { silent = false } = {}) {
+  if (!selectedDocument.value) return
+  const referenceId = image.referenceId || image.reference_id
+  if (!referenceId) return
+  await confirmSourceDocumentImageKnowledgeBinding(selectedDocument.value.id, referenceId)
+  if (!silent) {
+    ElMessage.success('图片绑定已确认，现在可以生成图片题')
+    await loadKnowledgeBlocks()
+  }
+}
+
+async function rejectImageBinding(image) {
+  if (!selectedDocument.value) return
+  const referenceId = image.referenceId || image.reference_id
+  if (!referenceId) return
+  await rejectSourceDocumentImageKnowledgeBinding(selectedDocument.value.id, referenceId)
+  ElMessage.success('图片绑定已驳回')
+  await loadKnowledgeBlocks()
+}
+
+async function confirmPendingImageBindings() {
+  if (!pendingImageReferences.value.length) return
+  await ElMessageBox.confirm(
+    `当前有 ${pendingImageReferences.value.length} 条图片绑定待审核。请确认图片与对应知识块匹配；继续后将批量确认这些绑定并生成图片题。`,
+    '确认图片绑定并继续',
+    { type: 'warning', confirmButtonText: '确认绑定并继续', cancelButtonText: '返回检查' },
+  )
+  const references = [...pendingImageReferences.value]
+  reviewingImageBindings.value = true
+  try {
+    for (const image of references) await confirmImageBinding(image, { silent: true })
+    ElMessage.success(`已确认图片绑定 ${references.length} 条`)
+  } finally {
+    await loadKnowledgeBlocks()
+    reviewingImageBindings.value = false
+  }
+}
+
 async function generateCandidatesFromBlocks() {
   if (!candidateSourceBlocks.value.length) return
   await ElMessageBox.confirm(`将使用 ${candidateSourceBlocks.value.length} 个已确认知识块生成四选候选题。生成结果只进入候选题审核，不会直接入正式题库。`, '生成候选题', { type: 'info' })
@@ -1293,7 +1401,13 @@ async function generateCandidatesFromBlocks() {
 }
 
 async function generateImageCandidatesFromBindings() {
-  if (!imageCandidateReferences.value.length) return
+  if (!imageCandidateReferences.value.length && pendingImageReferences.value.length) {
+    await confirmPendingImageBindings()
+  }
+  if (!imageCandidateReferences.value.length) {
+    ElMessage.warning('没有可生成的已确认图片绑定，请先在知识块闸门检查图片绑定状态')
+    return
+  }
   await ElMessageBox.confirm(
     `将基于 ${imageCandidateReferences.value.length} 个已确认且尚未出题的图片绑定生成图片单选候选题。生成结果只进入候选题审核，不会直接入正式题库。`,
     '生成图片单选候选题',
@@ -1503,6 +1617,13 @@ onMounted(loadWorkbench)
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
 .validation-group{border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
 .issue-line{margin-top:6px;color:#c45656;font-size:12px}
+.related-image-list{display:flex;flex-direction:column;gap:8px}
+.related-image-item{display:flex;gap:8px;align-items:flex-start}
+.related-image-thumb{width:52px;height:52px;border:1px solid #e4e7ed;border-radius:4px;background:#f5f7fa;flex:0 0 auto}
+.related-image-meta{min-width:0;line-height:1.4}
+.binding-confidence{margin-left:6px;color:#606266;font-size:12px}
+.related-image-actions{display:flex;gap:8px}
+.muted-text{color:#909399;font-size:12px}
 .dispatch-panel{display:grid;gap:14px}
 .dispatch-mode-field :deep(.el-form-item__content){display:block}
 .dispatch-mode-help{margin-top:7px;color:#909399;font-size:12px;line-height:1.4}
