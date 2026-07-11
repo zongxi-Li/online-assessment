@@ -17,6 +17,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-11 PDF Visual Parse V2 停止解析：未新增开放问题。新增 `POST /api/source-documents/parse-tasks/{task_id}/cancel`、V2 worker 协作式取消检查、资料列表 `active_parse_task` 和工作台“停止解析”按钮；`IQ-0003` 更新为部分解决，单页重试与 MinIO 孤儿对象巡检仍保留。
 - 2026-07-11 从当前题库人工选题组卷：未新增开放问题。新增草稿试卷从已发布题库选择和继续追加题目的入口，追加接口复用正式题快照与图片预览链路，不修改候选题发布、判分或旧图片题 API。
 - 2026-07-11 知识块候选题校验修正：未新增开放问题。删除无法可靠处理反向题的 `ANSWER_NOT_GROUNDED` 和容易按长度差异误伤有效操作题的 `CORRECT_OPTION_LENGTH_BIAS`；知识块题修复/重新校验已按来源路由回知识块校验器，不再要求 `knowledge_point_ids`。
 - 2026-07-11 PDF Visual Parse V2 重试降级透传修复：未新增开放问题。外层 attempt 现已驱动豆包 Provider 的两档图片、prompt、token 和 read timeout，并累计 attempt history；软删除资料任务快速取消。`IQ-0004` 继续保留真实豆包多次长跑验证，不将自动化结果冒充真实 provider 验收。
@@ -29,7 +30,7 @@
 - IQ-0004 | PDF Visual Parse V2 timeout hardening | OPEN_VERIFICATION | Three consecutive real A28 Doubao runs were requested as an acceptance target, but one full real run takes about 6-7 minutes. After prompt/output tightening, one real A28 run passed with 4/4 successful pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, and 0 provider timeouts. Continue manual or scheduled 3-run verification after rebuilding the API container.
 | IQ-0001 | 0 | OPEN | 旧学习/阅卷接口仍引用已清理旧表 | `learning.py`、`grading.py`、旧 `paper.py` 仍引用 `wrong_questions`、`favorite_questions`、`grading_tasks`、`submissions`、`paper_items` 等旧表 | 阶段 0 只做基线审计；图片题链路避开旧接口 | 调用旧学习/阅卷接口可能 500；当前图片题主链路不依赖 | 使用 `questions`、`paper_versions`、`exam_tasks` 主链路 | 删除旧路由或补迁移恢复必要表，并补接口测试 |
 | IQ-0002 | 4 | PARTIALLY_RESOLVED | 通道 B 已运行在独立 layout-worker，但仍是 CPU fallback | 2026-07-10 已新增独立 `layout-worker` 镜像、Compose 服务和 `layout` 队列；尚未接入 Paddle/专业版面模型 | 已提供 `/api/admin/documents/layout-worker/health`，Compose 默认启动 `document-worker` 与 `layout-worker`；`parse-v2` 可在 Docker 中提交到 layout queue | 不影响当前扫描页 fallback、审核和 AI 出题；复杂版面质量仍受 CPU fallback 限制 | 使用人工裁剪修正不准的通道 B 结果；控制 `LAYOUT_WORKER_CONCURRENCY`、DPI 和页数限制 | 后续接入专业版面模型，并补充模型缓存、模型健康检查和真实复杂版面回归 |
-| IQ-0003 | 5 | OPEN | 任务取消、单页重试和 MinIO 孤儿对象巡检未完整实现 | 当前阶段优先完成可运行闭环；已有整文档 force 重跑、删除对象清理和任务状态查询，但缺少细粒度任务控制 | 已增加 route_counts、页数/像素限制、损坏 PDF 防护和健康检查 | 不影响当前主流程；影响大文件失败后的运维便利性 | 使用整文档强制重跑；异常资源可通过审核页删除 | 增加单页重试、取消接口、对象巡检命令和补偿任务 |
+| IQ-0003 | 5 | PARTIALLY_RESOLVED | V2 任务取消已实现；单页重试和 MinIO 孤儿对象巡检未完整实现 | 已有整文档 force 重跑、删除对象清理、任务状态查询和 V2 协作式取消；仍缺少单页重试与完整对象巡检/补偿任务 | 已增加 route_counts、页数/像素限制、损坏 PDF 防护、健康检查、V2 取消接口、取消 metadata、工作台停止按钮和取消回归测试 | 大文件/慢模型任务可人工停止；单页级恢复和存储运维巡检仍影响失败后的精细化维护 | 使用工作台“停止解析”取消长跑任务；失败后可整文档重跑；异常资源可通过审核页删除 | 增加单页重试、MinIO 孤儿对象巡检命令和补偿任务 |
 
 ## 阶段更新
 

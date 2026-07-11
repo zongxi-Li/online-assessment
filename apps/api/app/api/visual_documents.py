@@ -298,6 +298,37 @@ async def get_source_document_parse_task(
     return success(parse_task_out(parse_task))
 
 
+@router.post("/source-documents/parse-tasks/{task_id}/cancel")
+async def cancel_source_document_parse_task(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    service = DocumentParseTaskService()
+    parse_task = await service.get_parse_task_for_user(
+        db,
+        task_id=task_id,
+        tenant_id=user.tenant_id,
+    )
+    document, task = await _get_source_document(db, user, parse_task.document_id)
+    if document.id != parse_task.document_id:
+        raise HTTPException(status_code=404, detail="解析任务不存在")
+    await service.cancel_parse_task(
+        db,
+        parse_task,
+        document=document,
+        generation_task=task,
+        user_id=user.id,
+    )
+    await db.refresh(parse_task)
+    payload = parse_task_out(parse_task)
+    add_audit_log(db, user, "parse_v2_task_cancel", "document_parse_task", parse_task.id, after=payload)
+    await db.commit()
+    return success(payload)
+
+
 @router.post("/source-documents/{document_id}/image-assets/extract")
 async def extract_source_document_image_assets(
     document_id: str,

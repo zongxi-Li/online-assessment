@@ -530,6 +530,86 @@ async def test_soft_deleted_source_document_cancels_without_calling_provider(aut
 
 
 @pytest.mark.asyncio
+async def test_cancel_parse_task_endpoint_marks_running_task_cancelled(auth_client):
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    async with async_session_factory() as session:
+        source_document = await session.get(SourceDocument, document["id"])
+        parse_task = await DocumentParseTaskService().create_parse_task(
+            session,
+            tenant_id=source_document.tenant_id,
+            document_id=source_document.id,
+            user_id=source_document.created_by or "test-admin-id",
+            metadata={"status_message": "running"},
+        )
+        parse_task.status = "RUNNING"
+        parse_task.current_stage = "VISUAL_MODEL_REQUEST"
+        parse_task.progress_percent = 48
+        parse_task_id = parse_task.id
+        await session.commit()
+
+    response = await auth_client.post(f"/api/source-documents/parse-tasks/{parse_task_id}/cancel")
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["status"] == "CANCELLED"
+    assert data["current_stage"] == "CANCELLED"
+    assert data["progress_percent"] == 48
+    assert data["error_message"] == "USER_CANCELLED"
+    assert data["metadata"]["cancel_requested"] is True
+    assert data["metadata"]["error_code"] == "USER_CANCELLED"
+
+    async with async_session_factory() as session:
+        cancelled = await session.get(DocumentParseTask, parse_task_id)
+        source_document = await session.get(SourceDocument, document["id"])
+        assert cancelled.status == "CANCELLED"
+        assert json.loads(cancelled.metadata_json)["cancel_requested"] is True
+        assert source_document.status == "CANCELLED"
+        assert source_document.error_message == "USER_CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_parse_task_exits_without_calling_visual_parse(auth_client, monkeypatch):
+    from app.services.document_parse_task_service import DocumentParseTaskService
+
+    _, task_id = await _create_task(auth_client)
+    document = await _upload_pdf(auth_client, task_id)
+    parse_called = False
+
+    async def fail_if_parse_called(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        nonlocal parse_called
+        parse_called = True
+        raise AssertionError("visual parse must not run after cancellation")
+
+    monkeypatch.setattr(PdfVisualParseV2Service, "parse_document", fail_if_parse_called)
+    async with async_session_factory() as session:
+        source_document = await session.get(SourceDocument, document["id"])
+        parse_task = await DocumentParseTaskService().create_parse_task(
+            session,
+            tenant_id=source_document.tenant_id,
+            document_id=source_document.id,
+            user_id=source_document.created_by or "test-admin-id",
+        )
+        parse_task.status = "CANCELLED"
+        parse_task.metadata_json = json.dumps({"cancel_requested": True})
+        parse_task_id = parse_task.id
+        await session.commit()
+
+    await DocumentParseTaskService().run_visual_parse_v2_task(
+        parse_task_id,
+        enable_visual=True,
+        force_reparse=False,
+    )
+
+    async with async_session_factory() as session:
+        cancelled = await session.get(DocumentParseTask, parse_task_id)
+        assert cancelled.status == "CANCELLED"
+        assert json.loads(cancelled.metadata_json)["error_code"] == "USER_CANCELLED"
+    assert parse_called is False
+
+
+@pytest.mark.asyncio
 async def test_knowledge_block_can_be_confirmed_and_edited(auth_client):
     _, task_id = await _create_task(auth_client)
     document = await _upload_pdf(auth_client, task_id)
@@ -679,3 +759,9 @@ async def test_pdf_visual_parse_v2_reuses_active_task_for_same_document(auth_cli
     data = response.json()["data"]
     assert data["taskId"] == active_id
     assert data["reusedActiveTask"] is True
+
+    documents = await auth_client.get(f"/api/question-generation-tasks/{task_id}/documents")
+    assert documents.status_code == 200, documents.text
+    document_payload = next(item for item in documents.json()["data"] if item["id"] == document["id"])
+    assert document_payload["active_parse_task"]["taskId"] == active_id
+    assert document_payload["activeParseTask"]["status"] == "RUNNING"

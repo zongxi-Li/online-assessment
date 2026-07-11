@@ -16,7 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentParseTask, SourceDocument
 from app.models.question import QuestionGenerationTask
-from app.services.pdf_visual_parse_v2_service import PdfVisualParseV2Service, json_dumps, json_loads
+from app.services.pdf_visual_parse_v2_service import (
+    PdfVisualParseV2Service,
+    VisualParseCancelled,
+    json_dumps,
+    json_loads,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +200,8 @@ class DocumentParseTaskService:
         commit: bool = False,
     ) -> DocumentParseTask:
         stage = stage.upper()
+        if parse_task.status == "CANCELLED" and stage != "CANCELLED":
+            return parse_task
         parse_task.current_stage = stage
         parse_task.current_stage_label = STAGE_LABELS.get(stage, stage)
         parse_task.current_step = STAGE_STEPS.get(stage, parse_task.current_step)
@@ -225,6 +232,52 @@ class DocumentParseTaskService:
             await db.commit()
         return parse_task
 
+    async def cancel_parse_task(
+        self,
+        db: AsyncSession,
+        parse_task: DocumentParseTask,
+        *,
+        document: SourceDocument | None = None,
+        generation_task: QuestionGenerationTask | None = None,
+        user_id: str | None = None,
+        commit: bool = False,
+    ) -> DocumentParseTask:
+        if parse_task.status in TERMINAL_PARSE_TASK_STATUSES and parse_task.status != "CANCELLED":
+            return parse_task
+        now = datetime.now(UTC)
+        metadata = json_loads(parse_task.metadata_json, {})
+        metadata.update(
+            {
+                "cancel_requested": True,
+                "cancelRequested": True,
+                "cancelled_by": user_id or metadata.get("cancelled_by") or parse_task.created_by,
+                "cancelled_at": metadata.get("cancelled_at") or now.isoformat(),
+                "error_code": "USER_CANCELLED",
+                "status_message": "已请求停止视觉解析，当前模型请求结束后会退出",
+            }
+        )
+        await self.update_progress(
+            db,
+            parse_task,
+            stage="CANCELLED",
+            status="CANCELLED",
+            progress_percent=parse_task.progress_percent,
+            message="已请求停止视觉解析，当前模型请求结束后会退出",
+            error_message="USER_CANCELLED",
+            metadata=metadata,
+        )
+        if document is not None:
+            document.status = "CANCELLED"
+            document.error_message = "USER_CANCELLED"
+        if generation_task is not None and generation_task.status == "PARSING":
+            generation_task.status = "PENDING_REVIEW"
+            generation_task.stage = "visual_v2_cancelled"
+            generation_task.error_message = "PDF Visual Parse V2 cancelled by user"
+        await db.flush()
+        if commit:
+            await db.commit()
+        return parse_task
+
     async def run_visual_parse_v2_task(
         self,
         parse_task_id: str,
@@ -240,6 +293,29 @@ class DocumentParseTaskService:
             try:
                 await self._run_visual_parse_v2_task(db, parse_task, enable_visual=enable_visual, force_reparse=force_reparse)
                 await db.commit()
+            except VisualParseCancelled:
+                await db.rollback()
+                async with async_session_factory() as cancel_db:
+                    cancelled_task = await cancel_db.get(DocumentParseTask, parse_task_id)
+                    if cancelled_task is not None:
+                        document = await cancel_db.get(SourceDocument, cancelled_task.document_id)
+                        generation_task = None
+                        if document is not None:
+                            generation_task = await cancel_db.scalar(
+                                select(QuestionGenerationTask).where(
+                                    QuestionGenerationTask.id == document.generation_task_id,
+                                    QuestionGenerationTask.tenant_id == cancelled_task.tenant_id,
+                                )
+                            )
+                        await self.cancel_parse_task(
+                            cancel_db,
+                            cancelled_task,
+                            document=document,
+                            generation_task=generation_task,
+                            user_id=cancelled_task.created_by,
+                        )
+                        await cancel_db.commit()
+                logger.info("PDF Visual Parse V2 task cancelled: %s", parse_task_id)
             except Exception as exc:  # noqa: BLE001 - background task boundary records failure
                 await db.rollback()
                 async with async_session_factory() as failure_db:
@@ -270,6 +346,9 @@ class DocumentParseTaskService:
         enable_visual: bool,
         force_reparse: bool,
     ) -> None:
+        if parse_task.status == "CANCELLED" or json_loads(parse_task.metadata_json, {}).get("cancel_requested"):
+            await self.cancel_parse_task(db, parse_task, user_id=parse_task.created_by)
+            return
         document = await db.scalar(
             select(SourceDocument).where(
                 SourceDocument.id == parse_task.document_id,

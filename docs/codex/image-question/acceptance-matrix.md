@@ -1,5 +1,16 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-11 PDF Visual Parse V2 停止解析
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| V2CANCEL-01 | V2 解析任务提供取消接口 | PASS | `POST /api/source-documents/parse-tasks/{task_id}/cancel`; 测试断言 RUNNING task 变为 `CANCELLED` |
+| V2CANCEL-02 | 取消信号持久化到任务 metadata | PASS | `cancel_requested=true`, `error_code=USER_CANCELLED`; `test_cancel_parse_task_endpoint_marks_running_task_cancelled` |
+| V2CANCEL-03 | Worker 在页间、重试退避和组装阶段协作式退出 | PASS | `PdfVisualParseV2Service._ensure_not_cancelled()` / `_sleep_with_cancellation()` |
+| V2CANCEL-04 | 已取消任务不会继续调用视觉解析 Provider | PASS | `test_cancelled_parse_task_exits_without_calling_visual_parse` |
+| V2CANCEL-05 | 工作台可见“停止解析”按钮并能恢复运行中任务 | PASS | `ReviewWorkbench.vue`; 文档列表返回 `active_parse_task`；admin build PASS |
+| V2CANCEL-06 | 不改变旧图片题 API、二选一限制或判分逻辑 | PASS | 本次未修改旧图片题路由、候选题生成二选一限制或 `grading_service.py` |
+
 ## 2026-07-11 混合组卷数量与题干表述增量验收
 
 | 编号 | 验收项 | 结果 | 证据 |

@@ -1,5 +1,21 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 PDF Visual Parse V2 停止解析
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 新增 `POST /api/source-documents/parse-tasks/{task_id}/cancel`，仅管理员/车间管理员在当前租户和车间权限内可停止自己的 V2 解析任务。
+  - `DocumentParseTask` 取消复用既有 `CANCELLED` 终态和 metadata，不新增状态表；保存 `cancel_requested=true`、`error_code=USER_CANCELLED` 和取消人/时间。
+  - `PdfVisualParseV2Service` 在页间、重试退避、知识块组装和图片绑定前检查取消信号；正在等待模型响应时采用协作式退出，当前请求返回或超时后停止后续页面。
+  - 出题任务资料列表返回 `active_parse_task`，V2 工作台刷新后可恢复进度卡和“停止解析”按钮。
+  - 管理端 V2 解析页签新增“停止解析”按钮、二次确认和取消提示；不修改候选题发布、旧图片题 API、二选一限制或判分逻辑。
+- Verification:
+  - `python -m compileall apps/api/app apps/api/tests/test_pdf_visual_parse_v2.py`: PASS.
+  - targeted Ruff: PASS.
+  - `pytest tests/test_pdf_visual_parse_v2.py -q`: PASS, 16 passed.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: `IQ-0003` updated; V2 任务取消已完成，单页重试和 MinIO 孤儿对象巡检仍保留为后续生产增强。
+
 ## 2026-07-11 题库选题弹窗题型展示补全
 - Status: COMPLETED
 - Migration: none.

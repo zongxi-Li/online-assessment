@@ -27,6 +27,7 @@ from app.services.document_knowledge_service import (
     parse_source_document,
     source_document_out,
 )
+from app.services.document_parse_task_service import DocumentParseTaskService, parse_task_out
 from app.services.storage_service import get_object
 
 router = APIRouter(prefix="/question-generation-tasks", tags=["文档解析与原子考点"])
@@ -263,7 +264,21 @@ async def list_task_documents(
             .order_by(SourceDocument.created_at.desc())
         )
     ).all()
-    return success([await source_document_out(row) for row in rows])
+    parse_task_service = DocumentParseTaskService()
+    payload = []
+    for row in rows:
+        item = await source_document_out(row)
+        active_parse_task = await parse_task_service.get_active_parse_task(
+            db,
+            tenant_id=user.tenant_id,
+            document_id=row.id,
+        )
+        if active_parse_task is not None:
+            active_payload = parse_task_out(active_parse_task)
+            item["active_parse_task"] = active_payload
+            item["activeParseTask"] = active_payload
+        payload.append(item)
+    return success(payload)
 
 
 @router.get("/{task_id}/documents/{document_id}")

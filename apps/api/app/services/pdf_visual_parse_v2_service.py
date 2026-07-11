@@ -44,6 +44,10 @@ def _error_text(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+class VisualParseCancelled(RuntimeError):
+    """Raised when a PDF Visual Parse V2 task has been cancelled by the user."""
+
+
 class PdfVisualParseV2Service:
     def __init__(self) -> None:
         self.renderer = PdfPageRenderService()
@@ -65,6 +69,7 @@ class PdfVisualParseV2Service:
         parse_task_service: Any | None = None,
     ) -> dict[str, Any]:
         started_at = datetime.now(UTC)
+        await self._ensure_not_cancelled(db, parse_task, parse_task_service)
         await self._update_parse_task(
             db,
             parse_task,
@@ -85,6 +90,7 @@ class PdfVisualParseV2Service:
         if force_reparse:
             await self.clear_v2_outputs(db, document.id)
 
+        await self._ensure_not_cancelled(db, parse_task, parse_task_service)
         embedded_image_stats = await self._extract_embedded_images(
             db,
             task=task,
@@ -127,10 +133,11 @@ class PdfVisualParseV2Service:
         visual_blocks: list[DocumentVisualBlock] = []
         knowledge_blocks: list[DocumentKnowledgeBlock] = []
         if enable_visual:
+            await self._ensure_not_cancelled(db, parse_task, parse_task_service)
             task = await self._get_task(db, task.id, task.tenant_id)
             document = await self._get_document(db, document.id, document.tenant_id)
             if parse_task is not None:
-                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
             task.stage = "visual_v2_understanding"
             task.progress = 55
             await db.flush()
@@ -151,9 +158,11 @@ class PdfVisualParseV2Service:
             succeeded_pages: list[int] = []
             failed_pages: list[int] = []
             for page_index, page in enumerate(pages, start=1):
+                await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                 page = await self._get_page(db, page.id, page.tenant_id)
                 if parse_task is not None:
-                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+                await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                 await self._update_page_status(
                     db,
                     parse_task,
@@ -221,6 +230,8 @@ class PdfVisualParseV2Service:
                             parse_task=parse_task,
                             parse_task_service=parse_task_service,
                         )
+                    except VisualParseCancelled:
+                        raise
                     except (ProviderResponseError, ValueError) as exc:
                         page_blocks = [
                             self.understanding.failure_block(
@@ -235,7 +246,8 @@ class PdfVisualParseV2Service:
                     task = await self._get_task(db, task.id, task.tenant_id)
                     document = await self._get_document(db, document.id, document.tenant_id)
                     if parse_task is not None:
-                        parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                        parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+                    await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                     db.add_all(page_blocks)
                     await db.flush()
                     await db.commit()
@@ -245,7 +257,8 @@ class PdfVisualParseV2Service:
                         succeeded_pages.append(page_index)
                 visual_blocks.extend(page_blocks)
                 if parse_task is not None:
-                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+                await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                 page_failed = all(block.status == "FAILED" for block in page_blocks)
                 await self._update_page_status(
                     db,
@@ -272,7 +285,8 @@ class PdfVisualParseV2Service:
             task = await self._get_task(db, task.id, task.tenant_id)
             document = await self._get_document(db, document.id, document.tenant_id)
             if parse_task is not None:
-                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+            await self._ensure_not_cancelled(db, parse_task, parse_task_service)
             await self._update_parse_task(
                 db,
                 parse_task,
@@ -293,7 +307,8 @@ class PdfVisualParseV2Service:
             task = await self._get_task(db, task.id, task.tenant_id)
             document = await self._get_document(db, document.id, document.tenant_id)
             if parse_task is not None:
-                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+            await self._ensure_not_cancelled(db, parse_task, parse_task_service)
             task.stage = "visual_v2_knowledge_assembly"
             task.progress = 75
             await self._update_parse_task(
@@ -321,6 +336,7 @@ class PdfVisualParseV2Service:
                 blocks_by_page.setdefault(block.page_id, []).append(block)
             page_block_groups = list(blocks_by_page.values())
             for group_index, page_blocks in enumerate(page_block_groups, start=1):
+                await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                 page = pages_by_id.get(page_blocks[0].page_id)
                 existing_knowledge = (
                     await db.scalars(
@@ -344,7 +360,7 @@ class PdfVisualParseV2Service:
                 knowledge_blocks.extend(assembled)
                 await db.flush()
                 if parse_task is not None:
-                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
                 await self._update_parse_task(
                     db,
                     parse_task,
@@ -359,7 +375,8 @@ class PdfVisualParseV2Service:
 
         parse_stats = self._visual_parse_stats(visual_blocks)
         if parse_task is not None:
-            parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+            parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+        await self._ensure_not_cancelled(db, parse_task, parse_task_service)
         await self._update_parse_task(
             db,
             parse_task,
@@ -372,7 +389,8 @@ class PdfVisualParseV2Service:
         )
 
         if parse_task is not None:
-            parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+            parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+        await self._ensure_not_cancelled(db, parse_task, parse_task_service)
         await self._update_parse_task(
             db,
             parse_task,
@@ -609,7 +627,8 @@ class PdfVisualParseV2Service:
 
         for attempt in range(1, max_attempts + 1):
             if parse_task is not None:
-                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+            await self._ensure_not_cancelled(db, parse_task, parse_task_service)
             await self._update_page_status(
                 db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
                 processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
@@ -641,7 +660,8 @@ class PdfVisualParseV2Service:
                 self._page_attempts[page.id] = attempt
                 self._record_page_retry_metadata(blocks, attempt_history=attempt_history)
                 if parse_task is not None:
-                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+                await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                 await self._update_page_status(
                     db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
                     processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
@@ -649,6 +669,8 @@ class PdfVisualParseV2Service:
                     attempt=attempt, extra_metadata=self._attempt_history_metadata(attempt_history), commit=True,
                 )
                 return blocks
+            except VisualParseCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 - retry classification is the provider boundary
                 finished_at = datetime.now(UTC)
                 error_kind, error_metadata = self._classify_page_error(exc)
@@ -677,7 +699,8 @@ class PdfVisualParseV2Service:
                 else:
                     stage, message = "MODEL_OUTPUT_RETRYING", f"模型输出格式异常，{delay} 秒后自动重试"
                 if parse_task is not None:
-                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id)
+                    parse_task = await self._get_parse_task(db, parse_task.id, parse_task.tenant_id, refresh=True)
+                await self._ensure_not_cancelled(db, parse_task, parse_task_service)
                 await self._update_page_status(
                     db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
                     processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
@@ -689,7 +712,7 @@ class PdfVisualParseV2Service:
                     },
                     commit=True,
                 )
-                await asyncio.sleep(delay)
+                await self._sleep_with_cancellation(db, parse_task, parse_task_service, delay)
 
         raise ProviderResponseError("page parse retry loop exhausted")
 
@@ -860,7 +883,7 @@ class PdfVisualParseV2Service:
             raise RuntimeError("document page disappeared during visual parse v2")
         return page
 
-    async def _get_parse_task(self, db: AsyncSession, parse_task_id: str, tenant_id: str) -> Any:
+    async def _get_parse_task(self, db: AsyncSession, parse_task_id: str, tenant_id: str, *, refresh: bool = False) -> Any:
         from app.models.document_knowledge import DocumentParseTask
 
         parse_task = await db.scalar(
@@ -871,7 +894,55 @@ class PdfVisualParseV2Service:
         )
         if parse_task is None:
             raise RuntimeError("document parse task disappeared during visual parse v2")
+        if refresh:
+            await db.refresh(parse_task)
         return parse_task
+
+    async def _sleep_with_cancellation(
+        self,
+        db: AsyncSession,
+        parse_task: Any | None,
+        parse_task_service: Any | None,
+        delay: int | float,
+    ) -> None:
+        remaining = max(0.0, float(delay))
+        while remaining > 0:
+            step = min(1.0, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
+            await self._ensure_not_cancelled(db, parse_task, parse_task_service)
+
+    async def _ensure_not_cancelled(
+        self,
+        db: AsyncSession,
+        parse_task: Any | None,
+        parse_task_service: Any | None,
+    ) -> None:
+        if parse_task is None:
+            return
+        await db.refresh(parse_task)
+        metadata = json_loads(parse_task.metadata_json, {})
+        if parse_task.status != "CANCELLED" and not metadata.get("cancel_requested") and not metadata.get("cancelRequested"):
+            return
+        if parse_task_service is not None:
+            await parse_task_service.update_progress(
+                db,
+                parse_task,
+                stage="CANCELLED",
+                status="CANCELLED",
+                progress_percent=parse_task.progress_percent,
+                processed_pages=parse_task.processed_pages,
+                message="已请求停止视觉解析，当前模型请求结束后会退出",
+                error_message=parse_task.error_message or "USER_CANCELLED",
+                metadata={
+                    "cancel_requested": True,
+                    "cancelRequested": True,
+                    "error_code": "USER_CANCELLED",
+                    "status_message": "已请求停止视觉解析，当前模型请求结束后会退出",
+                },
+                commit=True,
+            )
+        raise VisualParseCancelled("USER_CANCELLED")
 
     @staticmethod
     def _page_weighted_progress(start: int, end: int, processed_pages: int, total_pages: int) -> int:
@@ -943,6 +1014,10 @@ class PdfVisualParseV2Service:
     ) -> None:
         if parse_task is None or parse_task_service is None:
             return
+        await db.refresh(parse_task)
+        metadata_snapshot = json_loads(parse_task.metadata_json, {})
+        if parse_task.status == "CANCELLED" or metadata_snapshot.get("cancel_requested") or metadata_snapshot.get("cancelRequested"):
+            raise VisualParseCancelled("USER_CANCELLED")
         await parse_task_service.update_progress(
             db,
             parse_task,

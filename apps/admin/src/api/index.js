@@ -54,6 +54,7 @@ export const listQuestionGenerationTaskDocumentPages = (taskId, documentId) => r
 export const getQuestionGenerationTaskDocumentPage = (taskId, documentId, pageId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages/${pageId}`)
 export const parseSourceDocumentV2 = (documentId, data = {}) => request.post(`/source-documents/${documentId}/parse-v2`, data)
 export const getSourceDocumentParseTask = (taskId) => request.get(`/source-documents/parse-tasks/${taskId}`)
+export const cancelSourceDocumentParseTask = (taskId) => request.post(`/source-documents/parse-tasks/${taskId}/cancel`)
 export const extractSourceDocumentImageAssets = (documentId, data = {}) => request.post(`/source-documents/${documentId}/image-assets/extract`, data, { timeout: 120000 })
 export const listSourceDocumentImageAssets = (documentId, params) => request.get(`/source-documents/${documentId}/image-assets`, { params })
 export const runSourceDocumentImageKnowledgeBinding = (documentId, data = {}) => request.post(`/source-documents/${documentId}/image-knowledge-bindings/run`, data, { timeout: 180000 })

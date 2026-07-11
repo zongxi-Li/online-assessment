@@ -136,6 +136,16 @@
                 </el-select>
                 <el-button type="primary" :icon="DataAnalysis" :disabled="!selectedDocument" :loading="parsingDocumentId === selectedDocument?.id" @click="parseSelectedDocument">视觉解析 V2</el-button>
                 <el-button :icon="Refresh" :disabled="!selectedDocument" @click="loadVisualResults">刷新解析结果</el-button>
+                <el-button
+                  v-if="isParseTaskRunning"
+                  type="danger"
+                  plain
+                  :icon="CircleClose"
+                  :loading="cancellingParseTask"
+                  @click="cancelVisualParseTask"
+                >
+                  停止解析
+                </el-button>
               </div>
               <div v-if="visualParseTask" class="parse-progress-card">
                 <div class="parse-progress-head">
@@ -156,6 +166,14 @@
                   :closable="false"
                   show-icon
                   :title="visualParseTask.errorMessage || visualParseTask.error_message || '部分页面解析失败，知识块可能不完整'"
+                />
+                <el-alert
+                  v-if="isParseTaskCancelRequested"
+                  class="parse-error"
+                  type="warning"
+                  :closable="false"
+                  show-icon
+                  title="已请求停止视觉解析；如果当前正在等待模型响应，会在当前请求结束后退出。"
                 />
               </div>
               <el-row :gutter="12">
@@ -536,7 +554,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { DataAnalysis, MagicStick, Picture, Plus, Refresh, Upload } from '@element-plus/icons-vue'
+import { CircleClose, DataAnalysis, MagicStick, Picture, Plus, Refresh, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   approveQuestionGenerationTaskCandidate,
@@ -546,6 +564,7 @@ import {
   batchDisableKnowledgeBlocks,
   batchPublishQuestionGenerationTaskCandidates,
   batchRejectQuestionGenerationTaskCandidates,
+  cancelSourceDocumentParseTask,
   cleanKnowledgeBlocks,
   confirmSourceDocumentImageKnowledgeBinding,
   createPaperVersion,
@@ -586,6 +605,7 @@ const cleaningKnowledge = ref(false)
 const generatingCandidates = ref(false)
 const reviewingImageBindings = ref(false)
 const normalizingQuestionStems = ref(false)
+const cancellingParseTask = ref(false)
 const parsingDocumentId = ref('')
 const uploadingDocument = ref(false)
 const attachingDocument = ref(false)
@@ -785,6 +805,10 @@ const parseTaskProgressPercent = computed(() => Number(visualParseTask.value?.pr
 const parseTaskTotalPages = computed(() => Number(visualParseTask.value?.totalPages ?? visualParseTask.value?.total_pages ?? 0))
 const parseTaskProcessedPages = computed(() => Number(visualParseTask.value?.processedPages ?? visualParseTask.value?.processed_pages ?? 0))
 const parseTaskMetadata = computed(() => visualParseTask.value?.metadata || {})
+const isParseTaskRunning = computed(() => ['PENDING', 'RUNNING'].includes(visualParseTask.value?.status))
+const isParseTaskCancelRequested = computed(() =>
+  Boolean(parseTaskMetadata.value.cancel_requested || parseTaskMetadata.value.cancelRequested || visualParseTask.value?.status === 'CANCELLED'),
+)
 const parseTaskCurrentPage = computed(() => Number(parseTaskMetadata.value.current_page ?? parseTaskProcessedPages.value))
 const parseTaskCurrentAttempt = computed(() => Number(parseTaskMetadata.value.current_attempt ?? 1))
 const parseTaskMaxAttempts = computed(() => Number(parseTaskMetadata.value.max_attempts ?? 1))
@@ -798,6 +822,7 @@ const parseProgressStatus = computed(() => {
   if (visualParseTask.value?.status === 'FAILED') return 'exception'
   if (visualParseTask.value?.status === 'SUCCEEDED') return 'success'
   if (visualParseTask.value?.status === 'PARTIAL_SUCCEEDED') return 'warning'
+  if (visualParseTask.value?.status === 'CANCELLED') return 'warning'
   return undefined
 })
 const selectedVisualBlockStyle = computed(() => {
@@ -1074,7 +1099,7 @@ function validationStatusTag(status) {
 function parseTaskStatusTag(status) {
   if (status === 'SUCCEEDED') return 'success'
   if (status === 'FAILED') return 'danger'
-  if (status === 'PARTIAL_SUCCEEDED') return 'warning'
+  if (status === 'PARTIAL_SUCCEEDED' || status === 'CANCELLED') return 'warning'
   if (status === 'RUNNING') return 'primary'
   return 'info'
 }
@@ -1189,8 +1214,25 @@ async function loadDocuments() {
   try {
     const res = await listQuestionGenerationTaskDocuments(selectedTask.value.id)
     taskDocuments.value = res.data || []
+    syncVisualParseTaskFromSelectedDocument()
   } finally {
     loadingDocuments.value = false
+  }
+}
+
+function syncVisualParseTaskFromSelectedDocument() {
+  if (!selectedDocument.value) {
+    visualParseTask.value = null
+    return
+  }
+  const activeTask = selectedDocument.value.activeParseTask || selectedDocument.value.active_parse_task
+  if (activeTask) {
+    visualParseTask.value = activeTask
+    return
+  }
+  const taskDocumentId = visualParseTask.value?.documentId || visualParseTask.value?.document_id
+  if (taskDocumentId && taskDocumentId !== selectedDocument.value.id) {
+    visualParseTask.value = null
   }
 }
 
@@ -1297,12 +1339,14 @@ function selectDocument(row) {
   selectedDocumentId.value = row.id
   selectedVisualPageNumber.value = null
   selectedVisualBlock.value = null
+  syncVisualParseTaskFromSelectedDocument()
   loadVisualResults()
 }
 
 function onDocumentIdChange() {
   selectedVisualPageNumber.value = null
   selectedVisualBlock.value = null
+  syncVisualParseTaskFromSelectedDocument()
   loadVisualResults()
 }
 
@@ -1333,6 +1377,30 @@ async function parseSelectedDocument() {
   }
 }
 
+async function cancelVisualParseTask() {
+  const taskId = visualParseTask.value?.taskId || visualParseTask.value?.task_id || visualParseTask.value?.id
+  if (!taskId) {
+    ElMessage.warning('当前没有可停止的解析任务')
+    return
+  }
+  await ElMessageBox.confirm(
+    '停止后不会继续解析后续页面；如果当前正在等待模型响应，会在当前请求结束后退出。确定停止？',
+    '停止视觉解析',
+    { type: 'warning' },
+  )
+  cancellingParseTask.value = true
+  try {
+    const res = await cancelSourceDocumentParseTask(taskId)
+    visualParseTask.value = res.data
+    parsingDocumentId.value = ''
+    ElMessage.warning('已请求停止视觉解析')
+    await loadDocuments()
+    await loadVisualResults()
+  } finally {
+    cancellingParseTask.value = false
+  }
+}
+
 async function pollParseTask(taskId) {
   if (!taskId) return
   const deadline = Date.now() + 21 * 60 * 1000
@@ -1346,7 +1414,13 @@ async function pollParseTask(taskId) {
       await loadVisualResults()
       return
     }
-    if (['FAILED', 'CANCELLED'].includes(res.data.status)) {
+    if (res.data.status === 'CANCELLED') {
+      ElMessage.warning(res.data.message || '视觉解析已停止')
+      await loadDocuments()
+      await loadVisualResults()
+      return
+    }
+    if (res.data.status === 'FAILED') {
       ElMessage.error(res.data.errorMessage || res.data.error_message || '解析失败')
       return
     }
