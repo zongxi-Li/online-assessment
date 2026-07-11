@@ -35,6 +35,7 @@ from app.services.candidate_generation_service import (
     recalculate_generation_task_counts,
 )
 from app.services.question_image_evidence_service import question_image_evidence_service
+from app.services.question_text_normalization import normalize_public_question_stem
 from app.services.storage_service import presigned_get_object, remove_object
 
 BLOCKING_DUPLICATE_LEVELS = {"EXACT_DUPLICATE", "NEAR_DUPLICATE"}
@@ -655,6 +656,12 @@ class CandidateReviewService:
         allow_possible_duplicate: bool = True,
     ) -> GeneratedQuestionCandidate:
         self._ensure_approvable(candidate)
+        normalized_stem = normalize_public_question_stem(candidate.stem)
+        if normalized_stem != candidate.stem:
+            candidate.stem = normalized_stem
+            candidate.content_hash = compute_candidate_content_hash(candidate)
+            candidate.validated_content_hash = candidate.content_hash
+            candidate.duplicate_check_result = "{}"
         duplicate = await QuestionDuplicateDetectionService().check(db, candidate)
         if duplicate["maxLevel"] in BLOCKING_DUPLICATE_LEVELS:
             raise HTTPException(status_code=409, detail="存在阻塞级重复题")

@@ -140,7 +140,7 @@ class MockQuestionGenerationProvider:
                     option_count=4,
                     options=options,
                     correct_option_key="A",
-                    explanation=f"来源知识块要求：{block.standard or block.source_text}",
+                    explanation=f"依据检验标准：{block.standard or block.source_text}",
                     source_knowledge_block_ids=[block.id],
                     quality_score=0.82,
                     risk_flags=[],
@@ -249,12 +249,14 @@ class DeepSeekQuestionGenerationProvider:
         return (
             "Generate four-option single-choice candidate questions from CONFIRMED knowledge blocks only.\n"
             "Do not read or infer from the original PDF. Use only the provided knowledge block JSON.\n"
+            "Write every question as a standalone exam question. Never mention knowledge blocks, source materials, "
+            "provided information, or phrases such as '根据知识块' in question_text.\n"
             f"option_count must be {option_count}. Output JSON only using this schema:\n"
             "{\"questions\":[{\"question_text\":\"A28产品剪口部位成品检视时，下列哪项符合检验要求？\","
             "\"question_type\":\"single_choice\",\"option_count\":4,"
             "\"options\":[{\"key\":\"A\",\"text\":\"剪口无散口，边位平整\"},{\"key\":\"B\",\"text\":\"剪口边位保持线迹完整\"},"
             "{\"key\":\"C\",\"text\":\"剪口表面保持洁净\"},{\"key\":\"D\",\"text\":\"剪口位置保持正确\"}],"
-            "\"correct_option_key\":\"A\",\"explanation\":\"来源知识块要求剪口部位成品检视时应无散口，边位平整。\","
+            "\"correct_option_key\":\"A\",\"explanation\":\"依据检验标准，剪口部位成品检视时应无散口，边位平整。\","
             "\"source_knowledge_block_ids\":[\"kb_001\"],\"quality_score\":0.86,\"risk_flags\":[]}]}\n"
             "Avoid weak reverse distractors such as allowing loose thread, broken thread, scatter opening, or ignoring checks.\n"
             f"Knowledge blocks:\n{json.dumps(items, ensure_ascii=False)}"

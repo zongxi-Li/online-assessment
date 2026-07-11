@@ -17,6 +17,7 @@ from app.models.document_knowledge import DocumentKnowledgeBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
 from app.services.model_providers.base import GeneratedQuestionDraft, ProviderResponseError
 from app.services.model_providers.provider_factory import create_question_generation_provider
+from app.services.question_text_normalization import normalize_public_question_stem
 
 PROMPT_VERSION = "knowledge-block-candidate-v2"
 VALIDATOR_VERSION = "knowledge-block-validator-v2"
@@ -439,7 +440,7 @@ class KnowledgeBlockCandidateGenerationService:
         ]
         return {
             "questionType": "SINGLE_CHOICE",
-            "stem": draft.question_text,
+            "stem": normalize_public_question_stem(draft.question_text),
             "optionCount": draft.option_count,
             "options": options,
             "correctAnswers": [correct_key],

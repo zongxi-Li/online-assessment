@@ -69,6 +69,7 @@ from app.services.question_service import (
     get_question_options,
     parse_json_value,
 )
+from app.services.question_stem_maintenance_service import QuestionStemMaintenanceService
 
 router = APIRouter(tags=["题库与出题"], dependencies=[Depends(require_admin_role)])
 logger = logging.getLogger(__name__)
@@ -647,6 +648,17 @@ async def get_generation_task(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     return success(generation_task_to_out(await get_scoped_generation_task(db, user, task_id)))
+
+
+@router.post("/question-generation-tasks/{task_id}/normalize-question-stems")
+async def normalize_generation_task_question_stems(
+    task_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.edit"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    return success(await QuestionStemMaintenanceService().normalize_task_stems(db, task, user))
 
 
 @router.delete("/question-generation-tasks/{task_id}")

@@ -284,6 +284,12 @@
                 <el-tag v-if="pendingImageReferences.length" type="warning" effect="plain">
                   待确认图片绑定 {{ pendingImageReferences.length }}
                 </el-tag>
+                <el-button
+                  v-if="metaStemCandidateRows.length"
+                  :icon="MagicStick"
+                  :loading="normalizingQuestionStems"
+                  @click="normalizeExistingQuestionStems"
+                >规范题干表述 {{ metaStemCandidateRows.length }}</el-button>
                 <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">批准选中 {{ selectedApprovableCandidates.length || '' }}</el-button>
                 <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
                 <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">驳回选中 {{ selectedRejectableCandidates.length || '' }}</el-button>
@@ -432,8 +438,11 @@
                     <div class="dispatch-mode-help">图片题仍复用四选单选判分，仅题干必须结合图片作答。</div>
                   </el-form-item>
                   <div class="form-grid">
-                    <el-form-item label="题量">
-                      <el-input-number v-model="dispatchForm.questionCount" :min="1" :max="availablePaperQuestionCount || 1" />
+                    <el-form-item v-if="dispatchForm.questionMode !== 'image'" label="普通题数量">
+                      <el-input-number v-model="dispatchForm.textQuestionCount" :min="0" :max="publishedTextCount" />
+                    </el-form-item>
+                    <el-form-item v-if="dispatchForm.questionMode !== 'text'" label="图片题数量">
+                      <el-input-number v-model="dispatchForm.imageQuestionCount" :min="0" :max="publishedImageCount" />
                     </el-form-item>
                     <el-form-item label="每题分值"><el-input-number v-model="dispatchForm.scorePerQuestion" :min="0.5" :step="0.5" /></el-form-item>
                     <el-form-item label="合格分"><el-input-number v-model="dispatchForm.passingScore" :min="0" :max="dispatchTotalScore || 10000" /></el-form-item>
@@ -527,6 +536,7 @@ import {
   listTrainingDocuments,
   listWorkers,
   listWorkshops,
+  normalizeQuestionGenerationTaskStems,
   parseSourceDocumentV2,
   publishQuestionGenerationTaskCandidate,
   repairQuestionGenerationTaskCandidate,
@@ -546,6 +556,7 @@ const extractingImageAssets = ref(false)
 const cleaningKnowledge = ref(false)
 const generatingCandidates = ref(false)
 const reviewingImageBindings = ref(false)
+const normalizingQuestionStems = ref(false)
 const parsingDocumentId = ref('')
 const uploadingDocument = ref(false)
 const attachingDocument = ref(false)
@@ -583,7 +594,8 @@ const dispatchForm = reactive({
   workshopId: '',
   questionType: 'single_choice',
   questionMode: 'all',
-  questionCount: 20,
+  textQuestionCount: 0,
+  imageQuestionCount: 0,
   scorePerQuestion: 5,
   passingScore: 60,
   shuffleQuestions: false,
@@ -637,6 +649,7 @@ const effectiveCandidateRows = computed(() => {
   }
   return [...rowsBySource.values()]
 })
+const metaStemCandidateRows = computed(() => candidates.value.filter(item => hasMetaStemWording(item.stem)))
 const coveredTextCandidateBlockIds = computed(() => {
   const ids = new Set()
   for (const row of effectiveCandidateRows.value) {
@@ -699,23 +712,31 @@ const publishedCandidateRows = computed(() => {
   })
 })
 const publishedCount = computed(() => publishedCandidateRows.value.length)
-const publishedImageCount = computed(() => publishedCandidateRows.value.filter(isImageToTextCandidate).length)
-const publishedTextCount = computed(() => publishedCandidateRows.value.filter(item => !isImageToTextCandidate(item)).length)
+const paperTypeCandidateRows = computed(() =>
+  publishedCandidateRows.value.filter(item => normalizeQuestionType(item.question_type) === dispatchForm.questionType),
+)
+const publishedImageRows = computed(() => paperTypeCandidateRows.value.filter(isImageToTextCandidate))
+const publishedTextRows = computed(() => paperTypeCandidateRows.value.filter(item => !isImageToTextCandidate(item)))
+const publishedImageCount = computed(() => publishedImageRows.value.length)
+const publishedTextCount = computed(() => publishedTextRows.value.length)
 const selectedApprovableCandidates = computed(() =>
   selectedCandidateRows.value.filter(item => item.status === 'PENDING_REVIEW' && item.validation_status === 'PASSED'),
 )
 const selectedPublishableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status === 'APPROVED'))
 const selectedRejectableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status !== 'PUBLISHED'))
-const paperScopeCandidateRows = computed(() => publishedCandidateRows.value.filter(item => {
-  if (normalizeQuestionType(item.question_type) !== dispatchForm.questionType) return false
-  if (dispatchForm.questionMode === 'image') return isImageToTextCandidate(item)
-  if (dispatchForm.questionMode === 'text') return !isImageToTextCandidate(item)
-  return true
-}))
+const paperScopeCandidateRows = computed(() => {
+  if (dispatchForm.questionMode === 'image') return publishedImageRows.value
+  if (dispatchForm.questionMode === 'text') return publishedTextRows.value
+  return paperTypeCandidateRows.value
+})
 const availablePaperQuestionCount = computed(() => paperScopeCandidateRows.value.length)
-const paperQuestionRows = computed(() =>
-  paperScopeCandidateRows.value.slice(0, Number(dispatchForm.questionCount) || 0),
-)
+const paperQuestionRows = computed(() => {
+  const textRows = publishedTextRows.value.slice(0, Number(dispatchForm.textQuestionCount) || 0)
+  const imageRows = publishedImageRows.value.slice(0, Number(dispatchForm.imageQuestionCount) || 0)
+  if (dispatchForm.questionMode === 'image') return imageRows
+  if (dispatchForm.questionMode === 'text') return textRows
+  return [...textRows, ...imageRows]
+})
 const paperQuestionScopeText = computed(() => ({ all: '混合单选题', image: '图片单选题', text: '普通文字题' }[dispatchForm.questionMode] || '混合单选题'))
 const dispatchTotalScore = computed(() =>
   Number((paperQuestionRows.value.length * (Number(dispatchForm.scorePerQuestion) || 0)).toFixed(2)),
@@ -838,6 +859,10 @@ function qualityTag(status) {
 function issueText(row) {
   const issues = row.quality_issues || []
   return issues.length ? issues.map(item => item.message || item.code).join('；') : '-'
+}
+
+function hasMetaStemWording(stem) {
+  return /^\s*(?:请)?(?:根据|基于)\s*(?:上述|以上|所给|给定|以下)?\s*(?:知识块|资料|材料|信息|内容)/i.test(String(stem || ''))
 }
 
 function relatedImages(row) {
@@ -1058,7 +1083,8 @@ function initDispatchDefaults() {
   dispatchForm.workshopId = selectedTask.value?.workshop_id || workshops.value[0]?.id || ''
   dispatchForm.questionType = 'single_choice'
   dispatchForm.questionMode = 'all'
-  dispatchForm.questionCount = Math.max(1, Math.min(20, publishedCandidateRows.value.length || 20))
+  dispatchForm.textQuestionCount = Math.min(20, publishedTextCount.value)
+  dispatchForm.imageQuestionCount = Math.min(20, publishedImageCount.value)
   dispatchForm.passingScore = Math.ceil(dispatchTotalScore.value * 0.6)
 }
 
@@ -1402,6 +1428,26 @@ async function generateCandidatesFromBlocks() {
   }
 }
 
+async function normalizeExistingQuestionStems() {
+  if (!selectedTask.value || !metaStemCandidateRows.value.length) return
+  await ElMessageBox.confirm(
+    `将清理 ${metaStemCandidateRows.value.length} 道候选题中的“根据知识块/资料”等内部过程表述，并同步已入库题目、题目版本和现有试卷快照。答案、选项和来源证据不会改变。`,
+    '规范题干表述',
+    { type: 'warning' },
+  )
+  normalizingQuestionStems.value = true
+  try {
+    const res = await normalizeQuestionGenerationTaskStems(selectedTask.value.id)
+    const data = res.data || {}
+    ElMessage.success(
+      `已规范候选题 ${data.normalizedCandidateCount || 0} 道、正式题 ${data.normalizedQuestionCount || 0} 道、试卷快照 ${data.normalizedPaperSnapshotCount || 0} 条。`,
+    )
+    await loadCandidates()
+  } finally {
+    normalizingQuestionStems.value = false
+  }
+}
+
 async function generateImageCandidatesFromBindings() {
   if (!imageCandidateReferences.value.length && pendingImageReferences.value.length) {
     await confirmPendingImageBindings()
@@ -1529,6 +1575,8 @@ async function createPaperDraft() {
         generation_task_id: selectedTask.value.id,
         question_type: dispatchForm.questionType,
         question_mode: dispatchForm.questionMode,
+        text_question_count: dispatchForm.textQuestionCount,
+        image_question_count: dispatchForm.imageQuestionCount,
         shuffle_questions: dispatchForm.shuffleQuestions,
         shuffle_options: dispatchForm.shuffleOptions,
       },
@@ -1573,20 +1621,12 @@ watch(() => route.query.taskId, value => {
   }
 })
 
-function resetDispatchQuantityForScope() {
-  const count = availablePaperQuestionCount.value
-  dispatchForm.questionCount = count > 0 ? Math.min(20, count) : 1
-  dispatchForm.passingScore = Math.ceil(dispatchTotalScore.value * 0.6)
-}
+watch([publishedTextCount, publishedImageCount], ([textCount, imageCount], [previousText, previousImage]) => {
+  if (!previousText || dispatchForm.textQuestionCount > textCount) dispatchForm.textQuestionCount = Math.min(20, textCount)
+  if (!previousImage || dispatchForm.imageQuestionCount > imageCount) dispatchForm.imageQuestionCount = Math.min(20, imageCount)
+})
 
-watch(() => dispatchForm.questionMode, resetDispatchQuantityForScope)
-
-watch(availablePaperQuestionCount, (count, previousCount) => {
-  if (count <= 0) {
-    dispatchForm.questionCount = 1
-  } else if (!previousCount || Number(dispatchForm.questionCount) > count) {
-    dispatchForm.questionCount = Math.min(20, count)
-  }
+watch([() => dispatchForm.questionMode, () => paperQuestionRows.value.length], () => {
   dispatchForm.passingScore = Math.min(dispatchForm.passingScore, dispatchTotalScore.value)
 })
 
