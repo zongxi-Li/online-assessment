@@ -1,5 +1,24 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 混合组卷数量与题干对外表述修复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - 混合组卷此前只有一个总题量，无法表达“普通文字题 N 道、图片题 M 道”，只能按当前候选顺序截取。
+  - 模型提示词允许生成“根据知识块”等内部流水线表述，并且历史候选题发布后已复制到正式题、题目版本和试卷快照，单纯修改页面显示会造成多处数据不一致。
+- Scope:
+  - 混合、图片、文字三种组卷模式分别使用普通题数量和图片题数量；实际预览与提交题目严格按两个数量组合。
+  - 新生成题目在 provider 提示词和候选入库边界同时禁止/清理“根据知识块、基于资料”等内部过程措辞。
+  - 候选题批准前再次规范题干，防止旧待审题继续带内部措辞入库。
+  - 工作台增加显式“规范题干表述”操作，在用户确认后同步候选题、正式题、题目版本和既有试卷快照，保留答案、选项和来源证据，并写审计日志。
+- Verification:
+  - `pytest -q apps/api/tests/test_question_stem_normalization.py`: PASS, 6 passed.
+  - 组合回归：15 passed, 1 skipped, 3 failed；失败均为旧 PDF 夹具调用真实豆包后无 PASS/WARNING 知识块，与本次逻辑无关，真实日志已保留。
+  - targeted Ruff and compileall: PASS.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue; provider-dependent legacy fixture failures are recorded as environment verification evidence, not marked passed.
+- Commit: `41ae314 fix: separate paper counts and normalize question stems`.
+
 ## 2026-07-11 图片题重复调用提示与前端路由恢复
 - Status: COMPLETED
 - Migration: none.

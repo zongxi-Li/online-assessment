@@ -1,5 +1,15 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-11 混合组卷数量与题干表述增量验收
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| MIX-STEM-01 | 混合组卷可分别选择普通题和图片题数量 | PASS | `ReviewWorkbench.vue` 独立数量控件及 `paperQuestionRows` 组合逻辑；管理端生产构建通过 |
+| MIX-STEM-02 | 新生成候选题不暴露“根据知识块”等内部措辞 | PASS | provider 提示词约束、`normalize_public_question_stem()` 生成边界清理；参数化测试通过 |
+| MIX-STEM-03 | 旧待审候选题批准时自动规范题干 | PASS | `CandidateReviewService.approve()` 防御性清理；审批集成测试通过 |
+| MIX-STEM-04 | 已有题可显式同步候选、正式题、版本和试卷快照 | PASS | `POST /question-generation-tasks/{task_id}/normalize-question-stems`；端到端同步测试通过 |
+| MIX-STEM-05 | 清理不改变答案、选项和来源证据且可审计 | PASS | 维护服务仅更新 stem/hash/snapshot stem，写入 `normalize_question_stems` 审计日志 |
+
 使用说明：
 
 - 每个阶段结束时更新“结果”和“证据”。
