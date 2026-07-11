@@ -62,7 +62,7 @@
           </template>
         </el-table-column>
         <el-table-column label="题型" width="130" class-name="mobile-hidden" label-class-name="mobile-hidden">
-          <template #default="{ row }"><el-tag effect="plain">{{ questionTypeLabel(row.question_type) }}</el-tag></template>
+          <template #default="{ row }"><el-tag effect="plain">{{ questionDisplayTypeLabel(row) }}</el-tag></template>
         </el-table-column>
         <el-table-column label="来源" min-width="230" class-name="mobile-hidden" label-class-name="mobile-hidden">
           <template #default="{ row }">
@@ -94,7 +94,7 @@
       <div v-loading="loading" class="mobile-list">
         <article v-for="row in tableData" :key="row.id" class="question-card">
           <div class="card-top">
-            <el-tag effect="plain" size="small">{{ questionTypeLabel(row.question_type) }}</el-tag>
+            <el-tag effect="plain" size="small">{{ questionDisplayTypeLabel(row) }}</el-tag>
             <el-tag :type="statusType(row.status)" size="small">{{ displayLabel(row.status) }}</el-tag>
           </div>
           <QuestionImagePreview :question="row" compact />
@@ -131,7 +131,7 @@ import { Edit, MagicStick, MoreFilled, Plus, Refresh, Search } from '@element-pl
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { approveQuestion, deleteQuestion, disableQuestion, listQuestions, listTrainingDocuments, listWorkshops, rejectQuestion, submitReview } from '@/api'
 import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
-import { displayLabel, questionTypeLabel } from '@/utils/display'
+import { displayLabel, isImageToTextQuestion, questionDisplayTypeLabel } from '@/utils/display'
 import { useUserStore } from '@/stores/user'
 
 const userStore = useUserStore()
@@ -141,7 +141,9 @@ const tableData = ref([])
 const workshops = ref([])
 const documents = ref([])
 const typeOptions = [
-  { label: '单项选择题', value: 'single_choice' },
+  { label: '全部单选题', value: 'single_choice' },
+  { label: '普通单选题', value: 'text_single_choice' },
+  { label: '图片单选题', value: 'image_single_choice' },
   { label: '多项选择题', value: 'multiple_choice' },
   { label: '判断题', value: 'true_false' },
   { label: '填空题', value: 'fill_blank' },
@@ -151,6 +153,10 @@ const typeOptions = [
 const search = reactive({ workshop_id: '', source_document_id: '', question_type: '', source_kind: '', status: '', keyword: '' })
 const pagination = reactive({ page: 1, page_size: 10, total: 0 })
 const availableDocuments = computed(() => documents.value.filter(item => !search.workshop_id || item.workshop_id === search.workshop_id))
+const apiQuestionType = computed(() => {
+  if (['image_single_choice', 'text_single_choice'].includes(search.question_type)) return 'single_choice'
+  return search.question_type || undefined
+})
 const documentName = id => documents.value.find(item => item.id === id)?.title || (id ? '资料已归档' : '手工题目')
 const sourceMeta = row => {
   const kind = row.is_ai_generated || row.source === 'ai' ? '智能生成' : '手工创建'
@@ -179,12 +185,17 @@ async function loadData() {
       training_only: true,
       workshop_id: search.workshop_id || undefined,
       source_document_id: search.source_document_id || undefined,
-      question_type: search.question_type || undefined,
+      question_type: apiQuestionType.value,
       source_kind: search.source_kind || undefined,
       status: search.status || undefined,
       keyword: search.keyword || undefined,
     })
-    tableData.value = res.data.items || []
+    const rows = res.data.items || []
+    tableData.value = rows.filter(row => {
+      if (search.question_type === 'image_single_choice') return isImageToTextQuestion(row)
+      if (search.question_type === 'text_single_choice') return row.question_type === 'single_choice' && !isImageToTextQuestion(row)
+      return true
+    })
     pagination.total = res.data.total || 0
   } finally {
     loading.value = false

@@ -285,7 +285,6 @@ async function loadQuestionBank() {
       page_size: 100,
       training_only: true,
       workshop_id: paper.workshop_id || undefined,
-      status: 'published',
       question_type: apiQuestionType.value,
       keyword: questionSearch.keyword || undefined,
     })

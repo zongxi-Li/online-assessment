@@ -504,6 +504,62 @@ async def test_add_published_question_to_draft_paper(auth_client):
     assert locked.status_code == 409
 
 
+@pytest.mark.asyncio
+async def test_add_draft_question_to_draft_paper(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "草稿组卷车间", "code": "DRAFT-PAPER"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+
+    first = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": "草稿卷已有题",
+            "answer": json.dumps({"value": True}),
+            "score": 5,
+        },
+    )
+    assert first.status_code == 200, first.text
+    first_id = first.json()["data"]["id"]
+
+    draft = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "single_choice",
+            "stem": "根据图片所示检验部位，下列哪项符合对应检验要求？",
+            "options": [{"key": "A", "text": "边位平整"}],
+            "answer": json.dumps({"selected_keys": ["A"]}),
+            "score": 5,
+        },
+    )
+    assert draft.status_code == 200, draft.text
+    draft_id = draft.json()["data"]["id"]
+    assert draft.json()["data"]["status"] == "draft"
+
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "name": "草稿题组卷",
+            "workshop_id": workshop_id,
+            "passing_score": 5,
+            "questions": [{"question_id": first_id, "score": 5, "sort_order": 1, "section_name": "true_false"}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+
+    added = await auth_client.post(
+        f"/api/paper-versions/{paper.json()['data']['id']}/questions",
+        json={"questions": [{"question_id": draft_id, "score": 5, "sort_order": 2, "section_name": "图片单选题"}]},
+    )
+    assert added.status_code == 200, added.text
+    data = added.json()["data"]
+    assert len(data["questions"]) == 2
+    assert data["questions"][1]["question_id"] == draft_id
+    assert data["questions"][1]["section_name"] == "图片单选题"
+
+
 def test_generated_question_rejects_duplicate_option_keys():
     chunk = DocumentChunk(
         document_id="document",

@@ -106,13 +106,12 @@ async def _load_questions_for_paper_items(
                 Question.id.in_(question_ids),
                 Question.tenant_id == user.tenant_id,
                 Question.deleted_at.is_(None),
-                func.lower(Question.status) == "published",
             )
         )
     ).scalars().all()
     by_id = {row.id: row for row in questions}
     if len(by_id) != len(question_ids):
-        raise HTTPException(status_code=400, detail="部分题目不存在或未发布")
+        raise HTTPException(status_code=400, detail="部分题目不存在")
     for question in by_id.values():
         ensure_workshop_access(user, question.workshop_id)
     return by_id

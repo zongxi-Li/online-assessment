@@ -124,6 +124,7 @@ export function isImageToTextQuestion(question) {
   if (!question || typeof question !== 'object') return false
   const preview = question.image_preview || question.imagePreview || {}
   const image = question.question_image || question.questionImage || {}
+  const stem = String(question.stem || '').trim()
   const mode = question.image_question_mode
     || question.imageQuestionMode
     || preview.image_question_mode
@@ -138,6 +139,10 @@ export function isImageToTextQuestion(question) {
       || preview.imageUrl
       || image.storage_key
       || image.storageKey,
+    )
+    || (
+      (question.question_type === 'single_choice' || question.questionType === 'single_choice')
+      && /^(根据图片|根据图示|看图|图片所示|图中|根据所示)/.test(stem)
     )
 }
 

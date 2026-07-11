@@ -7,8 +7,12 @@
   - 题库组卷和草稿追加弹窗将 IMAGE_TO_TEXT 正式题显示为“图片单选题”，普通 `single_choice` 显示为“单选题”。
   - 题型筛选新增“全部单选题 / 普通单选题 / 图片单选题”，前端按正式题动态图片字段过滤，不改变后端 `single_choice` 语义。
   - 试卷编辑左侧题目列表同步显示图片单选题标签。
+  - 题库选题弹窗不再强制只拉取已发布题；草稿试卷可从当前车间题库选择草稿图片题，后续仍走试卷提交审核/发布流程。
+  - 对缺少显式图片元数据但题干以“根据图片/看图”等开头的 `single_choice` 题目增加前端兜底识别，避免现场历史图片题仍显示为普通单选。
 - Verification:
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - targeted backend paper-picker regression: PASS, 2 passed.
+  - targeted Ruff: PASS.
 - Known issues: no new open issue.
 ## 2026-07-11 从当前题库人工选题组卷
 - Status: COMPLETED
