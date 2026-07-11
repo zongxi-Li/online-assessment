@@ -19,8 +19,11 @@
         <el-button v-if="editable" :icon="Plus" @click="openAddQuestionsDialog">
           从题库添加
         </el-button>
-        <el-button v-if="editable" type="primary" :icon="Check" :disabled="!selected" :loading="saving" @click="save">
-          保存
+        <el-button v-if="editable" :icon="Check" :disabled="!selected" :loading="savingQuestion" @click="saveQuestion">
+          保存当前题
+        </el-button>
+        <el-button v-if="editable" type="primary" :icon="Check" :loading="savingPaper" @click="savePaper">
+          保存试卷
         </el-button>
       </div>
     </header>
@@ -104,6 +107,18 @@
       </section>
 
       <aside class="source-panel">
+        <div class="panel-title">试卷设置</div>
+        <el-form label-position="top" :disabled="!editable" class="paper-settings">
+          <el-form-item label="试卷名称">
+            <el-input v-model="paperForm.name" placeholder="请输入试卷名称" />
+          </el-form-item>
+          <el-form-item label="合格分">
+            <el-input-number v-model="paperForm.passing_score" :min="0" :max="paper.total_score || 10000" :step="1" />
+          </el-form-item>
+          <el-form-item label="考试时长（分钟）">
+            <el-input-number v-model="paperForm.duration_minutes" :min="1" :max="1440" />
+          </el-form-item>
+        </el-form>
         <div class="panel-title">来源与答案设置</div>
         <dl>
           <dt>来源资料</dt><dd>{{ sourceDocumentName(selected.snapshot.source_document_id) }}</dd>
@@ -188,17 +203,20 @@ import {
   regeneratePaperQuestion,
   regeneratePaperType,
   updatePaperQuestion,
+  updatePaperVersion,
 } from '@/api'
 import { displayLabel, isImageToTextQuestion, questionDisplayTypeLabel } from '@/utils/display'
 import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute()
 const userStore = useUserStore()
-const paper = reactive({ name: '', status: '', questions: [] })
+const paper = reactive({ name: '', status: '', questions: [], total_score: 0, passing_score: 0, duration_minutes: 60 })
+const paperForm = reactive({ name: '', passing_score: 0, duration_minutes: 60 })
 const documents = ref([])
 const selected = ref(null)
 const loading = ref(false)
-const saving = ref(false)
+const savingQuestion = ref(false)
+const savingPaper = ref(false)
 const exporting = ref(false)
 const addQuestionsVisible = ref(false)
 const questionLoading = ref(false)
@@ -259,6 +277,11 @@ async function load(preferred) {
   try {
     const [paperRes, documentRes] = await Promise.all([getPaperVersion(route.params.id), listTrainingDocuments()])
     Object.assign(paper, paperRes.data)
+    Object.assign(paperForm, {
+      name: paper.name || '',
+      passing_score: paper.passing_score || 0,
+      duration_minutes: paper.duration_minutes || 60,
+    })
     documents.value = documentRes.data || []
     const item = paper.questions.find(x => x.id === (preferred || selected.value?.id)) || paper.questions[0]
     if (item) selectItem(item)
@@ -329,8 +352,9 @@ function addOption() {
 }
 
 
-async function save() {
-  saving.value = true
+async function saveQuestion({ silent = false } = {}) {
+  if (!selected.value) return
+  savingQuestion.value = true
   try {
     await updatePaperQuestion(paper.id, selected.value.id, {
       stem: editor.stem,
@@ -341,10 +365,34 @@ async function save() {
       score: editor.score,
       sort_order: editor.sort_order,
     })
-    ElMessage.success('题目已保存')
+    if (!silent) ElMessage.success('当前题已保存')
     await load(selected.value.id)
   } finally {
-    saving.value = false
+    savingQuestion.value = false
+  }
+}
+
+async function savePaper() {
+  if (!paperForm.name.trim()) return ElMessage.warning('请输入试卷名称')
+  if (paperForm.passing_score > Number(paper.total_score || 0)) return ElMessage.warning('合格分不能高于试卷总分')
+  const payload = {
+    name: paperForm.name.trim(),
+    passing_score: paperForm.passing_score,
+    duration_minutes: paperForm.duration_minutes,
+  }
+  savingPaper.value = true
+  try {
+    if (selected.value) await saveQuestion({ silent: true })
+    const res = await updatePaperVersion(paper.id, payload)
+    Object.assign(paper, res.data)
+    Object.assign(paperForm, {
+      name: paper.name || '',
+      passing_score: paper.passing_score || 0,
+      duration_minutes: paper.duration_minutes || 60,
+    })
+    ElMessage.success('试卷已保存')
+  } finally {
+    savingPaper.value = false
   }
 }
 

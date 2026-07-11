@@ -109,6 +109,13 @@ class PaperQuestionsAdd(BaseModel):
     questions: list[PaperQuestionInput] = Field(min_length=1)
 
 
+class PaperVersionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    duration_minutes: int | None = Field(default=None, ge=1, le=1440)
+    passing_score: float | None = Field(default=None, ge=0)
+
+
 class PaperVersionCopy(BaseModel):
     change_note: str | None = None
 

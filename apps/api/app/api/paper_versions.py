@@ -27,6 +27,7 @@ from app.schemas.workshop_training import (
     PaperQuestionsAdd,
     PaperVersionCopy,
     PaperVersionCreate,
+    PaperVersionUpdate,
     QuestionRegenerateRequest,
 )
 from app.services.audit_service import add_audit_log
@@ -90,6 +91,7 @@ async def _version_detail(db: AsyncSession, version: PaperVersion, *, include_im
         "status": version.status,
         "total_score": version.total_score,
         "passing_score": version.passing_score,
+        "duration_minutes": paper.duration_minutes if paper else None,
         "config": parse_json(version.config, {}),
         "published_at": version.published_at,
         "questions": questions,
@@ -471,6 +473,74 @@ async def get_paper_version(
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
     return success(await _version_detail(db, await _get_version(db, user, version_id)))
+
+
+@router.patch("/paper-versions/{version_id}")
+async def update_paper_version(
+    version_id: str,
+    data: PaperVersionUpdate,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if version.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="已进入审核或发布的试卷不可直接修改")
+    paper = await db.get(Paper, version.paper_id)
+    if paper is None or paper.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="试卷不存在")
+    before = await _version_detail(db, version)
+    fields = data.model_fields_set
+    total_score = await db.scalar(
+        select(func.coalesce(func.sum(PaperQuestion.score), 0)).where(
+            PaperQuestion.paper_version_id == version.id,
+            PaperQuestion.deleted_at.is_(None),
+        )
+    ) or 0
+    passing_score = data.passing_score if "passing_score" in fields else version.passing_score
+    if passing_score > total_score:
+        raise HTTPException(status_code=422, detail="合格分数不能高于试卷总分")
+    if "name" in fields and data.name is not None:
+        name = data.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="试卷名称不能为空")
+        paper.name = name
+    if "description" in fields:
+        paper.description = data.description
+    if "duration_minutes" in fields and data.duration_minutes is not None:
+        paper.duration_minutes = data.duration_minutes
+    if "passing_score" in fields and data.passing_score is not None:
+        paper.passing_score = data.passing_score
+        version.passing_score = data.passing_score
+    paper.total_score = total_score
+    version.total_score = total_score
+    paper.updated_by = user.id
+    version.updated_by = user.id
+    await db.flush()
+    after = await _version_detail(db, version)
+    add_audit_log(
+        db,
+        user,
+        "update",
+        "paper_version",
+        version.id,
+        before={
+            "name": before["name"],
+            "description": before["description"],
+            "passing_score": before["passing_score"],
+            "total_score": before["total_score"],
+            "duration_minutes": before["duration_minutes"],
+            "config": before["config"],
+        },
+        after={
+            "name": after["name"],
+            "description": after["description"],
+            "passing_score": after["passing_score"],
+            "total_score": after["total_score"],
+            "duration_minutes": paper.duration_minutes,
+        },
+    )
+    return success(after)
 
 
 @router.delete("/paper-versions/{version_id}")

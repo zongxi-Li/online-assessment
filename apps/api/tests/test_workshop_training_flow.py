@@ -560,6 +560,53 @@ async def test_add_draft_question_to_draft_paper(auth_client):
     assert data["questions"][1]["section_name"] == "图片单选题"
 
 
+@pytest.mark.asyncio
+async def test_update_draft_paper_version_settings(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "保存试卷车间", "code": "SAVE-PAPER"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+    question = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": "保存试卷设置测试题",
+            "answer": json.dumps({"value": True}),
+            "score": 10,
+        },
+    )
+    assert question.status_code == 200, question.text
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "name": "保存前试卷",
+            "workshop_id": workshop_id,
+            "passing_score": 6,
+            "duration_minutes": 30,
+            "questions": [{"question_id": question.json()["data"]["id"], "score": 10, "sort_order": 1, "section_name": "判断题"}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+    paper_id = paper.json()["data"]["id"]
+
+    updated = await auth_client.patch(
+        f"/api/paper-versions/{paper_id}",
+        json={"name": "保存后试卷", "passing_score": 8, "duration_minutes": 45},
+    )
+    assert updated.status_code == 200, updated.text
+    data = updated.json()["data"]
+    assert data["name"] == "保存后试卷"
+    assert data["passing_score"] == 8
+    assert data["duration_minutes"] == 45
+
+    invalid = await auth_client.patch(f"/api/paper-versions/{paper_id}", json={"passing_score": 999})
+    assert invalid.status_code == 422
+
+    assert (await auth_client.post(f"/api/paper-versions/{paper_id}/submit-review")).status_code == 200
+    locked = await auth_client.patch(f"/api/paper-versions/{paper_id}", json={"name": "不应保存"})
+    assert locked.status_code == 409
+
+
 def test_generated_question_rejects_duplicate_option_keys():
     chunk = DocumentChunk(
         document_id="document",
