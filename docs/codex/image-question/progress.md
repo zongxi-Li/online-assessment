@@ -16,6 +16,7 @@
   - 组合回归：15 passed, 1 skipped, 3 failed；失败均为旧 PDF 夹具调用真实豆包后无 PASS/WARNING 知识块，与本次逻辑无关，真实日志已保留。
   - targeted Ruff and compileall: PASS.
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - `docker compose build api admin-web` and `docker compose up -d --no-deps api admin-web`: PASS; API healthy, admin HTTP 200, normalization endpoint present in runtime OpenAPI.
 - Known issues: no new open issue; provider-dependent legacy fixture failures are recorded as environment verification evidence, not marked passed.
 - Commit: `41ae314 fix: separate paper counts and normalize question stems`.
 
