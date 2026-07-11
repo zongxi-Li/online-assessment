@@ -47,13 +47,20 @@ def _json_dumps(value: Any) -> str:
 
 
 def _json_loads(raw: str) -> dict[str, Any]:
+    text = _strip_json_fence(raw)
     try:
-        data = json.loads(raw)
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ProviderResponseError("visual provider returned invalid JSON") from exc
     if not isinstance(data, dict):
         raise ProviderResponseError("visual provider JSON root must be an object")
     return data
+
+
+def _strip_json_fence(raw: str) -> str:
+    text = str(raw or "").strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.IGNORECASE | re.DOTALL)
+    return fenced.group(1).strip() if fenced else text
 
 
 def _normalize_text(text: str | None) -> str:
@@ -315,8 +322,8 @@ class MockVisualUnderstandingProvider:
         return any(token in lowered for token in english_tokens) or any(token in line for token in chinese_tokens)
 
 
-class DoubaoVisualUnderstandingProvider:
-    provider_name = "doubao"
+class MiniMaxVisualUnderstandingProvider:
+    provider_name = "minimax"
     prompt_version = VISUAL_PROMPT_VERSION
 
     def __init__(
@@ -384,7 +391,7 @@ class DoubaoVisualUnderstandingProvider:
         max_attempts: int = 1,
     ) -> VisualPageResult:
         if not page.rendered_image_key:
-            raise ProviderResponseError("rendered image is required for doubao visual provider")
+            raise ProviderResponseError("rendered image is required for MiniMax visual provider")
         attempt = max(1, min(int(attempt), max(1, int(max_attempts))))
         original_image = await get_object(page.rendered_image_key)
         attempts: list[dict[str, Any]] = []
@@ -399,7 +406,7 @@ class DoubaoVisualUnderstandingProvider:
             prepared = self.prepare_image_for_attempt(original_image, attempt=attempt)
             request_payload = self._build_request_payload(prompt, prepared, attempt=attempt)
             logger.info(
-                "doubao visual request attempt=%s/%s page=%s image=%sx%s bytes=%s quality=%s max_tokens=%s read_timeout=%s",
+                "minimax visual request attempt=%s/%s page=%s image=%sx%s bytes=%s quality=%s max_completion_tokens=%s read_timeout=%s",
                 attempt,
                 max_attempts,
                 page.page_number,
@@ -407,7 +414,7 @@ class DoubaoVisualUnderstandingProvider:
                 prepared.height,
                 prepared.image_bytes,
                 prepared.quality,
-                request_payload["max_tokens"],
+                request_payload["max_completion_tokens"],
                 self.timeout_for_attempt(attempt).read,
             )
             attempt_started_at = time.perf_counter()
@@ -424,7 +431,7 @@ class DoubaoVisualUnderstandingProvider:
                 attempt_meta = self._attempt_metadata(page, attempt, prepared, latency_ms=latency_ms)
                 attempt_meta["status"] = "SUCCEEDED"
                 attempts.append(attempt_meta)
-                logger.info("doubao visual request succeeded", extra=attempt_meta)
+                logger.info("minimax visual request succeeded", extra=attempt_meta)
                 content = raw_response["choices"][0]["message"]["content"]
                 metadata = ProviderCallMetadata(
                     provider=self.provider_name,
@@ -453,7 +460,7 @@ class DoubaoVisualUnderstandingProvider:
                 attempt_meta["error_message"] = str(exc)[:1000]
                 attempt_meta["is_timeout"] = _is_timeout_error(exc)
                 attempts.append(attempt_meta)
-                logger.warning("doubao visual request failed", extra=attempt_meta)
+                logger.warning("minimax visual request failed", extra=attempt_meta)
                 break
 
         failure_metadata = {
@@ -467,7 +474,7 @@ class DoubaoVisualUnderstandingProvider:
             **_provider_error_metadata(last_error),
         }
         raise ProviderResponseError(
-            f"doubao visual provider failed: {_error_message(last_error)}",
+            f"MiniMax visual provider failed: {_error_message(last_error)}",
             metadata=failure_metadata,
         ) from last_error
 
@@ -501,8 +508,8 @@ class DoubaoVisualUnderstandingProvider:
                 },
             ],
             "temperature": 0.1,
-            "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
+            "max_completion_tokens": max_tokens,
+            "thinking": {"type": "disabled"},
         }
 
     def _build_prompt(self, page: DocumentPage, *, attempt: int = 1) -> str:
@@ -568,8 +575,8 @@ class DoubaoVisualUnderstandingProvider:
         return {
             "model": request_payload.get("model"),
             "temperature": request_payload.get("temperature"),
-            "max_tokens": request_payload.get("max_tokens"),
-            "response_format": request_payload.get("response_format"),
+            "max_completion_tokens": request_payload.get("max_completion_tokens"),
+            "thinking": request_payload.get("thinking"),
             "image": {
                 "width": image.width,
                 "height": image.height,

@@ -189,13 +189,13 @@ async def test_pdf_visual_parse_v2_creates_visual_and_knowledge_blocks_without_q
 @pytest.mark.asyncio
 async def test_pdf_visual_parse_v2_persists_provider_failure_without_rolling_back_pages(auth_client, monkeypatch):
     class FailingVisualProvider:
-        provider_name = "doubao"
-        model_name = "doubao-test"
+        provider_name = "minimax"
+        model_name = "MiniMax-M3"
         prompt_version = "test"
 
         async def understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
             raise ProviderResponseError(
-                "doubao visual provider failed: ReadTimeout",
+                "MiniMax visual provider failed: ReadTimeout",
                 metadata={"retry_count": 2, "provider_timeout_count": 3, "attempts": [{"error_type": "ReadTimeout"}]},
             )
 
@@ -252,8 +252,8 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
     calls = 0
 
     class FlakyVisualProvider:
-        provider_name = "doubao"
-        model_name = "doubao-test"
+        provider_name = "minimax"
+        model_name = "MiniMax-M3"
         prompt_version = "test"
 
         async def understand_page(self, page, *, attempt=1, max_attempts=1):  # noqa: ANN001
@@ -261,7 +261,7 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
             calls += 1
             if calls == 1:
                 raise ProviderResponseError(
-                    "doubao visual provider failed: ReadTimeout",
+                    "MiniMax visual provider failed: ReadTimeout",
                     metadata={"retry_count": 2, "provider_timeout_count": 3, "attempts": [{"error_type": "ReadTimeout"}]},
                 )
             return VisualPageResult(
@@ -275,7 +275,7 @@ async def test_pdf_visual_parse_v2_retries_existing_failed_page_without_force(au
                     )
                 ],
                 knowledge_blocks=[],
-                metadata=ProviderCallMetadata(provider="doubao", model_name="doubao-test", prompt_version="test"),
+                metadata=ProviderCallMetadata(provider="minimax", model_name="MiniMax-M3", prompt_version="test"),
             )
 
     monkeypatch.setattr(

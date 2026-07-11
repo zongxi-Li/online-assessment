@@ -66,10 +66,10 @@ class Settings(BaseSettings):
     DEFAULT_EMBEDDING_MODEL: str = "mock-embedding"
     AI_BUDGET_DAILY: float = 100.0
     AI_REQUEST_TIMEOUT: int = 60
-    VISUAL_MODEL_PROVIDER: str = "mock"
-    VISUAL_MODEL_BASE_URL: str = ""
+    VISUAL_MODEL_PROVIDER: str = "minimax"
+    VISUAL_MODEL_BASE_URL: str = "https://api.minimax.chat/v1"
     VISUAL_MODEL_API_KEY: str = ""
-    VISUAL_MODEL_NAME: str = "doubao-seed-2-1-turbo-260628"
+    VISUAL_MODEL_NAME: str = "MiniMax-M3"
     VISUAL_MODEL_TIMEOUT_SECONDS: int = 90
     VISUAL_MODEL_CONNECT_TIMEOUT_SECONDS: int = 10
     VISUAL_MODEL_WRITE_TIMEOUT_SECONDS: int = 60

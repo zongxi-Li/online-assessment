@@ -14,7 +14,7 @@ from app.services.model_providers.question_provider import (
 )
 from app.services.model_providers.review_provider import DeepSeekQuestionReviewProvider, MockQuestionReviewProvider
 from app.services.model_providers.visual_provider import (
-    DoubaoVisualUnderstandingProvider,
+    MiniMaxVisualUnderstandingProvider,
     MockVisualUnderstandingProvider,
 )
 
@@ -25,8 +25,8 @@ def _provider_name(value: str | None) -> str:
 
 def create_visual_understanding_provider() -> VisualUnderstandingProvider:
     provider = _provider_name(settings.VISUAL_MODEL_PROVIDER)
-    if provider == "doubao" and settings.VISUAL_MODEL_BASE_URL and settings.VISUAL_MODEL_API_KEY:
-        return DoubaoVisualUnderstandingProvider(
+    if provider == "minimax" and settings.VISUAL_MODEL_BASE_URL and settings.VISUAL_MODEL_API_KEY:
+        return MiniMaxVisualUnderstandingProvider(
             base_url=settings.VISUAL_MODEL_BASE_URL,
             api_key=settings.VISUAL_MODEL_API_KEY,
             model_name=settings.VISUAL_MODEL_NAME,

@@ -1,5 +1,28 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 PDF Visual Parse V2 视觉模型切换 MiniMax
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 视觉模型 Provider 从豆包配置切换为 MiniMax，保留 `VisualPageUnderstandingService`、PDF Visual Parse V2 编排、Celery 任务、数据库结构和 JSON Schema 校验逻辑。
+  - `VISUAL_MODEL_PROVIDER=minimax`，`VISUAL_MODEL_BASE_URL=https://api.minimax.chat/v1`，`VISUAL_MODEL_NAME=MiniMax-M3`；`api` 和 `worker` 均从同一组环境变量读取。
+  - 现有 HTTP OpenAI-compatible `/chat/completions` 调用路径继续复用，不新增 `MiniMaxPdfVisualParseService`，不新增复杂模型网关或双 Provider 运行时。
+  - 请求体将视觉模型输出 token 字段从 `max_tokens` 调整为 MiniMax 兼容的 `max_completion_tokens`，移除 `response_format`，通过 prompt + JSON schema 校验保证结构化输出；保留 `thinking={"type":"disabled"}` 避免思考内容污染 JSON。
+  - JSON 解析兼容模型偶发返回的 fenced JSON block。
+  - 新增 `tests/test_minimax_visual_connectivity.py`，提供 opt-in 的真实 MiniMax 文本、小图片和单页视觉解析联通测试。
+- Verification:
+  - `python -m compileall app tests`: PASS.
+  - targeted Ruff: PASS.
+  - `pytest tests/test_model_providers.py tests/test_visual_parse_config.py tests/test_pdf_visual_parse_v2.py -q`: PASS, 33 passed.
+  - `pytest tests/test_minimax_visual_connectivity.py -q`: PASS as opt-in skipped by default, 3 skipped.
+  - First `RUN_MINIMAX_CONNECTIVITY_TESTS=1 pytest tests/test_minimax_visual_connectivity.py -q`: FAIL, 3 failed because MiniMax returned `402 insufficient_balance_error (1008)` for text, image and single-page calls.
+  - After updating the MiniMax account/API key: `RUN_MINIMAX_CONNECTIVITY_TESTS=1 pytest tests/test_minimax_visual_connectivity.py -q`: PASS, 3 passed.
+  - MiniMax `/models` probe with the configured key and base URL: PASS, HTTP 200 and `MiniMax-M3` listed.
+  - `docker compose config --quiet`: PASS.
+  - `docker compose up -d --build api worker`: PASS; API and worker healthy.
+  - Runtime config check: API and worker both report `provider=minimax`, `base_url=https://api.minimax.chat/v1`, `model=MiniMax-M3`, key present; worker factory creates MiniMax provider and consumes `document,layout` queues.
+- Known issues: `IQ-0006` resolved after the MiniMax account/API key update; real text, image and single-page visual parsing connectivity tests now pass.
+
 ## 2026-07-11 PDF Visual Parse V2 停止解析
 - Status: COMPLETED
 - Migration: none.

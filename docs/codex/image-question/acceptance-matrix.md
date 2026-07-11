@@ -1,5 +1,19 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-11 PDF Visual Parse V2 视觉模型切换 MiniMax
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| MM-01 | 视觉模型使用 MiniMax 配置而非豆包配置 | PASS | `Settings.VISUAL_MODEL_PROVIDER=minimax`; `VISUAL_MODEL_BASE_URL=https://api.minimax.chat/v1`; `VISUAL_MODEL_NAME=MiniMax-M3` |
+| MM-02 | 保留现有 V2 编排、Celery、数据库和 JSON schema 校验 | PASS | 未新增服务/迁移；`VisualPageUnderstandingService` 与 `PdfVisualParseV2Service` 继续复用；V2 回归 33 passed |
+| MM-03 | layout-worker/worker 能读取新配置 | PASS | 容器内 `worker` factory provider=`minimax`, model=`MiniMax-M3`; active queues include `document` and `layout` |
+| MM-04 | 移除/调整旧豆包请求参数 | PASS | 请求体使用 `max_completion_tokens`，移除 `response_format`，保留 `thinking.disabled`；Provider 单测断言 |
+| MM-05 | 纯文本请求真实联通 | PASS | `RUN_MINIMAX_CONNECTIVITY_TESTS=1 pytest tests/test_minimax_visual_connectivity.py -q`: 3 passed |
+| MM-06 | 单张小图片请求真实联通 | PASS | 同上；小图 `image_url` 请求返回可解析 JSON |
+| MM-07 | 单页 PDF 视觉解析真实联通和 JSON 返回解析 | PASS | 同上；`MiniMaxVisualUnderstandingProvider.understand_page()` 返回 schema-valid visual blocks |
+| MM-08 | MiniMax 鉴权与模型列表可达 | PASS | `GET /v1/models` HTTP 200, response includes `MiniMax-M3` |
+| MM-09 | 容器重建后服务健康 | PASS | `docker compose up -d --build api worker`; API health healthy; worker healthy |
+
 ## 2026-07-11 PDF Visual Parse V2 停止解析
 
 | ID | Acceptance item | Result | Evidence |

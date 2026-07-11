@@ -15,7 +15,7 @@ from app.services.model_providers.provider_factory import (
 from app.services.model_providers.question_provider import DeepSeekQuestionGenerationProvider
 from app.services.model_providers.review_provider import DeepSeekQuestionReviewProvider
 from app.services.model_providers.visual_provider import (
-    DoubaoVisualUnderstandingProvider,
+    MiniMaxVisualUnderstandingProvider,
     MockVisualUnderstandingProvider,
 )
 from app.services.storage_service import put_object
@@ -32,8 +32,8 @@ def test_provider_factory_defaults_to_mock(monkeypatch):
 
 
 def test_provider_factory_can_create_real_provider_adapters_without_network(monkeypatch):
-    monkeypatch.setattr(settings, "VISUAL_MODEL_PROVIDER", "doubao")
-    monkeypatch.setattr(settings, "VISUAL_MODEL_BASE_URL", "https://ark.example.com/api/v3")
+    monkeypatch.setattr(settings, "VISUAL_MODEL_PROVIDER", "minimax")
+    monkeypatch.setattr(settings, "VISUAL_MODEL_BASE_URL", "https://api.minimax.chat/v1")
     monkeypatch.setattr(settings, "VISUAL_MODEL_API_KEY", "test-key")
     monkeypatch.setattr(settings, "QUESTION_MODEL_PROVIDER", "deepseek")
     monkeypatch.setattr(settings, "QUESTION_MODEL_BASE_URL", "https://api.deepseek.com")
@@ -42,7 +42,7 @@ def test_provider_factory_can_create_real_provider_adapters_without_network(monk
     monkeypatch.setattr(settings, "REVIEW_MODEL_BASE_URL", "https://api.deepseek.com")
     monkeypatch.setattr(settings, "REVIEW_MODEL_API_KEY", "test-key")
 
-    assert create_visual_understanding_provider().provider_name == "doubao"
+    assert create_visual_understanding_provider().provider_name == "minimax"
     assert create_visual_understanding_provider().read_timeout_seconds == settings.VISUAL_MODEL_READ_TIMEOUT_SECONDS
     assert create_question_generation_provider().provider_name == "deepseek"
     assert create_question_review_provider().provider_name == "deepseek"
@@ -64,8 +64,8 @@ async def test_mock_visual_provider_returns_structured_blocks():
     assert result.metadata.provider == "mock"
 
 
-def test_doubao_visual_adapter_parses_valid_response():
-    provider = DoubaoVisualUnderstandingProvider(base_url="https://example.com", api_key="k", model_name="m")
+def test_minimax_visual_adapter_parses_valid_response():
+    provider = MiniMaxVisualUnderstandingProvider(base_url="https://example.com", api_key="k", model_name="m")
     payload = {
         "page_index": 1,
         "visual_blocks": [
@@ -95,8 +95,8 @@ def test_doubao_visual_adapter_parses_valid_response():
     assert result.knowledge_blocks[0].requirement == "无散口，边位平整"
 
 
-def test_doubao_visual_adapter_rejects_invalid_json_bbox_and_empty_text():
-    provider = DoubaoVisualUnderstandingProvider(base_url="https://example.com", api_key="k", model_name="m")
+def test_minimax_visual_adapter_rejects_invalid_json_bbox_and_empty_text():
+    provider = MiniMaxVisualUnderstandingProvider(base_url="https://example.com", api_key="k", model_name="m")
     with pytest.raises(ValueError):
         provider.parse_model_output("not-json")
     with pytest.raises(ValueError):
@@ -112,9 +112,9 @@ def _sample_jpeg(width: int = 2200, height: int = 1200) -> bytes:
     return buffer.getvalue()
 
 
-def test_doubao_visual_retry_image_degrades_quality_and_size():
-    provider = DoubaoVisualUnderstandingProvider(
-        base_url="https://example.com/api/v3",
+def test_minimax_visual_retry_image_degrades_quality_and_size():
+    provider = MiniMaxVisualUnderstandingProvider(
+        base_url="https://api.minimax.chat/v1",
         api_key="k",
         model_name="m",
         image_max_side=1800,
@@ -130,12 +130,12 @@ def test_doubao_visual_retry_image_degrades_quality_and_size():
     assert first.width <= 1800
     assert second.width <= 1600
     assert third.width <= 1400
-    assert provider.chat_completions_url == "https://example.com/api/v3/chat/completions"
+    assert provider.chat_completions_url == "https://api.minimax.chat/v1/chat/completions"
 
 
-def test_doubao_visual_default_attempt_profiles_match_runtime_limits():
-    provider = DoubaoVisualUnderstandingProvider(
-        base_url="https://example.com/api/v3",
+def test_minimax_visual_default_attempt_profiles_match_runtime_limits():
+    provider = MiniMaxVisualUnderstandingProvider(
+        base_url="https://api.minimax.chat/v1",
         api_key="k",
         model_name="m",
         image_max_side=1400,
@@ -167,8 +167,8 @@ def test_doubao_visual_default_attempt_profiles_match_runtime_limits():
 
 
 @pytest.mark.asyncio
-async def test_doubao_visual_outer_attempt_degrades_after_timeout_and_succeeds(monkeypatch):
-    image_key = "test/doubao/page.jpg"
+async def test_minimax_visual_outer_attempt_degrades_after_timeout_and_succeeds(monkeypatch):
+    image_key = "test/minimax/page.jpg"
     await put_object(image_key, _sample_jpeg(), "image/jpeg")
     page = DocumentPage(
         id="page-1",
@@ -200,7 +200,7 @@ async def test_doubao_visual_outer_attempt_degrades_after_timeout_and_succeeds(m
 
         def json(self):  # noqa: ANN201
             return {
-                "model": "doubao-test",
+                "model": "MiniMax-M3",
                 "usage": {"total_tokens": 12},
                 "choices": [{"message": {"content": json.dumps(payload)}}],
             }
@@ -222,8 +222,8 @@ async def test_doubao_visual_outer_attempt_degrades_after_timeout_and_succeeds(m
             return FakeResponse()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    provider = DoubaoVisualUnderstandingProvider(
-        base_url="https://example.com/api/v3",
+    provider = MiniMaxVisualUnderstandingProvider(
+        base_url="https://api.minimax.chat/v1",
         api_key="k",
         model_name="m",
         read_timeout_seconds=90,
@@ -239,16 +239,18 @@ async def test_doubao_visual_outer_attempt_degrades_after_timeout_and_succeeds(m
     assert result.metadata.raw_request["provider_timeout_count"] == 0
     assert calls[0]["timeout"].read == 90
     assert calls[1]["timeout"].read == 75
-    assert calls[0]["json"]["max_tokens"] == 1536
-    assert calls[1]["json"]["max_tokens"] == 1024
+    assert calls[0]["json"]["max_completion_tokens"] == 1536
+    assert calls[1]["json"]["max_completion_tokens"] == 1024
+    assert calls[0]["json"]["thinking"] == {"type": "disabled"}
+    assert "response_format" not in calls[0]["json"]
     first_image = calls[0]["json"]["messages"][1]["content"][1]["image_url"]["url"]
     second_image = calls[1]["json"]["messages"][1]["content"][1]["image_url"]["url"]
     assert len(second_image) < len(first_image)
 
 
 @pytest.mark.asyncio
-async def test_doubao_visual_invalid_json_after_retry_raises_provider_error(monkeypatch):
-    image_key = "test/doubao/page-invalid.jpg"
+async def test_minimax_visual_invalid_json_after_retry_raises_provider_error(monkeypatch):
+    image_key = "test/minimax/page-invalid.jpg"
     await put_object(image_key, _sample_jpeg(), "image/jpeg")
     page = DocumentPage(
         id="page-2",
@@ -279,8 +281,8 @@ async def test_doubao_visual_invalid_json_after_retry_raises_provider_error(monk
             return FakeResponse()
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
-    provider = DoubaoVisualUnderstandingProvider(
-        base_url="https://example.com/api/v3",
+    provider = MiniMaxVisualUnderstandingProvider(
+        base_url="https://api.minimax.chat/v1",
         api_key="k",
         model_name="m",
         max_retries=2,
