@@ -411,7 +411,36 @@
                   <el-descriptions-item label="已入库题">{{ publishedCount }}</el-descriptions-item>
                 </el-descriptions>
                 <el-table :data="paperQuestionRows" border height="220" empty-text="暂无符合题型的已入库题目">
-                  <el-table-column prop="stem" label="将进入试卷的题目" min-width="260" show-overflow-tooltip />
+                  <el-table-column label="将进入试卷的题目" min-width="300">
+                    <template #default="{ row }">
+                      <div class="dispatch-question-cell">
+                        <div v-if="isImageToTextCandidate(row)" class="dispatch-question-tags">
+                          <el-tag size="small" type="success" effect="plain">图片单选题</el-tag>
+                          <el-tag size="small" type="info" effect="plain">看图选标准</el-tag>
+                        </div>
+                        <el-image
+                          v-if="candidateImageUrl(row)"
+                          class="dispatch-question-image"
+                          :src="candidateImageUrl(row)"
+                          :preview-src-list="[candidateImageUrl(row)]"
+                          fit="contain"
+                          preview-teleported
+                        >
+                          <template #error>
+                            <div class="dispatch-image-error">图片加载失败</div>
+                          </template>
+                        </el-image>
+                        <el-alert
+                          v-else-if="isImageToTextCandidate(row) && imageEvidenceValue(row, 'imageStorageKey')"
+                          type="warning"
+                          :closable="false"
+                          show-icon
+                          title="图片证据已绑定，但当前预览 URL 未返回"
+                        />
+                        <div class="dispatch-question-stem">{{ row.stem || '-' }}</div>
+                      </div>
+                    </template>
+                  </el-table-column>
                   <el-table-column label="答案" width="100">
                     <template #default="{ row }">{{ (row.correct_answers || []).join('、') || '-' }}</template>
                   </el-table-column>
@@ -1695,6 +1724,12 @@ onMounted(loadWorkbench)
 .dispatch-panel{display:grid;gap:14px}
 .dispatch-mode-field :deep(.el-form-item__content){display:block}
 .dispatch-mode-help{margin-top:7px;color:#909399;font-size:12px;line-height:1.4}
+.dispatch-question-cell{min-width:0;display:grid;gap:6px;align-items:start;padding:4px 0}
+.dispatch-question-tags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.dispatch-question-image{display:block;max-width:180px;max-height:108px;width:100%;background:#f5f7fa;border:1px solid #e5e7eb;border-radius:6px}
+.dispatch-question-image :deep(img){max-width:180px;max-height:108px;object-fit:contain}
+.dispatch-image-error{width:180px;height:108px;display:grid;place-items:center;color:#909399;font-size:12px;background:#f5f7fa}
+.dispatch-question-stem{line-height:1.45;color:#303133;word-break:break-word}
 .dispatch-form{max-width:820px}
 .dispatch-form :deep(.el-select),.dispatch-form :deep(.el-date-editor){width:100%}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
