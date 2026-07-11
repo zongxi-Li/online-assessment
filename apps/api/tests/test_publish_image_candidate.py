@@ -1,7 +1,9 @@
 import json
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
+from docx import Document as WordDocument
 from sqlalchemy import func, select
 
 import app.services.question_image_evidence_service as image_evidence_module
@@ -13,6 +15,7 @@ from app.models.operations import PaperQuestion
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionSourceTrace, QuestionVersion
 from app.services.candidate_review_publish_service import CandidatePublishService
 from app.services.grading_service import grade_objective
+from app.services.paper_export_service import inspect_exported_paper_docx
 from app.services.storage_service import get_object, remove_object
 from tests.test_generate_image_candidates_from_assets import _seed_image_candidate_fixture
 
@@ -140,11 +143,12 @@ async def test_image_to_text_candidate_publish_preserves_formal_image_evidence(a
     assert "question-generation/" not in question_image["storageKey"]
     assert "://" not in json.dumps(snapshot)
     assert "imageStorageKey" not in json.dumps(snapshot)
-    assert await get_object(question_image["storageKey"]) == b"fake-image-bytes"
+    copied_image = await get_object(question_image["storageKey"])
+    assert copied_image.startswith(b"\xff\xd8")
 
     # Source image cleanup must not break the formal question image.
     await remove_object(data["storage_key"])
-    assert await get_object(question_image["storageKey"]) == b"fake-image-bytes"
+    assert await get_object(question_image["storageKey"]) == copied_image
 
     detail = await auth_client.get(f"/api/questions/{question_id}")
     assert detail.status_code == 200, detail.text
@@ -249,6 +253,40 @@ async def test_image_question_snapshot_exam_delivery_and_grading_are_compatible(
         answer_rows = (await session.scalars(select(ExamAnswer).where(ExamAnswer.attempt_id == started.json()["data"]["attempt_id"]))).all()
     assert "source_image_url" not in stored_exam.exam_snapshot
     assert len(answer_rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_image_question_paper_word_export_embeds_stem_image(auth_client):
+    data = await _publish_image_candidate(auth_client)
+    question_id = data["questionId"]
+    async with async_session_factory() as session:
+        question = await session.get(Question, question_id)
+        workshop_id = question.workshop_id
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "workshop_id": workshop_id,
+            "name": "图片题导出试卷",
+            "passing_score": 1,
+            "duration_minutes": 30,
+            "questions": [{"question_id": question_id, "sort_order": 1, "score": 2, "section_name": "图片单选题"}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+
+    exported = await auth_client.get(f"/api/paper-versions/{paper.json()['data']['id']}/export")
+    assert exported.status_code == 200, exported.text
+    assert exported.content[:2] == b"PK"
+    inspection = inspect_exported_paper_docx(exported.content)
+    assert inspection["question_count"] == 1
+    assert inspection["answer_count"] == 1
+    assert inspection["image_count"] >= 1
+    assert inspection["has_image_url_text"] is False
+    word = WordDocument(BytesIO(exported.content))
+    exported_text = "\n".join(paragraph.text for paragraph in word.paragraphs)
+    assert "题干图片" in exported_text
+    assert "memory://" not in exported_text
+    assert "/api/storage/objects" not in exported_text
 
 
 async def _question_answer(question_id: str) -> str:

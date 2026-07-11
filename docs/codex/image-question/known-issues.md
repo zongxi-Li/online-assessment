@@ -14,7 +14,7 @@
 
 | 编号 | 阶段 | 状态 | 问题 | 根因判断 | 已处理 | 影响范围 | 临时规避 | 后续建议 |
 |---|---:|---|---|---|---|---|---|---|
-| IQ-0005 | C3 | OPEN | IMAGE_TO_TEXT Word/PDF 导出暂未嵌入题干图片 | Phase C3 明确只实现正式题、试卷快照、管理端和小程序在线展示兼容；`paper_export_service.py::build_paper_docx()` 仍按文本题干和选项导出 | 已在 C3 进度与验收矩阵记录边界；未在导出中使用 presigned URL | 在线题库、试卷预览、考试下发和小程序展示不受影响；Word/PDF 导出文件会缺少题干图片 | 在线查看和考试使用动态图片 URL；导出图片留后续独立阶段 | 后续导出适配应从 `question_image.storage_key` 读取 bytes 后嵌图，禁止把 presigned URL 写入导出模板或持久化数据 |
+| IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
 - 2026-07-11 从当前题库人工选题组卷：未新增开放问题。新增草稿试卷从已发布题库选择和继续追加题目的入口，追加接口复用正式题快照与图片预览链路，不修改候选题发布、判分或旧图片题 API。

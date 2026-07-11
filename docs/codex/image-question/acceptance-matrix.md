@@ -96,7 +96,7 @@
 | C3-11 | `single_choice` 判分不变 | PASS | `grading_service.py::grade_objective()` unchanged; exam/grading tests assert correct/wrong scoring |
 | C3-12 | 旧图片题 API 仍为 404，`option_count=2` 仍为 422 | PASS | `test_image_candidate_publish_idempotent_and_old_chain_protections` |
 | C3-13 | 图片复制后数据库发布失败执行 best-effort 清理 | PASS | `test_image_copy_is_cleaned_when_publish_db_step_fails` |
-| C3-14 | Word/PDF 导出嵌入题干图片 | NOT_APPLICABLE | 本阶段明确不实现；已登记 `IQ-0005`，后续需用 `question_image.storage_key` 读取 bytes 嵌图 |
+| C3-14 | Word 导出嵌入题干图片 | PASS | `paper_export_service.py::build_paper_docx()` 从 `question_image.storage_key` 对应 bytes 嵌图；`test_image_question_paper_word_export_embeds_stem_image` PASS；不使用 presigned URL |
 | C3-15 | 后端 C3 回归、管理端构建、小程序语法检查 | PASS | C3 pytest set: 33 passed; `npm run build` PASS; `node --check` PASS |
 
 ## 阶段 0：基线

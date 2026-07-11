@@ -1,5 +1,6 @@
 """Printable Word export for versioned papers."""
 
+import logging
 import re
 from io import BytesIO
 from typing import Any
@@ -10,6 +11,9 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
+from PIL import Image, UnidentifiedImageError
+
+logger = logging.getLogger(__name__)
 
 TYPE_LABELS = {
     "single_choice": "单项选择题",
@@ -38,6 +42,8 @@ ANSWER_HEADING = "参考答案与解析"
 ANSWER_PREFIX = "答案："
 QUESTION_SCORE_PATTERN = re.compile(r"（\s*\d+(?:\.\d+)?\s*分\s*）")
 QUESTION_PAGE_PREFIX_PATTERN = re.compile(r"第\s*\d+\s*(页|項|项|条|目)")
+MAX_QUESTION_IMAGE_WIDTH_INCHES = 3.6
+MAX_QUESTION_IMAGE_HEIGHT_INCHES = 2.4
 
 
 def _set_font(run, size: float = 11, *, bold: bool = False, color: RGBColor | None = None) -> None:
@@ -196,10 +202,74 @@ def _group_questions(questions: list[dict[str, Any]]) -> list[tuple[str, list[di
     return sorted(groups.items(), key=lambda pair: order.get(pair[0], len(order)))
 
 
+def _question_image_storage_key(snapshot: dict[str, Any]) -> str | None:
+    image = snapshot.get("question_image") or snapshot.get("questionImage") or {}
+    if not isinstance(image, dict):
+        return None
+    key = image.get("storage_key") or image.get("storageKey")
+    text = str(key or "").strip()
+    return text or None
+
+
+def _fit_image_size(image_content: bytes) -> tuple[Any, Any]:
+    try:
+        with Image.open(BytesIO(image_content)) as image:
+            width_px, height_px = image.size
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("invalid image bytes") from exc
+    if width_px <= 0 or height_px <= 0:
+        raise ValueError("invalid image dimensions")
+    width = MAX_QUESTION_IMAGE_WIDTH_INCHES
+    height = width * height_px / width_px
+    if height > MAX_QUESTION_IMAGE_HEIGHT_INCHES:
+        height = MAX_QUESTION_IMAGE_HEIGHT_INCHES
+        width = height * width_px / height_px
+    return Inches(width), Inches(height)
+
+
+def _add_question_image(
+    document: Document,
+    snapshot: dict[str, Any],
+    image_bytes_by_key: dict[str, bytes],
+) -> None:
+    storage_key = _question_image_storage_key(snapshot)
+    if not storage_key:
+        return
+    image_content = image_bytes_by_key.get(storage_key)
+    if not image_content:
+        warning = document.add_paragraph()
+        warning.paragraph_format.left_indent = Inches(0.28)
+        warning.paragraph_format.keep_with_next = True
+        _set_font(warning.add_run("题干图片暂不可用"), 9.5, color=MUTED)
+        return
+    try:
+        width, height = _fit_image_size(image_content)
+    except ValueError as exc:
+        logger.warning("skip invalid question image in export for %s: %s", storage_key, exc)
+        warning = document.add_paragraph()
+        warning.paragraph_format.left_indent = Inches(0.28)
+        warning.paragraph_format.keep_with_next = True
+        _set_font(warning.add_run("题干图片格式暂不可用"), 9.5, color=MUTED)
+        return
+    label = document.add_paragraph()
+    label.paragraph_format.left_indent = Inches(0.28)
+    label.paragraph_format.space_before = Pt(4)
+    label.paragraph_format.space_after = Pt(2)
+    label.paragraph_format.keep_with_next = True
+    _set_font(label.add_run("题干图片"), 9.5, color=MUTED)
+    paragraph = document.add_paragraph()
+    paragraph.paragraph_format.left_indent = Inches(0.28)
+    paragraph.paragraph_format.space_after = Pt(6)
+    paragraph.paragraph_format.keep_with_next = True
+    paragraph.add_run().add_picture(BytesIO(image_content), width=width, height=height)
+
+
 def build_paper_docx(
     paper: dict[str, Any],
     document_names: dict[str, str],
+    image_bytes_by_key: dict[str, bytes] | None = None,
 ) -> bytes:
+    image_bytes_by_key = image_bytes_by_key or {}
     document = Document()
     section = document.sections[0]
     section.page_width = Inches(8.5)
@@ -281,6 +351,7 @@ def build_paper_docx(
         _set_font(heading.add_run(f"{section_name}（共 {len(items)} 题，{section_score:g} 分）"), 16, bold=True, color=BLUE)
         for item in items:
             snapshot = item.get("snapshot", {})
+            _add_question_image(document, snapshot, image_bytes_by_key)
             question = document.add_paragraph()
             question.paragraph_format.keep_with_next = bool(snapshot.get("options"))
             question.paragraph_format.space_before = Pt(6)
@@ -365,7 +436,9 @@ def inspect_exported_paper_docx(content: bytes) -> dict[str, Any]:
         "question_count": len(questions),
         "answer_count": sum(1 for text in answer_texts if text.startswith(ANSWER_PREFIX)),
         "section_count": len(document.sections),
+        "image_count": len(document.inline_shapes),
         "has_answer_heading": answer_index is not None,
         "has_question_mark_garbage": "????" in joined or "\ufffd" in joined,
+        "has_image_url_text": "memory://" in joined or "/api/storage/objects" in joined or "://" in joined,
         "bad_question_stems": [text for text in questions if QUESTION_PAGE_PREFIX_PATTERN.search(text)],
     }

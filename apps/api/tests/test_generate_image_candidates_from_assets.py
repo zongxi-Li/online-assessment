@@ -1,7 +1,9 @@
 import json
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
+from PIL import Image
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
@@ -14,6 +16,13 @@ from app.models.source_document_image import (
     SourceDocumentImageReference,
 )
 from app.services.storage_service import put_object
+
+
+def _sample_jpeg_bytes() -> bytes:
+    image = Image.new("RGB", (240, 180), (230, 240, 250))
+    output = BytesIO()
+    image.save(output, format="JPEG")
+    return output.getvalue()
 
 
 async def _create_task(auth_client) -> tuple[str, str]:
@@ -43,7 +52,7 @@ async def _seed_image_candidate_fixture(
         occurrence_id = str(uuid4())
         reference_id = str(uuid4())
         storage_key = f"question-generation/{tenant_id}/{task_id}/documents/{document_id}/embedded-images/test.jpg"
-        await put_object(storage_key, b"fake-image-bytes", "image/jpeg")
+        await put_object(storage_key, _sample_jpeg_bytes(), "image/jpeg")
         document = SourceDocument(
             id=document_id,
             tenant_id=tenant_id,

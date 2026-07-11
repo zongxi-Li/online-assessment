@@ -1,6 +1,7 @@
 """Immutable publication and editable draft paper version API."""
 
 import json
+import logging
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Annotated
@@ -33,8 +34,10 @@ from app.services.document_question_service import question_snapshot_with_image
 from app.services.paper_export_service import build_paper_docx
 from app.services.paper_version_service import current_options, parse_json, regenerate_paper_question
 from app.services.question_image_evidence_service import question_image_evidence_service
+from app.services.storage_service import get_object
 
 router = APIRouter(tags=["试卷版本"])
+logger = logging.getLogger(__name__)
 
 
 async def _get_version(db: AsyncSession, user: User, version_id: str) -> PaperVersion:
@@ -51,7 +54,7 @@ async def _get_version(db: AsyncSession, user: User, version_id: str) -> PaperVe
     return version
 
 
-async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
+async def _version_detail(db: AsyncSession, version: PaperVersion, *, include_image_preview: bool = True) -> dict:
     paper = await db.get(Paper, version.paper_id)
     rows = (
         await db.execute(
@@ -63,7 +66,8 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
     questions = []
     for row in rows:
         snapshot = parse_json(row.question_snapshot, {})
-        await question_image_evidence_service.add_preview_to_snapshot(snapshot)
+        if include_image_preview:
+            await question_image_evidence_service.add_preview_to_snapshot(snapshot)
         questions.append(
             {
                 "id": row.id,
@@ -115,6 +119,30 @@ async def _load_questions_for_paper_items(
     for question in by_id.values():
         ensure_workshop_access(user, question.workshop_id)
     return by_id
+
+
+def _snapshot_image_storage_key(snapshot: dict) -> str | None:
+    image = snapshot.get("question_image") or snapshot.get("questionImage") or {}
+    if not isinstance(image, dict):
+        return None
+    key = image.get("storage_key") or image.get("storageKey")
+    text = str(key or "").strip()
+    return text or None
+
+
+async def _load_export_question_images(detail: dict) -> dict[str, bytes]:
+    keys = {
+        key
+        for item in detail.get("questions", [])
+        if (key := _snapshot_image_storage_key(item.get("snapshot") or {}))
+    }
+    images: dict[str, bytes] = {}
+    for key in keys:
+        try:
+            images[key] = await get_object(key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("failed to load question image for paper export key=%s: %s", key, exc)
+    return images
 
 
 async def _add_questions_to_version(
@@ -512,7 +540,7 @@ async def export_paper_version(
     _: Annotated[User, Depends(require_permission("paper.export"))],
 ):
     version = await _get_version(db, user, version_id)
-    detail = await _version_detail(db, version)
+    detail = await _version_detail(db, version, include_image_preview=False)
     source_ids = {
         item["snapshot"].get("source_document_id")
         for item in detail["questions"]
@@ -523,7 +551,8 @@ async def export_paper_version(
             select(Document).where(Document.id.in_(source_ids), Document.tenant_id == user.tenant_id)
         )
     ).scalars().all() if source_ids else []
-    content = build_paper_docx(detail, {item.id: item.title for item in documents})
+    image_bytes_by_key = await _load_export_question_images(detail)
+    content = build_paper_docx(detail, {item.id: item.title for item in documents}, image_bytes_by_key)
     safe_name = "".join(char if char not in '\\/:*?\"<>|' else "_" for char in detail["name"]).strip() or "生产培训试卷"
     file_name = f"{safe_name}-V{version.version_number}.docx"
     record = ExportRecord(
