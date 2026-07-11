@@ -14,7 +14,7 @@
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
   - `docker compose config --quiet`: PASS.
 - Known issues: no new open issue.
-- Commit: pending.
+- Commit: `4e0b971 fix: recover admin navigation after frontend updates`.
 
 ## 2026-07-11 图片题审批与组卷数量修复
 - Status: COMPLETED
