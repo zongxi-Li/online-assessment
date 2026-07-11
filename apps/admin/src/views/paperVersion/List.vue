@@ -69,7 +69,9 @@
       </el-form>
       <div class="question-picker-toolbar">
         <el-select v-model="questionSearch.question_type" clearable placeholder="全部题型" @change="loadQuestionBank">
-          <el-option label="单选题" value="single_choice" />
+          <el-option label="全部单选题" value="single_choice" />
+          <el-option label="普通单选题" value="text_single_choice" />
+          <el-option label="图片单选题" value="image_single_choice" />
           <el-option label="多选题" value="multiple_choice" />
           <el-option label="判断题" value="true_false" />
           <el-option label="填空题" value="fill_blank" />
@@ -97,7 +99,7 @@
           </template>
         </el-table-column>
         <el-table-column label="题型" width="120">
-          <template #default="{ row }">{{ questionTypeLabel(row.question_type) }}</template>
+          <template #default="{ row }">{{ questionDisplayTypeLabel(row) }}</template>
         </el-table-column>
         <el-table-column prop="score" label="原分值" width="84" />
       </el-table>
@@ -118,7 +120,7 @@ import { useRouter } from 'vue-router'
 import { Delete, Download, MagicStick, Plus, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { copyPaperVersion, createPaperVersion, deletePaperVersion, exportPaperVersion, listPaperVersions, listQuestions, listWorkshops, publishPaperVersion, submitPaperReview } from '@/api'
-import { displayLabel, questionTypeLabel } from '@/utils/display'
+import { displayLabel, isImageToTextQuestion, questionDisplayTypeLabel } from '@/utils/display'
 import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 import { useUserStore } from '@/stores/user'
 
@@ -136,6 +138,10 @@ const selectedQuestions = ref([])
 const paperForm = reactive({ name: '', workshop_id: '', score: 5, passing_score: 60, duration_minutes: 60 })
 const questionSearch = reactive({ question_type: '', keyword: '' })
 const manualPaperTotalScore = computed(() => Number((selectedQuestions.value.length * Number(paperForm.score || 0)).toFixed(2)))
+const apiQuestionType = computed(() => {
+  if (['image_single_choice', 'text_single_choice'].includes(questionSearch.question_type)) return 'single_choice'
+  return questionSearch.question_type || undefined
+})
 const statusType = status => ({ DRAFT: 'info', REVIEWING: 'warning', PUBLISHED: 'success', DISABLED: 'danger' }[status] || 'info')
 
 async function load() {
@@ -187,10 +193,15 @@ async function loadQuestionBank() {
       training_only: true,
       workshop_id: paperForm.workshop_id,
       status: 'published',
-      question_type: questionSearch.question_type || undefined,
+      question_type: apiQuestionType.value,
       keyword: questionSearch.keyword || undefined,
     })
-    questionRows.value = res.data.items || []
+    const rows = res.data.items || []
+    questionRows.value = rows.filter(row => {
+      if (questionSearch.question_type === 'image_single_choice') return isImageToTextQuestion(row)
+      if (questionSearch.question_type === 'text_single_choice') return row.question_type === 'single_choice' && !isImageToTextQuestion(row)
+      return true
+    })
   } finally {
     questionLoading.value = false
   }
@@ -213,7 +224,7 @@ async function createManualPaper() {
         question_id: item.id,
         score: paperForm.score,
         sort_order: index + 1,
-        section_name: item.question_type,
+        section_name: questionDisplayTypeLabel(item),
       })),
     })
     ElMessage.success('已创建草稿试卷')

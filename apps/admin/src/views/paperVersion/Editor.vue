@@ -37,7 +37,7 @@
         >
           <span class="question-index">{{ index + 1 }}</span>
           <span class="question-summary">
-            <strong>{{ typeLabel(item.section_name || item.snapshot.question_type) }}</strong>
+            <strong>{{ typeLabel(item) }}</strong>
             <small>{{ item.snapshot.stem }}</small>
           </span>
           <i v-if="item.manually_modified">已改</i>
@@ -129,7 +129,9 @@
   <el-dialog v-model="addQuestionsVisible" title="从当前题库添加试题" width="920px" destroy-on-close>
     <div class="question-picker-toolbar">
       <el-select v-model="questionSearch.question_type" clearable placeholder="全部题型" @change="loadQuestionBank">
-        <el-option label="单选题" value="single_choice" />
+        <el-option label="全部单选题" value="single_choice" />
+        <el-option label="普通单选题" value="text_single_choice" />
+        <el-option label="图片单选题" value="image_single_choice" />
         <el-option label="多选题" value="multiple_choice" />
         <el-option label="判断题" value="true_false" />
         <el-option label="填空题" value="fill_blank" />
@@ -157,7 +159,7 @@
         </template>
       </el-table-column>
       <el-table-column label="题型" width="120">
-        <template #default="{ row }">{{ questionTypeLabel(row.question_type) }}</template>
+        <template #default="{ row }">{{ questionDisplayTypeLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="score" label="原分值" width="84" />
     </el-table>
@@ -187,7 +189,7 @@ import {
   regeneratePaperType,
   updatePaperQuestion,
 } from '@/api'
-import { displayLabel, questionTypeLabel } from '@/utils/display'
+import { displayLabel, isImageToTextQuestion, questionDisplayTypeLabel } from '@/utils/display'
 import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute()
@@ -207,9 +209,13 @@ const addScore = ref(5)
 const questionSearch = reactive({ question_type: '', keyword: '' })
 const editor = reactive({ stem: '', options: [], answer: {}, accepted_answers: [], analysis: '', score: 1, sort_order: 0 })
 const editable = computed(() => paper.status === 'DRAFT' && userStore.hasPermission('paper.create'))
-const typeLabel = questionTypeLabel
+const typeLabel = item => questionDisplayTypeLabel(item?.snapshot || item)
 const includedQuestionIds = computed(() => new Set(paper.questions.map(item => item.question_id)))
 const availableQuestionRows = computed(() => questionRows.value.filter(item => !includedQuestionIds.value.has(item.id)))
+const apiQuestionType = computed(() => {
+  if (['image_single_choice', 'text_single_choice'].includes(questionSearch.question_type)) return 'single_choice'
+  return questionSearch.question_type || undefined
+})
 const singleAnswer = computed({
   get: () => editor.answer.selected_keys?.[0] || '',
   set: value => { editor.answer.selected_keys = value ? [value] : [] },
@@ -280,10 +286,15 @@ async function loadQuestionBank() {
       training_only: true,
       workshop_id: paper.workshop_id || undefined,
       status: 'published',
-      question_type: questionSearch.question_type || undefined,
+      question_type: apiQuestionType.value,
       keyword: questionSearch.keyword || undefined,
     })
-    questionRows.value = res.data.items || []
+    const rows = res.data.items || []
+    questionRows.value = rows.filter(row => {
+      if (questionSearch.question_type === 'image_single_choice') return isImageToTextQuestion(row)
+      if (questionSearch.question_type === 'text_single_choice') return row.question_type === 'single_choice' && !isImageToTextQuestion(row)
+      return true
+    })
   } finally {
     questionLoading.value = false
   }
@@ -303,7 +314,7 @@ async function addSelectedQuestions() {
         question_id: item.id,
         score: addScore.value,
         sort_order: maxOrder + index + 1,
-        section_name: item.question_type,
+        section_name: questionDisplayTypeLabel(item),
       })),
     })
     ElMessage.success('已添加到试卷')

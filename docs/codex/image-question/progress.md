@@ -1,5 +1,15 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 题库选题弹窗题型展示补全
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 题库组卷和草稿追加弹窗将 IMAGE_TO_TEXT 正式题显示为“图片单选题”，普通 `single_choice` 显示为“单选题”。
+  - 题型筛选新增“全部单选题 / 普通单选题 / 图片单选题”，前端按正式题动态图片字段过滤，不改变后端 `single_choice` 语义。
+  - 试卷编辑左侧题目列表同步显示图片单选题标签。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue.
 ## 2026-07-11 从当前题库人工选题组卷
 - Status: COMPLETED
 - Migration: none.

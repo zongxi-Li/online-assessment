@@ -120,6 +120,32 @@ export function questionTypeLabel(value) {
   return displayLabel(value)
 }
 
+export function isImageToTextQuestion(question) {
+  if (!question || typeof question !== 'object') return false
+  const preview = question.image_preview || question.imagePreview || {}
+  const image = question.question_image || question.questionImage || {}
+  const mode = question.image_question_mode
+    || question.imageQuestionMode
+    || preview.image_question_mode
+    || preview.imageQuestionMode
+    || image.image_question_mode
+    || image.imageQuestionMode
+  return mode === 'IMAGE_TO_TEXT'
+    || Boolean(
+      question.source_image_url
+      || question.sourceImageUrl
+      || preview.image_url
+      || preview.imageUrl
+      || image.storage_key
+      || image.storageKey,
+    )
+}
+
+export function questionDisplayTypeLabel(question) {
+  if (isImageToTextQuestion(question)) return '图片单选题'
+  return questionTypeLabel(question?.question_type || question?.questionType || question)
+}
+
 export function fileTypeLabel(value) {
   if (!value) return '-'
   const normalized = String(value).toLowerCase().replace(/^\./, '')
