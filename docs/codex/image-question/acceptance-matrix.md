@@ -6,6 +6,18 @@
 - 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
+## 2026-07-11 图片题审批与组卷数量修复
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| IMG-FLOW-01 | 不同源图片使用相同通用看图题干时不会互判重复 | PASS | `QuestionDuplicateDetectionService` 按图片资产/绑定身份隔离比较；新增审批测试 PASS |
+| IMG-FLOW-02 | 文字题与图片题不参与跨模态重复阻塞 | PASS | candidate / formal question 比较均先核对图片模态身份 |
+| IMG-FLOW-03 | 原有普通题重复阻塞保持有效 | PASS | `test_phase4_duplicate_detection_blocks_approval` 回归通过 |
+| IMG-FLOW-04 | 批量操作显示真实成功、失败数量和原因 | PASS | `showBatchResult()`；失败 0/4 显示错误及“存在阻塞级重复题”原因 |
+| IMG-FLOW-05 | 组卷页区分可用总数和当前题量 | PASS | `availablePaperQuestionCount` 与 `paperQuestionRows.length` 分别展示 |
+| IMG-FLOW-06 | 切换图片/文字/混合模式后题量恢复为当前可用数量 | PASS | `resetDispatchQuantityForScope()` 与 available count watcher |
+| IMG-FLOW-07 | 后端回归、Ruff 和管理端构建通过 | PASS | 22 passed, 1 skipped；Ruff PASS；admin build PASS |
+
 ## 2026-07-11 V2 工作台图片题独立入口
 
 | ID | Acceptance item | Result | Evidence |

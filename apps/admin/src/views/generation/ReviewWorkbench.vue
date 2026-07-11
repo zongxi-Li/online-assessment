@@ -397,9 +397,10 @@
             <el-tab-pane label="4. 试卷预览" name="dispatch">
               <div class="dispatch-panel">
                 <el-alert type="success" :closable="false" show-icon title="这里只生成试卷草稿并进入预览/编辑；考试下发继续在试卷管理和考试下发页面完成。" />
-                <el-descriptions :column="4" border>
+                <el-descriptions :column="5" border>
                   <el-descriptions-item label="组卷内容">{{ paperQuestionScopeText }}</el-descriptions-item>
-                  <el-descriptions-item label="可组卷题目">{{ paperQuestionRows.length }}</el-descriptions-item>
+                  <el-descriptions-item label="可组卷题目">{{ availablePaperQuestionCount }}</el-descriptions-item>
+                  <el-descriptions-item label="当前题量">{{ paperQuestionRows.length }}</el-descriptions-item>
                   <el-descriptions-item label="总分">{{ dispatchTotalScore }}</el-descriptions-item>
                   <el-descriptions-item label="已入库题">{{ publishedCount }}</el-descriptions-item>
                 </el-descriptions>
@@ -1187,6 +1188,7 @@ async function loadCandidates() {
   try {
     const res = await listQuestionGenerationTaskCandidates(selectedTask.value.id, { page: 1, page_size: 100 })
     candidates.value = res.data.items || []
+    selectedCandidateRows.value = []
   } finally {
     loadingCandidates.value = false
   }
@@ -1458,13 +1460,24 @@ async function publishCandidate(row) {
   await loadCandidates()
 }
 
+function showBatchResult(action, data = {}) {
+  const successCount = Number(data.successCount ?? data.success_count ?? 0)
+  const failedCount = Number(data.failedCount ?? data.failed_count ?? 0)
+  const reasons = [...new Set((data.items || []).filter(item => !item.success && item.reason).map(item => item.reason))]
+  const reasonText = reasons.length ? `；原因：${reasons.join('；')}` : ''
+  const message = `${action}完成：成功 ${successCount}，失败 ${failedCount}${reasonText}`
+  if (failedCount && !successCount) ElMessage.error(message)
+  else if (failedCount) ElMessage.warning(message)
+  else ElMessage.success(message)
+}
+
 async function approveSelectedCandidates() {
   await ElMessageBox.confirm(`确认批准 ${selectedApprovableCandidates.value.length} 道候选题？请确保已抽查来源证据与答案。`, '批量批准候选题', { type: 'success' })
   const res = await batchApproveQuestionGenerationTaskCandidates(selectedTask.value.id, {
     candidateIds: selectedApprovableCandidates.value.map(item => item.id),
     comment: 'V2 审核工作台批量批准',
   })
-  ElMessage.success(`批量批准完成：成功 ${res.data.successCount || 0}`)
+  showBatchResult('批量批准', res.data)
   await loadCandidates()
 }
 
@@ -1473,7 +1486,7 @@ async function publishSelectedCandidates() {
   const res = await batchPublishQuestionGenerationTaskCandidates(selectedTask.value.id, {
     candidateIds: selectedPublishableCandidates.value.map(item => item.id),
   })
-  ElMessage.success(`正式入库完成：成功 ${res.data.successCount || 0}`)
+  showBatchResult('正式入库', res.data)
   await loadCandidates()
 }
 
@@ -1490,7 +1503,7 @@ async function rejectSelectedCandidates() {
     rejectionReason: rejectForm.rejectionReason,
   })
   rejectVisible.value = false
-  ElMessage.success(`驳回完成：成功 ${res.data.successCount || 0}`)
+  showBatchResult('批量驳回', res.data)
   await loadCandidates()
 }
 
@@ -1557,8 +1570,20 @@ watch(() => route.query.taskId, value => {
   }
 })
 
-watch(availablePaperQuestionCount, count => {
-  dispatchForm.questionCount = Math.max(1, Math.min(Number(dispatchForm.questionCount) || 1, count || 1))
+function resetDispatchQuantityForScope() {
+  const count = availablePaperQuestionCount.value
+  dispatchForm.questionCount = count > 0 ? Math.min(20, count) : 1
+  dispatchForm.passingScore = Math.ceil(dispatchTotalScore.value * 0.6)
+}
+
+watch(() => dispatchForm.questionMode, resetDispatchQuantityForScope)
+
+watch(availablePaperQuestionCount, (count, previousCount) => {
+  if (count <= 0) {
+    dispatchForm.questionCount = 1
+  } else if (!previousCount || Number(dispatchForm.questionCount) > count) {
+    dispatchForm.questionCount = Math.min(20, count)
+  }
   dispatchForm.passingScore = Math.min(dispatchForm.passingScore, dispatchTotalScore.value)
 })
 

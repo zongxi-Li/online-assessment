@@ -43,6 +43,56 @@ async def _publish_image_candidate(auth_client) -> dict:
     return {**fixture, "candidate": candidate, **published.json()["data"]}
 
 
+@pytest.mark.asyncio
+async def test_image_candidates_with_same_generic_stem_but_different_images_can_be_approved(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client)
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={"image_reference_ids": [fixture["reference_id"]], "option_count": 4, "max_candidates": 1},
+    )
+    assert generated.status_code == 200, generated.text
+    candidate_id = generated.json()["data"]["candidateIds"][0]
+
+    async with async_session_factory() as session:
+        candidate = await session.get(GeneratedQuestionCandidate, candidate_id)
+        assert candidate is not None
+        metadata = json.loads(candidate.model_metadata)
+        metadata["sourceImageAssetId"] = str(uuid4())
+        metadata["sourceImageReferenceId"] = str(uuid4())
+        evidence = json.loads(candidate.source_evidence)
+        evidence[0]["sourceImageAssetId"] = metadata["sourceImageAssetId"]
+        evidence[0]["sourceImageReferenceId"] = metadata["sourceImageReferenceId"]
+        peer = GeneratedQuestionCandidate(
+            tenant_id=candidate.tenant_id,
+            generation_task_id=candidate.generation_task_id,
+            source_document_id=candidate.source_document_id,
+            question_type=candidate.question_type,
+            stem=candidate.stem,
+            options=candidate.options,
+            correct_answers=candidate.correct_answers,
+            status="PENDING_REVIEW",
+            validation_status="PASSED",
+            validation_result=candidate.validation_result,
+            generation_attempts=1,
+            knowledge_point_ids=candidate.knowledge_point_ids,
+            source_evidence=json.dumps(evidence),
+            generation_prompt_version=candidate.generation_prompt_version,
+            review_prompt_version=candidate.review_prompt_version,
+            model_metadata=json.dumps(metadata),
+            content_hash=candidate.content_hash,
+            validated_content_hash=candidate.validated_content_hash,
+        )
+        session.add(peer)
+        await session.commit()
+
+    approved = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/candidates/{candidate_id}/approve",
+        json={"comment": "different source image"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["data"]["status"] == "APPROVED"
+
+
 async def _create_worker(tenant_id: str, workshop_id: str) -> tuple[str, str]:
     username = f"worker-{uuid4().hex[:8]}"
     async with async_session_factory() as session:

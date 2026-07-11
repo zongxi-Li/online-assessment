@@ -1,5 +1,22 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 图片题审批与组卷数量修复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - 现场 4 道 `IMAGE_TO_TEXT` 候选题使用相同通用题干但分别绑定不同图片，重复检测仅比较题干，导致四题互相命中 `EXACT_DUPLICATE`；审计日志记录两次批量批准均为 `successCount=0, failedCount=4`。
+  - 现场有 9 条已发布候选记录，按来源去重后工作台应提供 8 道组卷题；从图片题空集合切回混合题时，`questionCount` 被保留为 1，且页面把当前截取数量误标为可组卷总数。
+- Scope:
+  - 重复检测区分文字题与图片题；图片题进一步按源图片资产（缺失时按绑定）区分。不同图片可复用通用看图题干，同一图片的真实重复仍执行原规则。
+  - 批量批准、入库和驳回提示同时展示成功数、失败数及去重后的失败原因，不再把 `0/4` 显示成成功提示。
+  - 组卷模式切换时按当前可用题重置题量；异步从 0 变为有题时恢复合理默认值，并分别显示可组卷总数和当前题量。
+- Verification:
+  - `pytest tests/test_publish_image_candidate.py tests/test_phase4_review_publish_coverage.py tests/test_generate_image_candidates_from_assets.py -q`: 22 passed, 1 skipped.
+  - targeted Ruff: PASS.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue.
+- Commit: pending.
+
 ## 2026-07-11 V2 工作台图片题独立入口
 - Status: COMPLETED
 - Migration: none.

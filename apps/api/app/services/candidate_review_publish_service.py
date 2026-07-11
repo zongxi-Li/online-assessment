@@ -246,6 +246,33 @@ class CandidateStatisticsService:
 
 
 class QuestionDuplicateDetectionService:
+    @staticmethod
+    def _candidate_image_identity(candidate: GeneratedQuestionCandidate) -> str | None:
+        evidence = question_image_evidence_service.extract_candidate_image_evidence(candidate)
+        if not evidence:
+            return None
+        asset_id = evidence.get("sourceImageAssetId")
+        reference_id = evidence.get("sourceImageReferenceId")
+        if asset_id:
+            return f"asset:{asset_id}"
+        if reference_id:
+            return f"reference:{reference_id}"
+        return "image:unknown"
+
+    @staticmethod
+    def _trace_image_identity(trace: QuestionSourceTrace) -> str | None:
+        snapshot = json_loads(trace.evidence_snapshot_json, {})
+        image = question_image_evidence_service.extract_question_image(snapshot)
+        if not image:
+            return None
+        asset_id = image.get("sourceImageAssetId") or image.get("source_image_asset_id")
+        reference_id = image.get("sourceImageReferenceId") or image.get("source_image_reference_id")
+        if asset_id:
+            return f"asset:{asset_id}"
+        if reference_id:
+            return f"reference:{reference_id}"
+        return "image:unknown"
+
     async def check(
         self,
         db: AsyncSession,
@@ -258,6 +285,7 @@ class QuestionDuplicateDetectionService:
         normalized_stem = normalize_text(stem)
         option_set = normalize_options(payload.get("options", []))
         kp_ids = set(payload.get("knowledge_point_ids", []))
+        candidate_image_identity = self._candidate_image_identity(candidate)
         matches: list[dict[str, Any]] = []
 
         peers = (
@@ -273,6 +301,11 @@ class QuestionDuplicateDetectionService:
             if peer.id == candidate.id and not include_self:
                 continue
             if peer.status in {"REJECTED", "FAILED"}:
+                continue
+            peer_image_identity = self._candidate_image_identity(peer)
+            if bool(candidate_image_identity) != bool(peer_image_identity):
+                continue
+            if candidate_image_identity and peer_image_identity and candidate_image_identity != peer_image_identity:
                 continue
             peer_payload = candidate_to_payload(peer)
             level, score, reason = self._compare(
@@ -304,7 +337,27 @@ class QuestionDuplicateDetectionService:
                 )
             )
         ).all()
+        question_ids = [question.id for question in questions]
+        image_identity_by_question: dict[str, str] = {}
+        if question_ids:
+            traces = (
+                await db.scalars(
+                    select(QuestionSourceTrace).where(
+                        QuestionSourceTrace.tenant_id == candidate.tenant_id,
+                        QuestionSourceTrace.question_id.in_(question_ids),
+                    )
+                )
+            ).all()
+            for trace in traces:
+                identity = self._trace_image_identity(trace)
+                if identity:
+                    image_identity_by_question.setdefault(trace.question_id, identity)
         for question in questions:
+            question_image_identity = image_identity_by_question.get(question.id)
+            if bool(candidate_image_identity) != bool(question_image_identity):
+                continue
+            if candidate_image_identity and question_image_identity and candidate_image_identity != question_image_identity:
+                continue
             level, score, reason = self._compare(
                 stem,
                 normalized_stem,
