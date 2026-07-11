@@ -1,5 +1,21 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 从当前题库人工选题组卷
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 试卷管理页新增“从题库组卷”入口，可按车间、题型和题干搜索已发布正式题，勾选后创建草稿试卷。
+  - 试卷草稿编辑页新增“从题库添加”入口，可继续从当前车间题库追加未入卷题目。
+  - 新增 `POST /api/paper-versions/{version_id}/questions`，仅草稿试卷可追加题目，追加时复用正式题当前版本和 `question_snapshot_with_image()`，因此 IMAGE_TO_TEXT 图片题快照与预览链路保持一致。
+  - 后端追加接口校验题目存在、已发布、车间权限、重复题目和重复排序；不修改候选题发布、判分或旧图片题 API。
+- Verification:
+  - `python -m compileall app tests/test_workshop_training_flow.py`: PASS.
+  - targeted Ruff: PASS.
+  - `pytest tests/test_workshop_training_flow.py::test_add_published_question_to_draft_paper -q`: PASS, 1 passed.
+  - paper/image regression: PASS, 2 passed.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue.
+
 ## 2026-07-11 知识块候选题校验误判与修复路由修正
 - Status: COMPLETED
 - Migration: none.

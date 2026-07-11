@@ -440,6 +440,70 @@ async def test_question_paper_and_exam_delete_rules(auth_client):
     assert deleted_exam.json()["data"]["deleted"] is True
 
 
+@pytest.mark.asyncio
+async def test_add_published_question_to_draft_paper(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "手工组卷车间", "code": "MANUAL-PAPER"})
+    assert workshop.status_code == 200, workshop.text
+    workshop_id = workshop.json()["data"]["id"]
+
+    created_ids = []
+    for index in range(2):
+        question = await auth_client.post(
+            "/api/questions",
+            json={
+                "workshop_id": workshop_id,
+                "question_type": "true_false",
+                "stem": f"题库选题测试 {index}",
+                "answer": json.dumps({"value": True}),
+                "score": 5,
+            },
+        )
+        assert question.status_code == 200, question.text
+        question_id = question.json()["data"]["id"]
+        await auth_client.post(f"/api/questions/{question_id}/submit-review")
+        approved = await auth_client.post(
+            f"/api/questions/{question_id}/approve",
+            json={"decision": "approved", "comment": "ok"},
+        )
+        assert approved.status_code == 200, approved.text
+        created_ids.append(question_id)
+
+    paper = await auth_client.post(
+        "/api/paper-versions",
+        json={
+            "name": "题库选择组卷",
+            "workshop_id": workshop_id,
+            "passing_score": 5,
+            "questions": [{"question_id": created_ids[0], "score": 5, "sort_order": 1, "section_name": "true_false"}],
+        },
+    )
+    assert paper.status_code == 200, paper.text
+    paper_id = paper.json()["data"]["id"]
+
+    added = await auth_client.post(
+        f"/api/paper-versions/{paper_id}/questions",
+        json={"questions": [{"question_id": created_ids[1], "score": 5, "sort_order": 2, "section_name": "true_false"}]},
+    )
+    assert added.status_code == 200, added.text
+    data = added.json()["data"]
+    assert len(data["questions"]) == 2
+    assert data["total_score"] == 10
+    assert [item["question_id"] for item in data["questions"]] == created_ids
+
+    duplicate = await auth_client.post(
+        f"/api/paper-versions/{paper_id}/questions",
+        json={"questions": [{"question_id": created_ids[1], "score": 5, "sort_order": 3, "section_name": "true_false"}]},
+    )
+    assert duplicate.status_code == 409
+
+    assert (await auth_client.post(f"/api/paper-versions/{paper_id}/submit-review")).status_code == 200
+    locked = await auth_client.post(
+        f"/api/paper-versions/{paper_id}/questions",
+        json={"questions": [{"question_id": created_ids[1], "score": 5, "sort_order": 3, "section_name": "true_false"}]},
+    )
+    assert locked.status_code == 409
+
+
 def test_generated_question_rejects_duplicate_option_keys():
     chunk = DocumentChunk(
         document_id="document",

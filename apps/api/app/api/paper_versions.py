@@ -22,6 +22,8 @@ from app.models.question import GeneratedQuestionCandidate, Question, QuestionGe
 from app.schemas.common import success
 from app.schemas.workshop_training import (
     PaperQuestionEdit,
+    PaperQuestionInput,
+    PaperQuestionsAdd,
     PaperVersionCopy,
     PaperVersionCreate,
     QuestionRegenerateRequest,
@@ -88,6 +90,102 @@ async def _version_detail(db: AsyncSession, version: PaperVersion) -> dict:
         "published_at": version.published_at,
         "questions": questions,
     }
+
+
+async def _load_questions_for_paper_items(
+    db: AsyncSession,
+    user: User,
+    items: list[PaperQuestionInput],
+) -> dict[str, Question]:
+    question_ids = {item.question_id for item in items}
+    if not question_ids:
+        raise HTTPException(status_code=422, detail="请选择至少一道题目")
+    questions = (
+        await db.execute(
+            select(Question).where(
+                Question.id.in_(question_ids),
+                Question.tenant_id == user.tenant_id,
+                Question.deleted_at.is_(None),
+                func.lower(Question.status) == "published",
+            )
+        )
+    ).scalars().all()
+    by_id = {row.id: row for row in questions}
+    if len(by_id) != len(question_ids):
+        raise HTTPException(status_code=400, detail="部分题目不存在或未发布")
+    for question in by_id.values():
+        ensure_workshop_access(user, question.workshop_id)
+    return by_id
+
+
+async def _add_questions_to_version(
+    db: AsyncSession,
+    user: User,
+    version: PaperVersion,
+    items: list[PaperQuestionInput],
+    questions_by_id: dict[str, Question] | None = None,
+) -> list[PaperQuestion]:
+    if len({item.sort_order for item in items}) != len(items):
+        raise HTTPException(status_code=422, detail="题目顺序不能重复")
+    existing_orders = set(
+        (
+            await db.scalars(
+                select(PaperQuestion.sort_order).where(
+                    PaperQuestion.paper_version_id == version.id,
+                    PaperQuestion.deleted_at.is_(None),
+                )
+            )
+        ).all()
+    )
+    duplicated_orders = existing_orders.intersection({item.sort_order for item in items})
+    if duplicated_orders:
+        raise HTTPException(status_code=422, detail="题目顺序不能与已有题目重复")
+    existing_question_ids = set(
+        (
+            await db.scalars(
+                select(PaperQuestion.question_id).where(
+                    PaperQuestion.paper_version_id == version.id,
+                    PaperQuestion.deleted_at.is_(None),
+                )
+            )
+        ).all()
+    )
+    duplicated_questions = existing_question_ids.intersection({item.question_id for item in items})
+    if duplicated_questions:
+        raise HTTPException(status_code=409, detail="试卷中已包含所选题目")
+
+    by_id = questions_by_id or await _load_questions_for_paper_items(db, user, items)
+    rows: list[PaperQuestion] = []
+    for item in items:
+        question = by_id[item.question_id]
+        if question.workshop_id and question.workshop_id != version.workshop_id:
+            raise HTTPException(status_code=422, detail="题目车间必须与试卷车间一致")
+        current = await db.scalar(
+            select(QuestionVersion).where(
+                QuestionVersion.question_id == question.id,
+                QuestionVersion.version_number == question.current_version,
+            )
+        )
+        if current is None:
+            raise HTTPException(status_code=409, detail=f"题目 {question.id} 缺少版本记录")
+        options = await current_options(db, question, current)
+        row = PaperQuestion(
+            tenant_id=user.tenant_id,
+            paper_version_id=version.id,
+            question_id=question.id,
+            question_version_id=current.id,
+            section_name=item.section_name,
+            sort_order=item.sort_order,
+            score=item.score,
+            question_snapshot=json.dumps(
+                await question_snapshot_with_image(db, question, current, options), ensure_ascii=False
+            ),
+            manually_modified=question.manually_modified,
+            created_by=user.id,
+        )
+        db.add(row)
+        rows.append(row)
+    return rows
 
 
 def _paper_generation_task_id(config: dict | None) -> str | None:
@@ -302,6 +400,37 @@ async def create_paper_version(
             "paper_id": paper.id,
             "paper_version_id": version.id,
         },
+    )
+    await db.flush()
+    return success(await _version_detail(db, version))
+
+
+@router.post("/paper-versions/{version_id}/questions")
+async def add_paper_questions(
+    version_id: str,
+    data: PaperQuestionsAdd,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    version = await _get_version(db, user, version_id)
+    if version.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="只有草稿试卷可以添加题目")
+    rows = await _add_questions_to_version(db, user, version, data.questions)
+    added_score = sum(row.score for row in rows)
+    version.total_score = (version.total_score or 0) + added_score
+    version.updated_by = user.id
+    paper = await db.get(Paper, version.paper_id)
+    if paper:
+        paper.total_score = version.total_score
+        paper.updated_by = user.id
+    add_audit_log(
+        db,
+        user,
+        "add_questions",
+        "paper_version",
+        version.id,
+        after={"question_ids": [row.question_id for row in rows], "added_count": len(rows), "added_score": added_score},
     )
     await db.flush()
     return success(await _version_detail(db, version))

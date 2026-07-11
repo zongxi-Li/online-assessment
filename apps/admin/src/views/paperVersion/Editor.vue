@@ -16,6 +16,9 @@
         <el-button v-if="editable && userStore.hasPermission('question.generate')" :icon="RefreshRight" @click="regenerateAll">
           重新生成整卷
         </el-button>
+        <el-button v-if="editable" :icon="Plus" @click="openAddQuestionsDialog">
+          从题库添加
+        </el-button>
         <el-button v-if="editable" type="primary" :icon="Check" :disabled="!selected" :loading="saving" @click="save">
           保存
         </el-button>
@@ -123,11 +126,52 @@
 
     <el-empty v-else description="试卷暂无题目" />
   </div>
+  <el-dialog v-model="addQuestionsVisible" title="从当前题库添加试题" width="920px" destroy-on-close>
+    <div class="question-picker-toolbar">
+      <el-select v-model="questionSearch.question_type" clearable placeholder="全部题型" @change="loadQuestionBank">
+        <el-option label="单选题" value="single_choice" />
+        <el-option label="多选题" value="multiple_choice" />
+        <el-option label="判断题" value="true_false" />
+        <el-option label="填空题" value="fill_blank" />
+        <el-option label="排序题" value="ordering" />
+        <el-option label="情景选择题" value="scenario_choice" />
+      </el-select>
+      <el-input v-model="questionSearch.keyword" clearable placeholder="搜索题干" @keyup.enter="loadQuestionBank" />
+      <el-input-number v-model="addScore" :min="0.5" :step="0.5" />
+      <el-button :icon="Search" @click="loadQuestionBank">查询</el-button>
+    </div>
+    <el-table
+      v-loading="questionLoading"
+      :data="availableQuestionRows"
+      row-key="id"
+      height="390"
+      @selection-change="handleQuestionSelectionChange"
+    >
+      <el-table-column type="selection" width="48" />
+      <el-table-column label="题目" min-width="360">
+        <template #default="{ row }">
+          <div class="question-option-cell">
+            <QuestionImagePreview :question="row" compact />
+            <span>{{ row.stem }}</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="题型" width="120">
+        <template #default="{ row }">{{ questionTypeLabel(row.question_type) }}</template>
+      </el-table-column>
+      <el-table-column prop="score" label="原分值" width="84" />
+    </el-table>
+    <div class="picker-summary">已选 {{ selectedQuestionRows.length }} 题，将追加到当前草稿末尾</div>
+    <template #footer>
+      <el-button @click="addQuestionsVisible = false">取消</el-button>
+      <el-button type="primary" :loading="addingQuestions" @click="addSelectedQuestions">添加到试卷</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ArrowLeft, Check, Delete, Download, Plus, Refresh, RefreshRight } from '@element-plus/icons-vue'
+import { ArrowLeft, Check, Delete, Download, Plus, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
@@ -135,6 +179,8 @@ import {
   deletePaperQuestion,
   exportPaperVersion,
   getPaperVersion,
+  addPaperQuestions,
+  listQuestions,
   listTrainingDocuments,
   regeneratePaper,
   regeneratePaperQuestion,
@@ -152,9 +198,18 @@ const selected = ref(null)
 const loading = ref(false)
 const saving = ref(false)
 const exporting = ref(false)
+const addQuestionsVisible = ref(false)
+const questionLoading = ref(false)
+const addingQuestions = ref(false)
+const questionRows = ref([])
+const selectedQuestionRows = ref([])
+const addScore = ref(5)
+const questionSearch = reactive({ question_type: '', keyword: '' })
 const editor = reactive({ stem: '', options: [], answer: {}, accepted_answers: [], analysis: '', score: 1, sort_order: 0 })
 const editable = computed(() => paper.status === 'DRAFT' && userStore.hasPermission('paper.create'))
 const typeLabel = questionTypeLabel
+const includedQuestionIds = computed(() => new Set(paper.questions.map(item => item.question_id)))
+const availableQuestionRows = computed(() => questionRows.value.filter(item => !includedQuestionIds.value.has(item.id)))
 const singleAnswer = computed({
   get: () => editor.answer.selected_keys?.[0] || '',
   set: value => { editor.answer.selected_keys = value ? [value] : [] },
@@ -204,6 +259,58 @@ async function load(preferred) {
     else selected.value = null
   } finally {
     loading.value = false
+  }
+}
+
+async function openAddQuestionsDialog() {
+  questionSearch.question_type = ''
+  questionSearch.keyword = ''
+  selectedQuestionRows.value = []
+  addScore.value = selected.value?.score || 5
+  addQuestionsVisible.value = true
+  await loadQuestionBank()
+}
+
+async function loadQuestionBank() {
+  questionLoading.value = true
+  try {
+    const res = await listQuestions({
+      page: 1,
+      page_size: 100,
+      training_only: true,
+      workshop_id: paper.workshop_id || undefined,
+      status: 'published',
+      question_type: questionSearch.question_type || undefined,
+      keyword: questionSearch.keyword || undefined,
+    })
+    questionRows.value = res.data.items || []
+  } finally {
+    questionLoading.value = false
+  }
+}
+
+function handleQuestionSelectionChange(selection) {
+  selectedQuestionRows.value = selection
+}
+
+async function addSelectedQuestions() {
+  if (!selectedQuestionRows.value.length) return ElMessage.warning('请选择要添加的题目')
+  const maxOrder = paper.questions.reduce((max, item) => Math.max(max, Number(item.sort_order || 0)), 0)
+  addingQuestions.value = true
+  try {
+    await addPaperQuestions(paper.id, {
+      questions: selectedQuestionRows.value.map((item, index) => ({
+        question_id: item.id,
+        score: addScore.value,
+        sort_order: maxOrder + index + 1,
+        section_name: item.question_type,
+      })),
+    })
+    ElMessage.success('已添加到试卷')
+    addQuestionsVisible.value = false
+    await load()
+  } finally {
+    addingQuestions.value = false
   }
 }
 
@@ -302,6 +409,10 @@ onMounted(() => load())
 .option-key-input{width:64px}
 .score-row{display:flex;gap:28px}
 .danger-actions{display:flex;justify-content:space-between;border-top:1px solid #ebeef5;padding-top:16px}
+.question-picker-toolbar{display:grid;grid-template-columns:160px 1fr 130px auto;gap:10px;margin-bottom:12px}
+.question-option-cell{display:flex;min-width:0;flex-direction:column;gap:6px}
+.question-option-cell span{line-height:1.5;word-break:break-word}
+.picker-summary{padding-top:10px;color:#606266}
 .source-panel dl{display:grid;grid-template-columns:80px 1fr;gap:12px 8px;margin:18px 0}
 .source-panel dt{color:#909399}
 .source-panel dd{margin:0;word-break:break-word}
@@ -330,5 +441,6 @@ onMounted(() => load())
   .option-editor{align-items:flex-start}
   .danger-actions{gap:8px;flex-wrap:wrap}
   .danger-actions .el-button{flex:1;margin:0}
+  .question-picker-toolbar{grid-template-columns:1fr}
 }
 </style>

@@ -105,6 +105,10 @@ class PaperVersionCreate(BaseModel):
     questions: list[PaperQuestionInput] = Field(min_length=1)
 
 
+class PaperQuestionsAdd(BaseModel):
+    questions: list[PaperQuestionInput] = Field(min_length=1)
+
+
 class PaperVersionCopy(BaseModel):
     change_note: str | None = None
 
