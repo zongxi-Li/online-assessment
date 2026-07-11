@@ -13,6 +13,8 @@
 - Verification:
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
   - `docker compose config --quiet`: PASS.
+  - rebuilt `admin-web`: PASS; container running.
+  - runtime headers: `index.html` returns `no-cache, no-store`; current hashed asset returns `immutable`; obsolete asset returns HTTP 404.
 - Known issues: no new open issue.
 - Commit: `4e0b971 fix: recover admin navigation after frontend updates`.
 
