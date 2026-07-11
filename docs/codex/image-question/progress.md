@@ -1,5 +1,22 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 知识块候选题校验误判与修复路由修正
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - `CORRECT_OPTION_LENGTH_BIAS` 会拒绝正确操作步骤比干扰项更长的有效题目。
+  - `ANSWER_NOT_GROUNDED` 使用正向文本相似度判断，无法正确处理“下列哪项不属于”类反向题。
+  - 知识块候选题点击修复或重新校验时误入 Phase 3 考点校验器，因 `knowledge_point_ids=[]` 被错误标记为 `KNOWLEDGE_POINT_BINDING_INVALID` 和 `SOURCE_EVIDENCE_MISSING`。
+- Scope:
+  - 从知识块候选题校验器删除 `CORRECT_OPTION_LENGTH_BIAS` 和 `ANSWER_NOT_GROUNDED` 两项要求，其余来源、确认状态、选项数量、唯一答案和弱干扰项规则保持不变。
+  - 根据 `model_metadata.source=document_knowledge_blocks` 将知识块候选题的修复和重新校验路由回 `KnowledgeBlockCandidateValidationService`。
+  - IMAGE_TO_TEXT 图片候选题与普通考点候选题继续使用原有校验链路。
+- Verification:
+  - knowledge block and Phase 3 regression: 43 passed.
+  - image candidate/publish regression: 13 passed.
+  - targeted Ruff and compileall: PASS.
+- Known issues: no new open issue.
+
 ## 2026-07-11 PDF Visual Parse V2 重试降级透传修复
 - Status: COMPLETED
 - Migration: none.

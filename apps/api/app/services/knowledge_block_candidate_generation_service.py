@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
-from difflib import SequenceMatcher
 from typing import Any
 
 from fastapi import HTTPException
@@ -20,7 +19,7 @@ from app.services.model_providers.provider_factory import create_question_genera
 from app.services.question_text_normalization import normalize_public_question_stem
 
 PROMPT_VERSION = "knowledge-block-candidate-v2"
-VALIDATOR_VERSION = "knowledge-block-validator-v2"
+VALIDATOR_VERSION = "knowledge-block-validator-v3"
 
 
 def json_dumps(value: Any) -> str:
@@ -118,7 +117,6 @@ class OptionQualityValidator:
 
         seen: set[str] = set()
         type_markers: set[str] = set()
-        correct_options = [option for option in options if option.get("correct")]
         for option in options:
             text = str(option.get("content") or "").strip()
             norm = normalize_text(text)
@@ -139,11 +137,6 @@ class OptionQualityValidator:
 
         if len(type_markers - {"generic"}) > 1:
             issues.append(issue("OPTION_TYPE_MISMATCH", "options", "选项类型不一致"))
-        if len(correct_options) == 1 and len(options) == 4:
-            correct_len = len(normalize_text(correct_options[0].get("content")))
-            wrong_lengths = [len(normalize_text(option.get("content"))) for option in options if not option.get("correct")]
-            if wrong_lengths and correct_len > max(wrong_lengths) * 2 and correct_len - max(wrong_lengths) > 8:
-                issues.append(issue("CORRECT_OPTION_LENGTH_BIAS", "options", "正确选项不得明显比错误选项长很多"))
         return issues
 
     def _option_type(self, text: str) -> str:
@@ -171,11 +164,6 @@ class KnowledgeBlockGroundingValidator:
                 issues.append(issue("KNOWLEDGE_BLOCK_NOT_CONFIRMED", f"options.{option.get('key')}", "正确选项必须来源于已确认知识块"))
                 continue
             correct_norm = normalize_text(option.get("content"))
-            standard_norm = normalize_text(block.standard or block.source_text)
-            if correct_norm and correct_norm not in standard_norm:
-                ratio = SequenceMatcher(None, correct_norm, standard_norm).ratio()
-                if ratio < 0.55:
-                    issues.append(issue("ANSWER_NOT_GROUNDED", f"options.{option.get('key')}", "正确答案与知识块标准依据不匹配"))
             if correct_norm and correct_norm in stem_norm:
                 issues.append(issue("STEM_REVEALS_ANSWER", "stem", "题干直接暴露答案"))
         if len(payload.get("options", [])) == 4 and len({normalize_text(item.get("content")) for item in payload.get("options", [])}) <= 2:
@@ -204,6 +192,46 @@ class KnowledgeBlockCandidateGenerationService:
     def __init__(self) -> None:
         self.validator = KnowledgeBlockCandidateValidationService()
         self.provider = create_question_generation_provider()
+
+    @classmethod
+    def is_knowledge_block_candidate(cls, candidate: GeneratedQuestionCandidate) -> bool:
+        metadata = json_loads(candidate.model_metadata, {})
+        return metadata.get("source") == "document_knowledge_blocks"
+
+    async def revalidate_candidate(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> dict[str, Any]:
+        if not self.is_knowledge_block_candidate(candidate):
+            raise HTTPException(status_code=409, detail="候选题不是知识块出题候选题")
+        block_ids = sorted(self._candidate_block_ids(candidate))
+        blocks = await self._load_blocks(db, task, block_ids)
+        options = json_loads(candidate.options, [])
+        payload = {
+            "questionType": "SINGLE_CHOICE",
+            "stem": candidate.stem,
+            "optionCount": len(options),
+            "options": options,
+            "correctAnswers": json_loads(candidate.correct_answers, []),
+            "knowledgeBlockIds": block_ids,
+            "sourceEvidence": json_loads(candidate.source_evidence, []),
+        }
+        validation = self.validator.validate(payload, blocks)
+        result = {"knowledgeBlockValidation": validation}
+        candidate.validation_result = json_dumps(result)
+        candidate.validated_at = datetime.now(UTC)
+        if validation["passed"]:
+            candidate.status = "PENDING_REVIEW"
+            candidate.validation_status = "PASSED"
+            candidate.validated_content_hash = candidate.content_hash
+        else:
+            candidate.status = "FAILED"
+            candidate.validation_status = "FAILED"
+            candidate.validated_content_hash = None
+        await self._recalculate_counts(db, task)
+        return result
 
     async def generate_for_task(
         self,

@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentKnowledgeBlock
 from app.models.question import GeneratedQuestionCandidate, Question
+from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateValidationService
 from tests.test_pdf_visual_parse_v2 import _create_task, _upload_pdf
 
 
@@ -144,3 +145,84 @@ async def test_generate_from_knowledge_blocks_requires_confirmed_and_four_option
 
     old_image = await auth_client.post("/api/question-candidates/generate/image", json={})
     assert old_image.status_code == 404
+
+
+def test_knowledge_block_validation_allows_reverse_question_and_length_difference():
+    block = type(
+        "Block",
+        (),
+        {
+            "id": "kb-1",
+            "status": "CONFIRMED",
+            "source_text": "各部位内里平整无褶皱，缝位无跳针；瑕疵点需标识并按异常程序处理。",
+            "standard": "各部位内里平整无褶皱，缝位无跳针；瑕疵点需标识并按异常程序处理。",
+        },
+    )()
+    payload = {
+        "stem": "下列哪项不属于包体内里检验标准？",
+        "optionCount": 4,
+        "options": [
+            {"key": "A", "content": "内里保持平整无褶皱", "correct": False, "knowledgeBlockId": None},
+            {"key": "B", "content": "缝位保持无跳针", "correct": False, "knowledgeBlockId": None},
+            {"key": "C", "content": "缝位允许少量跳针", "correct": True, "knowledgeBlockId": "kb-1"},
+            {"key": "D", "content": "瑕疵点完成标识", "correct": False, "knowledgeBlockId": None},
+        ],
+        "correctAnswers": ["C"],
+        "knowledgeBlockIds": ["kb-1"],
+        "sourceEvidence": [{"knowledgeBlockId": "kb-1", "standard": block.standard}],
+    }
+    result = KnowledgeBlockCandidateValidationService().validate(payload, [block])
+    codes = {item["code"] for item in result["issues"]}
+    assert "ANSWER_NOT_GROUNDED" not in codes
+    assert "CORRECT_OPTION_LENGTH_BIAS" not in codes
+
+
+@pytest.mark.asyncio
+async def test_repair_routes_knowledge_block_candidate_to_knowledge_block_validator(auth_client):
+    task_id, _, block_id = await _confirmed_block(auth_client)
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json={
+            "knowledge_block_ids": [block_id],
+            "question_types": ["single_choice"],
+            "option_count": 4,
+            "max_candidates": 1,
+        },
+    )
+    assert generated.status_code == 200, generated.text
+    candidate_id = generated.json()["data"]["created"][0]["id"]
+    async with async_session_factory() as session:
+        candidate = await session.get(GeneratedQuestionCandidate, candidate_id)
+        candidate.status = "FAILED"
+        candidate.validation_status = "FAILED"
+        candidate.validation_result = '{"knowledgeBlockValidation":{"passed":false,"issues":[{"code":"ANSWER_NOT_GROUNDED"}]}}'
+        candidate.validated_content_hash = None
+        await session.commit()
+
+    repaired = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/candidates/{candidate_id}/repair"
+    )
+    assert repaired.status_code == 200, repaired.text
+    data = repaired.json()["data"]
+    assert data["status"] == "PENDING_REVIEW"
+    assert data["validation_status"] == "PASSED"
+    assert data["knowledge_point_ids"] == []
+    assert data["validation_result"]["knowledgeBlockValidation"]["passed"] is True
+    assert "hardValidation" not in data["validation_result"]
+
+    async with async_session_factory() as session:
+        candidate = await session.get(GeneratedQuestionCandidate, candidate_id)
+        candidate.status = "FAILED"
+        candidate.validation_status = "FAILED"
+        candidate.validation_result = '{"knowledgeBlockValidation":{"passed":false,"issues":[]}}'
+        candidate.validated_content_hash = None
+        await session.commit()
+
+    validated = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/candidates/{candidate_id}/validate"
+    )
+    assert validated.status_code == 200, validated.text
+    validated_data = validated.json()["data"]
+    assert validated_data["validation_status"] == "PASSED"
+    assert validated_data["validation_result"]["knowledgeBlockValidation"]["passed"] is True
+    assert "hardValidation" not in validated_data["validation_result"]

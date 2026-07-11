@@ -627,7 +627,13 @@ class CandidateReviewService:
         user: User,
     ) -> GeneratedQuestionCandidate:
         before = candidate_out(candidate)
-        await QuestionCandidateValidationOrchestrator().validate_candidate(db, task, candidate)
+        from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateGenerationService
+
+        knowledge_block_service = KnowledgeBlockCandidateGenerationService()
+        if knowledge_block_service.is_knowledge_block_candidate(candidate):
+            await knowledge_block_service.revalidate_candidate(db, task, candidate)
+        else:
+            await QuestionCandidateValidationOrchestrator().validate_candidate(db, task, candidate)
         candidate.content_hash = compute_candidate_content_hash(candidate)
         if candidate.validation_status == "PASSED":
             candidate.validated_content_hash = candidate.content_hash
