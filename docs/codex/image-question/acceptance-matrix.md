@@ -6,6 +6,16 @@
 - 结果只允许填写：`PASS`、`FAIL`、`BLOCKED_KNOWN_ISSUE`、`NOT_RUN`、`NOT_APPLICABLE`。
 - 不得将未执行、跳过或失败项目写成通过。
 
+## 2026-07-11 图片题重复调用提示与前端路由恢复
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| NAV-01 | 已存在图片候选题时重复生成显示幂等信息而非失败警告 | PASS | `skippedDuplicate === skippedCount` 分支提示直接审核现有图片题 |
+| NAV-02 | 旧页面引用失效懒加载模块时自动恢复目标路由 | PASS | `router.onError()` 识别 dynamic import/chunk/module script 错误并单次刷新 |
+| NAV-03 | 入口 HTML 不被浏览器长期缓存 | PASS | Nginx `index.html`: `no-cache, no-store, must-revalidate` |
+| NAV-04 | 哈希静态资源安全长期缓存且缺失资源不回退 HTML | PASS | Nginx `/assets/`: immutable + `try_files $uri =404` |
+| NAV-05 | 管理端构建和 Compose 配置校验通过 | PASS | admin build PASS；`docker compose config --quiet` PASS |
+
 ## 2026-07-11 图片题审批与组卷数量修复
 
 | ID | Acceptance item | Result | Evidence |

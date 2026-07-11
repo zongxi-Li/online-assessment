@@ -160,6 +160,25 @@ const router = createRouter({
   routes,
 })
 
+const CHUNK_RELOAD_KEY = 'admin-route-chunk-reload'
+
+function isStaleChunkError(error) {
+  const message = String(error?.message || error || '')
+  return /dynamically imported module|loading chunk|module script failed|importing a module script/i.test(message)
+}
+
+router.onError((error, to) => {
+  if (!isStaleChunkError(error)) return
+  const target = to?.fullPath || window.location.pathname + window.location.search
+  if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === target) return
+  sessionStorage.setItem(CHUNK_RELOAD_KEY, target)
+  window.location.assign(target)
+})
+
+router.afterEach(() => {
+  sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+})
+
 router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
   if (to.meta.public) {

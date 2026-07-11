@@ -1427,11 +1427,14 @@ async function generateImageCandidatesFromBindings() {
     const data = res.data || {}
     const generatedCount = data.generatedCount ?? data.generated_count ?? 0
     const skippedCount = data.skippedCount ?? data.skipped_count ?? 0
+    const skippedDuplicate = data.skippedDuplicate ?? data.skipped_duplicate ?? 0
     const skippedInsufficientDistractors = data.skippedInsufficientDistractors ?? data.skipped_insufficient_distractors ?? 0
     if (generatedCount > 0) {
       ElMessage.success(`已生成图片单选候选题 ${generatedCount} 道；跳过 ${skippedCount} 道；干扰项不足 ${skippedInsufficientDistractors} 道。`)
+    } else if (skippedDuplicate > 0 && skippedDuplicate === skippedCount) {
+      ElMessage.info(`${skippedDuplicate} 个图片绑定已经有候选题，本次未重复生成。请直接审核现有图片题。`)
     } else {
-      ElMessage.warning(`未生成图片单选候选题。可能没有 CONFIRMED 图片绑定、没有 CONFIRMED 知识块、干扰项不足、图片绑定尚未人工确认，或重复调用被跳过。跳过 ${skippedCount} 道，干扰项不足 ${skippedInsufficientDistractors} 道。`)
+      ElMessage.warning(`未生成图片单选候选题。请检查已确认图片绑定、已确认知识块和干扰项。跳过 ${skippedCount} 道，其中重复 ${skippedDuplicate} 道、干扰项不足 ${skippedInsufficientDistractors} 道。`)
     }
     await loadCandidates()
   } finally {

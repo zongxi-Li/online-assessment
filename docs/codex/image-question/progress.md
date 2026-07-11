@@ -1,5 +1,21 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-11 图片题重复调用提示与前端路由恢复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - 现场图片题生成返回 `skippedDuplicate=4`、`skippedInsufficientDistractors=0`，表示 4 个图片绑定均已有候选题；旧提示把正常幂等跳过混入“未生成”警告。
+  - 截图仍显示旧版按钮文案，而当前构建已使用新文案；多次容器更新后，已打开页面继续引用旧哈希懒加载模块，点击“题库”时无法完成动态路由加载。
+- Scope:
+  - 当全部跳过项均为已存在候选题时显示普通信息，明确引导审核现有图片题；真实缺绑定、缺知识块或干扰项不足仍显示警告。
+  - Vue Router 捕获旧动态模块加载错误，对目标路由执行一次自动整页刷新恢复。
+  - Nginx 对 `index.html` 禁止缓存，对哈希 assets 使用 immutable 缓存，缺失 assets 返回 404 而不是 SPA HTML。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - `docker compose config --quiet`: PASS.
+- Known issues: no new open issue.
+- Commit: pending.
+
 ## 2026-07-11 图片题审批与组卷数量修复
 - Status: COMPLETED
 - Migration: none.
