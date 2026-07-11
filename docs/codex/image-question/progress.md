@@ -19,6 +19,7 @@
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
 - Known issues: no new open issue; `IQ-0005` remains limited to Word/PDF export image embedding.
 - Commit: `192a31e feat: expose image question workflow in V2 workbench`.
+- Follow-up: `c824599 fix: unblock image question generation review`.
 
 ## 2026-07-10 V2 工作台轮询与候选题幂等修复
 - Status: COMPLETED
