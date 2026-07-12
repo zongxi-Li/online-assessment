@@ -12,7 +12,7 @@
     <view class="form-item"><input class="input" placeholder="密码" password="true" value="{{password}}" bindinput="onPasswordInput" /></view>
     <block wx:if="{{mode==='register'}}">
       <view class="form-item"><input class="input" placeholder="确认密码" password="true" value="{{confirmPassword}}" data-field="confirmPassword" bindinput="onFieldInput" /></view>
-      <view class="form-item"><input class="input" placeholder="工号（仅工人填写）" value="{{employeeNo}}" data-field="employeeNo" bindinput="onFieldInput" /></view>
+      <view class="form-item"><input class="input" placeholder="工人账号（仅工人填写）" value="{{employeeNo}}" data-field="employeeNo" bindinput="onFieldInput" /></view>
       <view class="security-note">角色与车间范围由邀请码确定，注册后不可自行修改</view>
     </block>
     <button wx:if="{{mode==='login'}}" class="btn-primary" bindtap="handleLogin" loading="{{loading}}" disabled="{{loading}}">登录</button>

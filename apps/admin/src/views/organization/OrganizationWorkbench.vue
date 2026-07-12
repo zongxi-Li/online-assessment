@@ -22,7 +22,7 @@
 
     <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据" @selection-change="selectedWorkers = $event">
       <el-table-column v-if="active === 'workers'" type="selection" width="44" :selectable="row => !row.user_id && row.employment_status === 'ACTIVE'" />
-      <el-table-column v-if="active === 'workers'" prop="employee_no" label="工号" width="110" />
+      <el-table-column v-if="active === 'workers'" prop="employee_no" label="账号" width="130" />
       <el-table-column :prop="active === 'workers' ? 'real_name' : active === 'managers' ? 'display_name' : 'name'" label="名称" min-width="130" />
       <el-table-column v-if="active === 'workers'" label="手机号" min-width="120">
         <template #default="{ row }">{{ phoneLabel(row.phone) }}</template>
@@ -70,7 +70,7 @@
         <el-form-item v-if="!['workers', 'managers'].includes(active)" label="编码" prop="code"><el-input v-model.trim="form.code" /></el-form-item>
         <template v-if="active === 'workers'">
           <div class="form-grid">
-            <el-form-item label="工号" prop="employee_no"><el-input v-model.trim="form.employee_no" /></el-form-item>
+            <el-form-item label="账号" prop="employee_no"><el-input v-model.trim="form.employee_no" placeholder="英文、数字、下划线等" /></el-form-item>
             <el-form-item label="手机号" prop="phone"><el-input v-model.trim="form.phone" maxlength="11" /></el-form-item>
           </div>
         </template>
@@ -95,13 +95,13 @@
           <el-radio-group v-model="importForm.mode"><el-radio-button value="excel">Excel 文件</el-radio-button><el-radio-button value="text">手工粘贴</el-radio-button></el-radio-group>
         </el-form-item>
         <template v-if="importForm.mode === 'excel'">
-          <div class="template-row"><span>按模板填写工号、姓名、手机号及组织编码</span><el-button link type="primary" @click="downloadTemplate">下载模板</el-button></div>
+          <div class="template-row"><span>按模板填写账号、姓名、手机号及组织编码</span><el-button link type="primary" @click="downloadTemplate">下载模板</el-button></div>
           <el-upload drag accept=".xlsx" :auto-upload="false" :limit="1" :on-change="selectImportFile" :on-remove="() => importFile = null">
             <el-icon class="el-icon--upload"><Upload /></el-icon><div class="el-upload__text">拖入或选择 .xlsx 文件</div>
           </el-upload>
         </template>
         <template v-else>
-          <el-alert title="每行填写：工号, 姓名, 手机号。所有人员导入到同一车间。" type="info" :closable="false" show-icon />
+          <el-alert title="每行填写：账号, 姓名, 手机号。所有人员导入到同一车间。" type="info" :closable="false" show-icon />
           <el-form-item label="所属车间"><el-select v-model="importForm.workshopId" style="width: 100%"><el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
           <el-form-item label="人员数据"><el-input v-model="importForm.text" type="textarea" :rows="8" placeholder="EMP001, 张三, 13800000000&#10;EMP002, 李四, 13800000001" /></el-form-item>
         </template>
@@ -189,10 +189,15 @@ const activeLabel = computed(() => labels[active.value])
 const canCreate = computed(() => active.value !== 'managers' && (isSystemAdmin.value || ['teams', 'workers'].includes(active.value)))
 const form = reactive({ name: '', code: '', employee_no: '', phone: '', workshop_id: '', team_id: '', position_id: '', generateInvitation: true })
 const importForm = reactive({ mode: 'excel', workshopId: '', text: '', generateInvitations: true })
+const accountPattern = /^[A-Za-z0-9_.-]+$/
 const rules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
   code: [{ required: true, message: '请输入编码', trigger: 'blur' }],
-  employee_no: [{ required: true, message: '请输入工号', trigger: 'blur' }],
+  employee_no: [
+    { required: true, message: '请输入账号', trigger: 'blur' },
+    { min: 3, message: '账号至少 3 个字符', trigger: 'blur' },
+    { pattern: accountPattern, message: '账号只能包含英文、数字、下划线、点和短横线', trigger: 'blur' },
+  ],
   phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }, { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' }],
   workshop_id: [{ required: true, message: '请选择车间', trigger: 'change' }],
 }
@@ -301,7 +306,7 @@ async function importWorkers() {
   } else {
     if (!importForm.workshopId) return ElMessage.warning('请选择车间')
     const workers = importForm.text.split(/\r?\n/).filter(Boolean).map(line => line.split(/[,，]/).map(item => item.trim())).map(([employeeNo, realName, phone]) => ({ employeeNo, realName, phone, workshopId: importForm.workshopId, teamId: null, positionId: null }))
-    if (!workers.length || workers.some(item => !item.employeeNo || !item.realName || !/^1[3-9]\d{9}$/.test(item.phone))) return ElMessage.warning('请检查每行的工号、姓名和手机号')
+    if (!workers.length || workers.some(item => !item.employeeNo || !accountPattern.test(item.employeeNo) || !item.realName || !/^1[3-9]\d{9}$/.test(item.phone))) return ElMessage.warning('请检查每行的账号、姓名和手机号')
     request = () => importWorkerProfiles({ workers, generateInvitations: importForm.generateInvitations, expiresInHours: 72 })
   }
   saving.value = true

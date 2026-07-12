@@ -40,8 +40,8 @@ function formatValidationError(item) {
     password: '密码',
     confirmPassword: '确认密码',
     confirm_password: '确认密码',
-    employeeNo: '工号',
-    employee_no: '工号',
+    employeeNo: '账号',
+    employee_no: '账号',
   }
   const loc = Array.isArray(item.loc) ? item.loc : []
   const field = loc[loc.length - 1]

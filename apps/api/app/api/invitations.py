@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import StreamingResponse
 
@@ -85,11 +86,10 @@ async def _create_profile(db: AsyncSession, actor: User, data: WorkerProfileCrea
     await _validate_profile_refs(db, actor, data)
     duplicate = await db.scalar(select(WorkerProfile.id).where(
         WorkerProfile.tenant_id == actor.tenant_id,
-        WorkerProfile.deleted_at.is_(None),
         (WorkerProfile.employee_no == data.employee_no) | (WorkerProfile.phone == data.phone),
     ))
     if duplicate:
-        raise business_error("WORKER_PROFILE_DUPLICATE", "工号或手机号已存在", 409)
+        raise business_error("WORKER_PROFILE_DUPLICATE", "账号或手机号已存在", 409)
     profile = WorkerProfile(
         tenant_id=actor.tenant_id, employee_no=data.employee_no, real_name=data.real_name,
         phone=data.phone, workshop_id=data.workshop_id, team_id=data.team_id,
@@ -97,7 +97,12 @@ async def _create_profile(db: AsyncSession, actor: User, data: WorkerProfileCrea
         activation_status="PENDING_ACTIVATION", created_by=actor.id,
     )
     db.add(profile)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if "uq_worker_profiles_tenant_employee_no" in str(exc.orig) or "uq_worker_profiles_tenant_phone" in str(exc.orig):
+            raise business_error("WORKER_PROFILE_DUPLICATE", "账号或手机号已存在", 409) from exc
+        raise
     return profile
 
 

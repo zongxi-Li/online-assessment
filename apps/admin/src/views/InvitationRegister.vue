@@ -20,7 +20,7 @@
           <el-form-item label="密码" prop="password"><el-input v-model="form.password" type="password" show-password autocomplete="new-password" /></el-form-item>
           <el-form-item label="确认密码" prop="confirmPassword"><el-input v-model="form.confirmPassword" type="password" show-password autocomplete="new-password" /></el-form-item>
         </div>
-        <el-form-item label="工号（仅工人必填）" prop="employeeNo"><el-input v-model.trim="form.employeeNo" placeholder="管理员邀请无需填写" /></el-form-item>
+        <el-form-item label="工人账号（仅工人必填）" prop="employeeNo"><el-input v-model.trim="form.employeeNo" placeholder="管理员邀请无需填写" /></el-form-item>
         <el-button class="submit-button" type="primary" size="large" :loading="loading" @click="submit">完成注册</el-button>
       </el-form>
     </section>

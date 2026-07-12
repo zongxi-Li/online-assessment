@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PHONE_PATTERN = r"^1[3-9]\d{9}$"
+ACCOUNT_PATTERN = r"^[A-Za-z0-9_.-]+$"
 
 
 class StrictModel(BaseModel):
@@ -31,7 +32,7 @@ class WorkerInvitationBatch(WorkerInvitationCreate):
 
 class InvitationRegister(StrictModel):
     invitation_code: str = Field(alias="invitationCode", min_length=20, max_length=200)
-    username: str = Field(min_length=3, max_length=100, pattern=r"^[A-Za-z0-9_.-]+$")
+    username: str = Field(min_length=3, max_length=100, pattern=ACCOUNT_PATTERN)
     phone: str = Field(pattern=PHONE_PATTERN)
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(alias="confirmPassword", min_length=8, max_length=128)
@@ -47,7 +48,7 @@ class InvitationRegister(StrictModel):
 
 
 class WorkerProfileCreate(StrictModel):
-    employee_no: str = Field(alias="employeeNo", min_length=1, max_length=100)
+    employee_no: str = Field(alias="employeeNo", min_length=3, max_length=100, pattern=ACCOUNT_PATTERN)
     real_name: str = Field(alias="realName", min_length=1, max_length=100)
     phone: str = Field(pattern=PHONE_PATTERN)
     workshop_id: str = Field(alias="workshopId")

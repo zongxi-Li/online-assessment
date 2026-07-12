@@ -51,6 +51,38 @@ async def create_profile(client, workshop_id: str, suffix: str):
     return response.json()["data"]
 
 
+@pytest.mark.asyncio
+async def test_create_worker_profile_uses_account_and_allows_chinese_name(auth_client):
+    workshop = await create_workshop(auth_client, "ACCOUNT")
+    created = await auth_client.post("/api/admin/workers", json={
+        "employeeNo": "worker_zhangsan",
+        "realName": "张三",
+        "phone": "13800001001",
+        "workshopId": workshop,
+    })
+    assert created.status_code == 200, created.text
+    profile = created.json()["data"]
+    assert profile["employee_no"] == "worker_zhangsan"
+    assert profile["real_name"] == "张三"
+
+    duplicate_phone = await auth_client.post("/api/admin/workers", json={
+        "employeeNo": "worker_lisi",
+        "realName": "李四",
+        "phone": "13800001001",
+        "workshopId": workshop,
+    })
+    assert duplicate_phone.status_code == 409, duplicate_phone.text
+    assert duplicate_phone.json()["detail"]["code"] == "WORKER_PROFILE_DUPLICATE"
+
+    chinese_account = await auth_client.post("/api/admin/workers", json={
+        "employeeNo": "张三",
+        "realName": "张三",
+        "phone": "13800001002",
+        "workshopId": workshop,
+    })
+    assert chinese_account.status_code == 422
+
+
 def worker_import_file(rows: list[list[str]]) -> bytes:
     workbook = Workbook()
     sheet = workbook.active
