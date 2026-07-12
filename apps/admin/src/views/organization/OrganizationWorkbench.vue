@@ -21,8 +21,8 @@
     </el-tabs>
 
     <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据" @selection-change="selectedWorkers = $event">
-      <el-table-column v-if="active === 'workers'" type="selection" width="44" :selectable="row => !row.user_id && row.employment_status === 'ACTIVE'" />
-      <el-table-column v-if="active === 'workers'" prop="employee_no" label="账号" width="130" />
+      <el-table-column v-if="active === 'workers'" type="selection" width="44" :selectable="row => row.activation_status === 'PENDING_ACTIVATION' && row.employment_status === 'ACTIVE'" />
+      <el-table-column v-if="active === 'workers'" prop="employee_no" label="工号" width="130" />
       <el-table-column :prop="active === 'workers' ? 'real_name' : active === 'managers' ? 'display_name' : 'name'" label="名称" min-width="130" />
       <el-table-column v-if="active === 'workers'" label="手机号" min-width="120">
         <template #default="{ row }">{{ phoneLabel(row.phone) }}</template>
@@ -37,8 +37,8 @@
       <el-table-column v-if="active === 'workers'" label="岗位" min-width="110" class-name="mobile-hidden" label-class-name="mobile-hidden">
         <template #default="{ row }">{{ positionName(row.position_id) }}</template>
       </el-table-column>
-      <el-table-column v-if="active === 'workers'" label="账号" width="90">
-        <template #default="{ row }"><el-tag :type="row.user_id ? 'success' : 'warning'">{{ row.user_id ? '已激活' : '待激活' }}</el-tag></template>
+      <el-table-column v-if="active === 'workers'" label="激活" width="90">
+        <template #default="{ row }"><el-tag :type="row.activation_status === 'ACTIVE' ? 'success' : 'warning'">{{ row.activation_status === 'ACTIVE' ? '已激活' : '待激活' }}</el-tag></template>
       </el-table-column>
       <el-table-column label="状态" width="90">
         <template #default="{ row }"><el-tag :type="statusType(row)">{{ statusLabel(row) }}</el-tag></template>
@@ -46,7 +46,7 @@
       <el-table-column label="操作" width="230" fixed="right">
         <template #default="{ row }">
           <template v-if="active === 'workers'">
-            <el-button v-if="!row.user_id && row.employment_status === 'ACTIVE'" link type="primary" @click="inviteWorker(row)">生成邀请码</el-button>
+            <el-button v-if="row.activation_status === 'PENDING_ACTIVATION' && row.employment_status === 'ACTIVE'" link type="primary" @click="inviteWorker(row)">生成邀请码</el-button>
             <el-dropdown v-if="row.employment_status === 'ACTIVE'" @command="value => changeStatus(row, value)">
               <el-button link type="danger">人员状态<el-icon><ArrowDown /></el-icon></el-button>
               <template #dropdown>
@@ -70,7 +70,7 @@
         <el-form-item v-if="!['workers', 'managers'].includes(active)" label="编码" prop="code"><el-input v-model.trim="form.code" /></el-form-item>
         <template v-if="active === 'workers'">
           <div class="form-grid">
-            <el-form-item label="账号" prop="employee_no"><el-input v-model.trim="form.employee_no" placeholder="英文、数字、下划线等" /></el-form-item>
+            <el-form-item label="工号" prop="employee_no"><el-input v-model.trim="form.employee_no" placeholder="英文、数字、下划线等，保存后转为大写" /></el-form-item>
             <el-form-item label="手机号" prop="phone"><el-input v-model.trim="form.phone" maxlength="11" /></el-form-item>
           </div>
         </template>
@@ -194,9 +194,9 @@ const rules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
   code: [{ required: true, message: '请输入编码', trigger: 'blur' }],
   employee_no: [
-    { required: true, message: '请输入账号', trigger: 'blur' },
-    { min: 3, message: '账号至少 3 个字符', trigger: 'blur' },
-    { pattern: accountPattern, message: '账号只能包含英文、数字、下划线、点和短横线', trigger: 'blur' },
+    { required: true, message: '请输入工号', trigger: 'blur' },
+    { min: 3, message: '工号至少 3 个字符', trigger: 'blur' },
+    { pattern: accountPattern, message: '工号只能包含英文、数字、下划线、点和短横线', trigger: 'blur' },
   ],
   phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }, { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' }],
   workshop_id: [{ required: true, message: '请选择车间', trigger: 'change' }],
@@ -337,7 +337,7 @@ async function changeStatus(row, status) {
 
 function canDeleteRow(row) {
   if (active.value === 'managers') return false
-  if (active.value === 'workers') return !row.user_id
+  if (active.value === 'workers') return row.activation_status === 'PENDING_ACTIVATION'
   return isSystemAdmin.value || active.value === 'teams'
 }
 

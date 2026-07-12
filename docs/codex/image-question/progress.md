@@ -1,5 +1,23 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 工号即工人登录账号邀请注册改造
+- Status: COMPLETED
+- Migration: `apps/api/alembic/versions/0029_worker_employee_no_login.py`.
+- Scope:
+  - 工号统一 `strip + upper` 并提升为全系统唯一；管理员新增工人时同事务创建并绑定无密码的 `PENDING_ACTIVATION` WORKER User。
+  - 工人初始邀请改为激活既有 User，激活时原子更新 User、WorkerProfile 和 Invitation；管理员邀请注册保持原字段兼容。
+  - 新增邀请预览接口，工人只返回脱敏档案；过期、撤销、已使用和锁定状态可预览且不消费 Token。
+  - 管理端和小程序的工人邀请表单仅提交邀请码与两次密码；账号文案统一为工号。
+  - Demo 工人改为 `username == employee_no` 且各自绑定唯一 WorkerProfile，连续执行两次保持幂等。
+- Verification:
+  - `alembic upgrade head`, `0029 -> 0028 -> 0029`: PASS; final head `0029`.
+  - `pytest tests/test_invitations.py tests/test_auth.py tests/test_workshop_training_flow.py -q`: PASS, 41 passed.
+  - full backend with test executor/provider overrides: PASS, 218 passed, 4 skipped.
+  - targeted Ruff and compileall: PASS.
+  - admin build: PASS; mini-program JavaScript syntax check: PASS.
+  - demo seed executed twice and database identity/profile query: PASS.
+- Known issues: no new open issue.
+
 ## 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复
 - Status: COMPLETED
 - Migration: none.

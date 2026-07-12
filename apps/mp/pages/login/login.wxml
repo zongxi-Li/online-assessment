@@ -4,19 +4,24 @@
     <view class="mode-switch"><view class="mode {{mode==='login'?'active':''}}" data-mode="login" bindtap="setMode">账号登录</view><view class="mode {{mode==='register'?'active':''}}" data-mode="register" bindtap="setMode">邀请码注册</view></view>
     <block wx:if="{{mode==='register'}}">
       <view class="form-item"><input class="input" placeholder="一次性邀请码" value="{{invitationCode}}" data-field="invitationCode" bindinput="onFieldInput" /></view>
+      <button class="btn-secondary" bindtap="previewInvitation" loading="{{loading}}" disabled="{{loading}}">查看邀请</button>
+      <view wx:if="{{invitationPreview&&invitationPreview.targetRole==='WORKER'}}" class="security-note">
+        <text>{{invitationPreview.worker.realName}} · {{invitationPreview.worker.employeeNo}}</text>
+        <text>{{invitationPreview.worker.maskedPhone}} · {{invitationPreview.worker.workshopName}}</text>
+        <text>{{invitationPreview.worker.teamName}} · {{invitationPreview.worker.positionName}}</text>
+      </view>
     </block>
-    <view class="form-item"><input class="input" placeholder="用户名" value="{{username}}" bindinput="onUsernameInput" /></view>
-    <block wx:if="{{mode==='register'}}">
+    <view wx:if="{{mode==='login'||(mode==='register'&&invitationPreview&&invitationPreview.targetRole!=='WORKER')}}" class="form-item"><input class="input" placeholder="用户名" value="{{username}}" bindinput="onUsernameInput" /></view>
+    <block wx:if="{{mode==='register'&&invitationPreview&&invitationPreview.targetRole!=='WORKER'}}">
       <view class="form-item"><input class="input" type="number" maxlength="11" placeholder="邀请绑定的手机号" value="{{phone}}" data-field="phone" bindinput="onFieldInput" /></view>
     </block>
-    <view class="form-item"><input class="input" placeholder="密码" password="true" value="{{password}}" bindinput="onPasswordInput" /></view>
-    <block wx:if="{{mode==='register'}}">
+    <view wx:if="{{mode==='login'||(mode==='register'&&invitationPreview&&invitationPreview.valid)}}" class="form-item"><input class="input" placeholder="密码" password="true" value="{{password}}" bindinput="onPasswordInput" /></view>
+    <block wx:if="{{mode==='register'&&invitationPreview&&invitationPreview.valid}}">
       <view class="form-item"><input class="input" placeholder="确认密码" password="true" value="{{confirmPassword}}" data-field="confirmPassword" bindinput="onFieldInput" /></view>
-      <view class="form-item"><input class="input" placeholder="工人账号（仅工人填写）" value="{{employeeNo}}" data-field="employeeNo" bindinput="onFieldInput" /></view>
       <view class="security-note">角色与车间范围由邀请码确定，注册后不可自行修改</view>
     </block>
     <button wx:if="{{mode==='login'}}" class="btn-primary" bindtap="handleLogin" loading="{{loading}}" disabled="{{loading}}">登录</button>
-    <button wx:else class="btn-primary" bindtap="handleRegister" loading="{{loading}}" disabled="{{loading}}">完成注册</button>
+    <button wx:else class="btn-primary" bindtap="handleRegister" loading="{{loading}}" disabled="{{loading||!invitationPreview||!invitationPreview.valid}}">完成注册</button>
   </view>
   <view class="tips"><text>系统不开放自由注册，请联系管理员获取邀请码</text></view>
 </view>

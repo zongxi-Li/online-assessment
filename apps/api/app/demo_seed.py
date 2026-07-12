@@ -5,10 +5,11 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 from app.core.security import hash_password
 from app.database import async_session_factory
+from app.models.access import WorkerProfile
 from app.models.content import Document, DocumentVersion
 from app.models.exam import Exam, ExamAnswer, ExamAttempt
 from app.models.identity import Role, Tenant, User
@@ -55,8 +56,9 @@ async def _upsert_demo_user(
     team_id: str | None = None,
     position_id: str | None = None,
     employee_no: str | None = None,
+    phone: str | None = None,
 ) -> User:
-    user = await db.scalar(select(User).where(User.username == username))
+    user = await db.scalar(select(User).where(or_(User.id == user_id, User.username == username)))
     if user is None:
         user = User(id=user_id, tenant_id=TENANT_ID, username=username, display_name=display_name)
         db.add(user)
@@ -71,8 +73,36 @@ async def _upsert_demo_user(
     user.team_id = team_id
     user.position_id = position_id
     user.employee_no = employee_no
+    user.phone = phone
     await db.flush()
     return user
+
+
+async def _upsert_demo_worker_profile(
+    db,
+    *,
+    profile_id: str,
+    user: User,
+    real_name: str,
+    phone: str,
+) -> WorkerProfile:
+    profile = await db.get(WorkerProfile, profile_id)
+    if profile is None:
+        profile = WorkerProfile(id=profile_id, tenant_id=TENANT_ID, employee_no=user.username)
+        db.add(profile)
+    profile.employee_no = user.username
+    profile.real_name = real_name
+    profile.phone = phone
+    profile.workshop_id = user.workshop_id
+    profile.team_id = user.team_id
+    profile.position_id = user.position_id
+    profile.user_id = user.id
+    profile.employment_status = "ACTIVE"
+    profile.activation_status = "ACTIVE"
+    profile.created_by = user.created_by
+    profile.updated_by = user.id
+    await db.flush()
+    return profile
 
 
 QUESTION_DEFINITIONS = [
@@ -328,24 +358,40 @@ async def seed_demo() -> None:
         worker_one = await _upsert_demo_user(
             db,
             user_id="demo-worker-001",
-            username="demo_worker01",
+            username="DEMO001",
             display_name="演示工人一",
             role=worker_role,
             workshop_id=workshop.id,
             team_id=team.id,
             position_id=assembler.id,
             employee_no="DEMO001",
+            phone="13800008001",
         )
         worker_two = await _upsert_demo_user(
             db,
             user_id="demo-worker-002",
-            username="demo_worker02",
+            username="DEMO002",
             display_name="演示工人二",
             role=worker_role,
             workshop_id=workshop.id,
             team_id=team.id,
             position_id=inspector.id,
             employee_no="DEMO002",
+            phone="13800008002",
+        )
+        await _upsert_demo_worker_profile(
+            db,
+            profile_id="demo-worker-profile-001",
+            user=worker_one,
+            real_name="演示工人一",
+            phone="13800008001",
+        )
+        await _upsert_demo_worker_profile(
+            db,
+            profile_id="demo-worker-profile-002",
+            user=worker_two,
+            real_name="演示工人二",
+            phone="13800008002",
         )
         workshop.manager_id = manager.id
         team.manager_id = manager.id
@@ -590,8 +636,8 @@ async def seed_demo() -> None:
 
     print("演示数据初始化完成")
     print("车间负责人: demo_manager / demo123456")
-    print("待考试工人: demo_worker01 / demo123456")
-    print("已有成绩工人: demo_worker02 / demo123456")
+    print("待考试工人: DEMO001 / demo123456")
+    print("已有成绩工人: DEMO002 / demo123456")
 
 
 if __name__ == "__main__":

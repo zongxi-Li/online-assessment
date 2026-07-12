@@ -46,7 +46,7 @@ async def _register_manager(client, phone: str, username: str, workshop_ids: lis
     assert registered.status_code == 200, registered.text
 
 
-async def _register_worker(client, workshop_id: str, employee_no: str, phone: str, username: str) -> str:
+async def _register_worker(client, workshop_id: str, employee_no: str, phone: str) -> str:
     profile = await client.post(
         "/api/admin/workers",
         json={"employeeNo": employee_no, "realName": "测试工人", "phone": phone, "workshopId": workshop_id},
@@ -61,11 +61,8 @@ async def _register_worker(client, workshop_id: str, employee_no: str, phone: st
         "/api/auth/invitation-register",
         json={
             "invitationCode": invited.json()["data"]["invitation_code"],
-            "username": username,
-            "phone": phone,
             "password": "Worker123!",
             "confirmPassword": "Worker123!",
-            "employeeNo": employee_no,
         },
     )
     assert registered.status_code == 200, registered.text
@@ -396,7 +393,7 @@ async def test_question_paper_and_exam_delete_rules(auth_client):
     assert deleted_paper.status_code == 200, deleted_paper.text
     assert deleted_paper.json()["data"]["deleted"] is True
 
-    worker_id = await _register_worker(auth_client, workshop_id, "DEL-WORKER-01", "13800001002", "delete-worker")
+    worker_id = await _register_worker(auth_client, workshop_id, "DEL-WORKER-01", "13800001002")
     second_question = await auth_client.post(
         "/api/questions",
         json={
@@ -754,7 +751,7 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     admin_token = auth_client.headers["Authorization"]
     workshop_response = await auth_client.post("/api/workshops", json={"name": "装配车间", "code": "ASSEMBLY"})
     workshop_id = workshop_response.json()["data"]["id"]
-    worker_id = await _register_worker(auth_client, workshop_id, "001", "13800000002", "worker-001")
+    worker_id = await _register_worker(auth_client, workshop_id, "001", "13800000002")
 
     upload = await auth_client.post(
         "/api/training-documents/upload",
@@ -842,7 +839,7 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     )
     assert changed.status_code == 200, changed.text
 
-    worker_token = await _login(auth_client, "worker-001", "Worker123!")
+    worker_token = await _login(auth_client, "001", "Worker123!")
     auth_client.headers["Authorization"] = f"Bearer {worker_token}"
     worker_me = await auth_client.get("/api/auth/me")
     assert worker_me.json()["data"]["role_code"] == "WORKER"

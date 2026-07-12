@@ -3,6 +3,7 @@ import request from './request'
 // 认证
 export const login = (data) => request.post('/auth/login', data)
 export const invitationRegister = (data) => request.post('/auth/invitation-register', data)
+export const previewInvitation = (token) => request.get('/auth/invitations/preview', { params: { token } })
 export const getMe = () => request.get('/auth/me')
 export const getMyProfile = () => request.get('/auth/me/profile')
 export const changePassword = (data) => request.post('/auth/change-password', data)

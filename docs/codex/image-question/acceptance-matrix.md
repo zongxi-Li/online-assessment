@@ -1,5 +1,20 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-12 工号即工人登录账号邀请注册改造
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| WORKER-ID-01 | 新增工人同事务创建并绑定待激活 User | PASS | API 集成测试断言 User 状态、空密码和 WorkerProfile.user_id |
+| WORKER-ID-02 | 工号全局唯一且统一 strip + upper | PASS | Schema、数据库唯一约束、跨租户与大小写回归 |
+| WORKER-ID-03 | 待激活/空密码账号不能登录 | PASS | `authenticate_user` 状态和密码检查；认证回归 |
+| WORKER-ID-04 | 已绑定待激活 User 可生成邀请，ACTIVE 禁止重邀 | PASS | `test_invitations.py` 邀请状态回归 |
+| WORKER-ID-05 | 预览只返回脱敏档案且不消费 Token | PASS | WORKER 预览及 EXPIRED/REVOKED/USED/LOCKED 状态断言 |
+| WORKER-ID-06 | 工人注册只激活既有 User，拒绝身份字段 | PASS | username/phone/employeeNo 拒绝；User 数量不增加 |
+| WORKER-ID-07 | 激活更新三个实体且并发仅一次成功 | PASS | User/WorkerProfile ACTIVE、Invitation USED、并发 200/409 |
+| WORKER-ID-08 | 管理员邀请注册保持兼容 | PASS | system/workshop admin invitation regression |
+| WORKER-ID-09 | Web、小程序和 Demo 数据同步 | PASS | admin build、JS syntax、seed 两次执行及数据库查询 |
+| WORKER-ID-10 | 迁移阻断冲突并可降级再升级 | PASS | 0029 冲突前置检查；PostgreSQL downgrade/upgrade PASS |
+
 ## 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复
 
 | ID | Acceptance item | Result | Evidence |

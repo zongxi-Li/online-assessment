@@ -9,12 +9,17 @@ Page({
     phone: '',
     password: '',
     confirmPassword: '',
-    employeeNo: '',
+    invitationPreview: null,
     loading: false,
   },
 
-  onLoad() {
+  onLoad(options) {
     this.setData({ username: '', password: '' })
+    const token = options && (options.token || options.invitationCode)
+    if (token) {
+      this.setData({ mode: 'register', invitationCode: token })
+      this.previewInvitation()
+    }
   },
 
   onUsernameInput(e) {
@@ -26,11 +31,24 @@ Page({
   },
 
   setMode(e) {
-    this.setData({ mode: e.currentTarget.dataset.mode })
+    this.setData({ mode: e.currentTarget.dataset.mode, invitationPreview: null })
   },
 
   onFieldInput(e) {
-    this.setData({ [e.currentTarget.dataset.field]: e.detail.value })
+    const field = e.currentTarget.dataset.field
+    const update = { [field]: e.detail.value }
+    if (field === 'invitationCode') update.invitationPreview = null
+    this.setData(update)
+  },
+
+  async previewInvitation() {
+    if (!this.data.invitationCode) return wx.showToast({ title: '请输入邀请码', icon: 'none' })
+    this.setData({ loading: true })
+    try {
+      const response = await api.previewInvitation(this.data.invitationCode)
+      this.setData({ invitationPreview: response.data })
+      if (!response.data.valid) wx.showToast({ title: `邀请码${response.data.status}`, icon: 'none' })
+    } finally { this.setData({ loading: false }) }
   },
 
   async handleLogin() {
@@ -62,16 +80,20 @@ Page({
   },
 
   async handleRegister() {
-    const { invitationCode, username, phone, password, confirmPassword, employeeNo } = this.data
-    if (!invitationCode || !username || !phone || !password || !confirmPassword) return wx.showToast({ title: '请填写完整注册信息', icon: 'none' })
-    if (!/^1[3-9]\d{9}$/.test(phone)) return wx.showToast({ title: '手机号格式不正确', icon: 'none' })
+    const { invitationCode, username, phone, password, confirmPassword, invitationPreview } = this.data
+    if (!invitationPreview || !invitationPreview.valid) return wx.showToast({ title: '请先查看邀请信息', icon: 'none' })
+    const isWorker = invitationPreview.targetRole === 'WORKER'
+    if (!invitationCode || !password || !confirmPassword || (!isWorker && (!username || !phone))) return wx.showToast({ title: '请填写完整注册信息', icon: 'none' })
+    if (!isWorker && !/^1[3-9]\d{9}$/.test(phone)) return wx.showToast({ title: '手机号格式不正确', icon: 'none' })
     if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) return wx.showToast({ title: '密码至少8位且含字母和数字', icon: 'none' })
     if (password !== confirmPassword) return wx.showToast({ title: '两次密码不一致', icon: 'none' })
     this.setData({ loading: true })
     try {
-      await api.invitationRegister({ invitationCode, username, phone, password, confirmPassword, employeeNo: employeeNo || null })
+      const payload = { invitationCode, password, confirmPassword }
+      if (!isWorker) Object.assign(payload, { username, phone })
+      await api.invitationRegister(payload)
       wx.showToast({ title: '注册成功', icon: 'success' })
-      this.setData({ mode: 'login', password: '', confirmPassword: '' })
+      this.setData({ mode: 'login', username: isWorker ? invitationPreview.worker.employeeNo : username, password: '', confirmPassword: '', invitationPreview: null })
     } finally { this.setData({ loading: false }) }
   },
 })

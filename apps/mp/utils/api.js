@@ -81,6 +81,10 @@ function invitationRegister(data) {
   return post('/auth/invitation-register', data)
 }
 
+function previewInvitation(token) {
+  return get('/auth/invitations/preview', { token })
+}
+
 function checkLogin() {
   if (!app.globalData.token) {
     wx.redirectTo({ url: '/pages/login/login' })
@@ -98,5 +102,6 @@ module.exports = {
   upload,
   login,
   invitationRegister,
+  previewInvitation,
   checkLogin,
 }
