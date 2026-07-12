@@ -1,5 +1,15 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 V2 审核工作台多余空白移除
+- Status: COMPLETED
+- Migration: none.
+- Scope: 移除双栏容器及面板的固定 `586px` 最小高度，改为由当前阶段真实内容决定高度；Grid 继续拉伸较短面板，保留左右底部对齐。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - `docker compose up -d --build admin-web`: PASS; admin-web and API recreated, API healthy.
+  - Edge headless at 1920x1080: machine parse and knowledge gate panels both measured `571px`, bottom delta `0px`, no horizontal overflow, no console warnings/errors.
+- Known issues: no new open issue.
+
 ## 2026-07-12 V2 审核工作台交互与底部对齐
 - Status: COMPLETED
 - Migration: none.

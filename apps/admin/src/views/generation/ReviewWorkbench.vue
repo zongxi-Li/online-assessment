@@ -1931,8 +1931,8 @@ onMounted(loadWorkbench)
 .handoff-step span b{margin-right:5px;color:#9aa7b7;font-size:11px;font-weight:700}
 .handoff-step.active span,.handoff-step.active span b{color:#1677d2}
 .handoff-step strong{display:block;margin:3px 0;color:var(--workbench-ink);font-size:17px;line-height:1.2}
-.machine-human-grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:12px;align-items:stretch;min-height:586px}
-.left-panel,.main-panel{min-width:0;height:100%;min-height:586px;border:1px solid var(--workbench-line);border-radius:6px;background:#fff;box-shadow:0 1px 3px rgba(31,55,82,.035)}
+.machine-human-grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:12px;align-items:stretch}
+.left-panel,.main-panel{min-width:0;height:100%;border:1px solid var(--workbench-line);border-radius:6px;background:#fff;box-shadow:0 1px 3px rgba(31,55,82,.035)}
 .left-panel{display:flex;min-height:0;flex-direction:column;padding:14px}
 .main-panel{padding:10px 14px 14px}
 .main-panel :deep(.el-tabs__header){margin-bottom:14px}
