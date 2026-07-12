@@ -1,5 +1,15 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 候选题生成入口互斥修复
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 管理端 V2 候选题闸门拆分文本候选题生成与图片候选题生成的 loading 状态，避免点击文本生成时图片入口同步显示处理中。
+  - 增加候选题生成入口互斥保护，文本生成、图片绑定确认和图片候选题生成期间不能并发触发另一个生成入口。
+  - 两个按钮继续调用各自原有 API：文本题使用 `generate-from-knowledge-blocks`，图片题使用 `generate-image-candidates-from-assets`；未修改后端、判分、发布链路或小程序。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue.
 ## 2026-07-12 V2 候选题闸门体验重构
 - Status: COMPLETED
 - Migration: none.

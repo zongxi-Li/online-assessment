@@ -303,8 +303,8 @@
                     </div>
                     <el-button
                       type="primary"
-                      :disabled="!candidateSourceBlocks.length"
-                      :loading="generatingCandidates"
+                      :disabled="!candidateSourceBlocks.length || candidateGenerationBusy"
+                      :loading="generatingTextCandidates"
                       @click="generateCandidatesFromBlocks"
                     >
                       生成文本候选题
@@ -329,8 +329,8 @@
                     <el-button
                       type="success"
                       :icon="Picture"
-                      :disabled="!imageCandidateReferences.length && !pendingImageReferences.length && !imageCandidateCount"
-                      :loading="generatingCandidates || reviewingImageBindings"
+                      :disabled="candidateGenerationBusy || (!imageCandidateReferences.length && !pendingImageReferences.length && !imageCandidateCount)"
+                      :loading="generatingImageCandidates || reviewingImageBindings"
                       @click="handleImageCandidatePrimaryAction"
                     >
                       {{ imageCandidateButtonText }}
@@ -672,7 +672,8 @@ const loadingCandidates = ref(false)
 const loadingImageAssets = ref(false)
 const extractingImageAssets = ref(false)
 const cleaningKnowledge = ref(false)
-const generatingCandidates = ref(false)
+const generatingTextCandidates = ref(false)
+const generatingImageCandidates = ref(false)
 const reviewingImageBindings = ref(false)
 const normalizingQuestionStems = ref(false)
 const cancellingParseTask = ref(false)
@@ -852,6 +853,9 @@ const selectedApprovableCandidates = computed(() =>
 )
 const selectedPublishableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status === 'APPROVED'))
 const selectedRejectableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status !== 'PUBLISHED'))
+const candidateGenerationBusy = computed(() =>
+  generatingTextCandidates.value || generatingImageCandidates.value || reviewingImageBindings.value,
+)
 const filteredCandidateRows = computed(() => effectiveCandidateRows.value.filter(row => {
   if (candidateKindFilter.value === 'image' && !isImageToTextCandidate(row)) return false
   if (candidateKindFilter.value === 'text' && isImageToTextCandidate(row)) return false
@@ -1614,9 +1618,11 @@ async function confirmPendingImageBindings() {
 }
 
 async function generateCandidatesFromBlocks() {
+  if (candidateGenerationBusy.value) return
   if (!candidateSourceBlocks.value.length) return
   await ElMessageBox.confirm(`将使用 ${candidateSourceBlocks.value.length} 个已确认知识块生成四选候选题。生成结果只进入候选题审核，不会直接入正式题库。`, '生成候选题', { type: 'info' })
-  generatingCandidates.value = true
+  if (candidateGenerationBusy.value) return
+  generatingTextCandidates.value = true
   try {
     const res = await generateFromKnowledgeBlocks(selectedTask.value.id, {
       knowledge_block_ids: candidateSourceBlocks.value.map(item => item.id),
@@ -1632,7 +1638,7 @@ async function generateCandidatesFromBlocks() {
     }
     await loadCandidates()
   } finally {
-    generatingCandidates.value = false
+    generatingTextCandidates.value = false
   }
 }
 
@@ -1657,6 +1663,7 @@ async function normalizeExistingQuestionStems() {
 }
 
 async function generateImageCandidatesFromBindings() {
+  if (candidateGenerationBusy.value) return
   if (!imageCandidateReferences.value.length && pendingImageReferences.value.length) {
     await confirmPendingImageBindings()
   }
@@ -1669,7 +1676,8 @@ async function generateImageCandidatesFromBindings() {
     '生成图片单选候选题',
     { type: 'info' },
   )
-  generatingCandidates.value = true
+  if (candidateGenerationBusy.value) return
+  generatingImageCandidates.value = true
   try {
     const res = await generateImageCandidatesFromAssets(selectedTask.value.id, {
       document_id: selectedDocumentId.value || undefined,
@@ -1692,7 +1700,7 @@ async function generateImageCandidatesFromBindings() {
     }
     await loadCandidates()
   } finally {
-    generatingCandidates.value = false
+    generatingImageCandidates.value = false
   }
 }
 
