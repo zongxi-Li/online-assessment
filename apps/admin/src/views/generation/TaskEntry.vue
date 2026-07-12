@@ -6,7 +6,7 @@
         <p>这里只负责创建、查看和进入 V2 审核工作台；解析、确认、候选题审核、入库和下发都在工作台完成。</p>
       </div>
       <div class="toolbar-actions">
-        <el-select v-model="taskWorkshopId" placeholder="选择车间" clearable>
+        <el-select v-model="taskWorkshopId" placeholder="全部车间" clearable @change="onTaskWorkshopChange">
           <el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
         <el-button :icon="Refresh" :loading="loadingTasks" @click="loadTasks">刷新</el-button>
@@ -156,7 +156,16 @@ async function loadTasks() {
   }
 }
 
+function onTaskWorkshopChange() {
+  taskPager.page = 1
+  loadTasks()
+}
+
 async function createTask() {
+  if (!taskWorkshopId.value) {
+    ElMessage.warning('请先选择车间再新建任务')
+    return
+  }
   creatingTask.value = true
   try {
     const res = await createQuestionGenerationTask({
@@ -194,7 +203,6 @@ async function deleteTask(row) {
 onMounted(async () => {
   const workshopRes = await listWorkshops()
   workshops.value = workshopRes.data || []
-  taskWorkshopId.value = workshops.value[0]?.id || ''
   await loadTasks()
 })
 </script>
