@@ -252,12 +252,18 @@ class QuestionDuplicateDetectionService:
         evidence = question_image_evidence_service.extract_candidate_image_evidence(candidate)
         if not evidence:
             return None
-        asset_id = evidence.get("sourceImageAssetId")
         reference_id = evidence.get("sourceImageReferenceId")
-        if asset_id:
-            return f"asset:{asset_id}"
+        knowledge_block_id = evidence.get("sourceKnowledgeBlockId")
+        occurrence_id = evidence.get("sourceImageOccurrenceId")
+        asset_id = evidence.get("sourceImageAssetId")
         if reference_id:
             return f"reference:{reference_id}"
+        if asset_id and knowledge_block_id:
+            return f"asset-block:{asset_id}:{knowledge_block_id}"
+        if occurrence_id and knowledge_block_id:
+            return f"occurrence-block:{occurrence_id}:{knowledge_block_id}"
+        if asset_id:
+            return f"asset:{asset_id}"
         return "image:unknown"
 
     @staticmethod
@@ -266,12 +272,18 @@ class QuestionDuplicateDetectionService:
         image = question_image_evidence_service.extract_question_image(snapshot)
         if not image:
             return None
-        asset_id = image.get("sourceImageAssetId") or image.get("source_image_asset_id")
         reference_id = image.get("sourceImageReferenceId") or image.get("source_image_reference_id")
-        if asset_id:
-            return f"asset:{asset_id}"
+        knowledge_block_id = image.get("sourceKnowledgeBlockId") or image.get("source_knowledge_block_id")
+        occurrence_id = image.get("sourceImageOccurrenceId") or image.get("source_image_occurrence_id")
+        asset_id = image.get("sourceImageAssetId") or image.get("source_image_asset_id")
         if reference_id:
             return f"reference:{reference_id}"
+        if asset_id and knowledge_block_id:
+            return f"asset-block:{asset_id}:{knowledge_block_id}"
+        if occurrence_id and knowledge_block_id:
+            return f"occurrence-block:{occurrence_id}:{knowledge_block_id}"
+        if asset_id:
+            return f"asset:{asset_id}"
         return "image:unknown"
 
     async def check(

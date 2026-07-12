@@ -1,5 +1,23 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 图片题同图多绑定重复误判修复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - 现场任务 `e0bbb248-8d47-4997-9d42-523a9753f6a0` 有 13 个 `CONFIRMED/PASS` 知识块，分布在第 1/2/3/4 页。
+  - 8 道待审 IMAGE_TO_TEXT 图片题本身 `validation_status=PASSED`，但批量批准时全部被 `EXACT_DUPLICATE` 拦截。
+  - 第 1 页 5 条图片绑定共用同一个 `sourceImageAssetId`，第 3 页 3 条图片绑定共用另一个 `sourceImageAssetId`；旧重复检测优先按 asset 作为图片身份，导致同一原图下不同 `sourceImageReferenceId` / `sourceKnowledgeBlockId` 的图片题互相误判为重复。
+- Scope:
+  - `QuestionDuplicateDetectionService` 的图片身份优先使用 `sourceImageReferenceId`；缺失引用时回退到 `asset + knowledgeBlock`、`occurrence + knowledgeBlock`，最后才回退到纯 asset。
+  - 保留普通文本题重复检测语义；保留同一图片绑定重复题的阻塞能力。
+  - 不修改候选题生成、正式发布、判分、小程序、旧图片题 API 或二选一限制。
+- Verification:
+  - `python -m compileall app/services/candidate_review_publish_service.py tests/test_publish_image_candidate.py`: PASS.
+  - `ruff check app/services/candidate_review_publish_service.py tests/test_publish_image_candidate.py`: PASS.
+  - `pytest tests/test_publish_image_candidate.py tests/test_generate_image_candidates_from_assets.py -q`: PASS, 15 passed.
+  - `pytest tests/test_phase4_review_publish_coverage.py -q`: PASS, 9 passed, 1 skipped.
+  - `docker compose up -d --build api`: PASS; api container recreated.
+- Known issues: no new open issue.
 ## 2026-07-12 候选题生成入口互斥修复
 - Status: COMPLETED
 - Migration: none.
