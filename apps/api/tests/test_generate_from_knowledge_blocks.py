@@ -296,7 +296,7 @@ async def test_repair_routes_knowledge_block_candidate_to_knowledge_block_valida
             "knowledge_block_ids": [block_id],
             "question_types": ["single_choice"],
             "option_count": 4,
-            "max_candidates": 1,
+            "max_candidates": 2,
         },
     )
     assert generated.status_code == 200, generated.text

@@ -157,7 +157,6 @@ export const uploadTrainingDocument = (data) => request.post('/training-document
   headers: { 'Content-Type': 'multipart/form-data' },
   timeout: 120000,
 })
-export const parseTrainingDocument = (id) => request.post(`/training-documents/${id}/parse`)
 export const generateFromDocuments = (data) => request.post('/ai/questions/generate-from-documents', data, { timeout: 180000 })
 export const getDocumentPagePreview = (id, pageNumber) => request.get(`/admin/documents/${id}/pages/${pageNumber}/preview`)
 

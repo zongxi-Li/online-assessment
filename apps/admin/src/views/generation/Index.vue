@@ -1265,7 +1265,10 @@ const availableDocuments = computed(() =>
   documents.value.filter(item => item.workshop_id === form.workshop_id && item.status === 'PARSED'),
 )
 const attachableDocuments = computed(() =>
-  documents.value.filter(item => !selectedTask.value?.workshop_id || item.workshop_id === selectedTask.value.workshop_id),
+  documents.value.filter(item =>
+    String(item.file_type || '').toLowerCase() === 'pdf'
+    && (!selectedTask.value?.workshop_id || item.workshop_id === selectedTask.value.workshop_id),
+  ),
 )
 const totalScore = computed(() => form.question_types.reduce((sum, item) => sum + item.count * item.score, 0))
 const confirmedKnowledgePoints = computed(() => allKnowledgePoints.value.filter(item => item.status === 'CONFIRMED'))

@@ -3,7 +3,7 @@
     <div class="page-toolbar">
       <div>
         <h2>培训资料</h2>
-        <p>上传后解析为带页码的内容切块，供 AI 出题引用</p>
+        <p>上传 PDF 后，可在 V2 审核工作台关联并执行视觉解析</p>
       </div>
       <el-button v-if="userStore.hasPermission('content.create')" type="primary" :icon="Upload" @click="dialogVisible = true">上传资料</el-button>
     </div>
@@ -13,12 +13,10 @@
       <el-table-column label="类型" width="120"><template #default="{ row }">{{ fileTypeLabel(row.file_type) }}</template></el-table-column>
       <el-table-column label="车间" min-width="150"><template #default="{ row }">{{ workshopName(row.workshop_id) }}</template></el-table-column>
       <el-table-column prop="file_version" label="版本" width="90" class-name="mobile-hidden" label-class-name="mobile-hidden" />
-      <el-table-column prop="page_count" label="页数" width="80" class-name="mobile-hidden" label-class-name="mobile-hidden" />
-      <el-table-column prop="status" label="解析状态" width="110"><template #default="{ row }"><el-tag :type="statusType(row.status)">{{ displayLabel(row.status) }}</el-tag></template></el-table-column>
-      <el-table-column label="操作" width="300" fixed="right">
+      <el-table-column prop="status" label="状态" width="110"><template #default="{ row }"><el-tag :type="statusType(row.status)">{{ displayLabel(row.status) }}</el-tag></template></el-table-column>
+      <el-table-column label="操作" width="110" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="userStore.hasPermission('content.parse')" link type="primary" :disabled="row.status === 'PARSING'" @click="parseAgain(row)">重新解析</el-button>
-          <el-button link type="danger" :icon="Delete" :disabled="row.status === 'PARSING'" @click="removeDocument(row)">删除</el-button>
+          <el-button link type="danger" :icon="Delete" @click="removeDocument(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -26,16 +24,15 @@
     <el-dialog v-model="dialogVisible" title="上传培训资料" width="560px">
       <el-form label-width="92px">
         <el-form-item label="资料文件">
-          <el-upload :auto-upload="false" :limit="1" :on-change="onFile"><el-button :icon="FolderOpened">选择文件</el-button></el-upload>
+          <el-upload accept=".pdf,application/pdf" :auto-upload="false" :limit="1" :on-change="onFile"><el-button :icon="FolderOpened">选择 PDF</el-button></el-upload>
         </el-form-item>
         <el-form-item label="资料名称"><el-input v-model="form.title" /></el-form-item>
         <el-form-item label="所属车间"><el-select v-model="form.workshop_id"><el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
         <el-form-item label="文件版本"><el-input v-model="form.file_version" /></el-form-item>
-        <el-form-item label="产品/型号"><el-select v-model="form.product_models" multiple filterable allow-create default-first-option /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="uploading" @click="upload">上传并解析</el-button>
+        <el-button type="primary" :loading="uploading" @click="upload">上传资料</el-button>
       </template>
     </el-dialog>
   </div>
@@ -49,7 +46,6 @@ import {
   deleteTrainingDocument,
   listTrainingDocuments,
   listWorkshops,
-  parseTrainingDocument,
   uploadTrainingDocument,
 } from '@/api'
 import { useUserStore } from '@/stores/user'
@@ -62,7 +58,7 @@ const loading = ref(false)
 const uploading = ref(false)
 const dialogVisible = ref(false)
 const selectedFile = ref(null)
-const form = reactive({ title: '', workshop_id: '', file_version: '1.0', product_models: [] })
+const form = reactive({ title: '', workshop_id: '', file_version: '1.0' })
 const workshopName = id => workshops.value.find(item => item.id === id)?.name || '-'
 const statusType = status => ({ PARSED: 'success', PARSING: 'warning', PARSE_FAILED: 'danger', UPLOADED: 'info', DISABLED: 'info' }[status] || 'info')
 
@@ -93,21 +89,13 @@ async function upload() {
     data.append('workshop_id', form.workshop_id)
     data.append('file_version', form.file_version)
     data.append('position_ids', '[]')
-    data.append('product_models', JSON.stringify(form.product_models))
-    data.append('parse_immediately', 'true')
     await uploadTrainingDocument(data)
-    ElMessage.success('资料上传并解析完成')
+    ElMessage.success('资料上传完成，可在 V2 审核工作台关联使用')
     dialogVisible.value = false
     await loadData()
   } finally {
     uploading.value = false
   }
-}
-
-async function parseAgain(row) {
-  await parseTrainingDocument(row.id)
-  ElMessage.success('解析任务已完成')
-  await loadData()
 }
 
 async function removeDocument(row) {

@@ -15,6 +15,18 @@
 | WORKER-ID-09 | Web、小程序和 Demo 数据同步 | PASS | admin build、JS syntax、seed 两次执行及数据库查询 |
 | WORKER-ID-10 | 迁移阻断冲突并可降级再升级 | PASS | 0029 冲突前置检查；PostgreSQL downgrade/upgrade PASS |
 
+## 2026-07-12 培训资料上传移除旧解析并接入 V2
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| V2-UPLOAD-01 | 培训资料上传不创建旧版本、解析任务或文字切块 | PASS | API 集成测试断言三类记录计数均为 0 |
+| V2-UPLOAD-02 | 培训资料上传仅接受 PDF | PASS | 前端 accept 限制；后端非 PDF 返回 400 |
+| V2-UPLOAD-03 | 已上传 PDF 可关联到 V2 出题任务 | PASS | attach-existing 返回 PDF SourceDocument 并记录来源资料 ID |
+| V2-UPLOAD-04 | 关联资料可完成视觉解析 V2 | PASS | 端到端测试状态 SUCCEEDED |
+| V2-UPLOAD-05 | 旧培训资料解析接口已删除 | PASS | POST training-documents/{id}/parse 返回 404 |
+| V2-UPLOAD-06 | 管理端不再展示旧解析操作 | PASS | 上传按钮改为“上传资料”，移除重新解析和解析状态列 |
+| V2-UPLOAD-07 | 后端相关回归和管理端构建通过 | PASS | 38 passed；admin build PASS |
+
 ## 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复
 
 | ID | Acceptance item | Result | Evidence |

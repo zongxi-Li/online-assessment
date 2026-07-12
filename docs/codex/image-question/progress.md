@@ -18,6 +18,22 @@
   - demo seed executed twice and database identity/profile query: PASS.
 - Known issues: no new open issue.
 
+## 2026-07-12 培训资料上传移除旧解析并接入 V2
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 培训资料上传只接受 V2 视觉解析可直接读取的 PDF。
+  - 上传只做文件校验、对象存储和资料元数据入库，不再创建旧 DocumentVersion、ParseJob 或 DocumentChunk。
+  - 删除培训资料旧解析接口、解析状态接口、管理端“重新解析”和“上传并解析”入口。
+  - V2 工作台“关联已有”只展示 PDF，并复用培训资料的 storage_key 创建 SourceDocument。
+  - 历史旧解析表不做破坏性迁移，仅在删除历史资料时保留兼容清理。
+- Verification:
+  - targeted Ruff and compileall: PASS.
+  - V2 upload/attach/parse regression: PASS.
+  - pytest tests/test_workshop_training_flow.py tests/test_pdf_visual_parse_v2.py tests/test_phase2_document_knowledge.py -q: PASS, 38 passed.
+  - cd apps/admin; npm run build: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue.
+
 ## 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复
 - Status: COMPLETED
 - Migration: none.

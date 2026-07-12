@@ -8,6 +8,7 @@
       <div class="toolbar-actions">
         <el-button v-if="active === 'workers'" :icon="Upload" @click="importVisible = true">批量导入</el-button>
         <el-button v-if="active === 'workers'" :disabled="!selectedWorkers.length" :icon="Key" @click="batchInvite">批量邀请码</el-button>
+        <el-button v-if="active === 'managers' && isSystemAdmin" type="primary" :icon="Plus" @click="openManagerCreate">新增车间管理员</el-button>
         <el-button v-if="canCreate" type="primary" :icon="Plus" @click="openCreate">新增{{ activeLabel }}</el-button>
       </div>
     </div>
@@ -89,6 +90,28 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="managerDialogVisible" title="新增车间管理员" width="520px">
+      <el-alert title="系统将生成一次性邀请码；对方完成注册后才会显示在管理员列表中。" type="info" :closable="false" show-icon />
+      <el-form ref="managerFormRef" :model="managerForm" :rules="managerRules" label-position="top" class="manager-form">
+        <el-form-item label="注册手机号" prop="phone">
+          <el-input v-model.trim="managerForm.phone" maxlength="11" inputmode="tel" placeholder="请输入管理员手机号" />
+        </el-form-item>
+        <el-form-item label="管理车间" prop="workshopIds">
+          <el-select v-model="managerForm.workshopIds" multiple filterable placeholder="请选择授权车间" style="width: 100%">
+            <el-option v-for="item in workshops" :key="item.id" :label="item.name" :value="item.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="有效时间">
+          <el-input-number v-model="managerForm.expiresInHours" :min="1" :max="24" />
+          <span class="unit">小时</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="managerDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="createManagerInvitation">生成邀请码</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="importVisible" title="批量导入工人档案" width="620px">
       <el-form label-position="top" class="import-form">
         <el-form-item label="导入方式">
@@ -113,8 +136,8 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="codeVisible" title="工人邀请码已生成" width="560px" :close-on-click-modal="false">
-      <el-alert title="邀请码仅显示本次，请立即交给工人。" type="warning" :closable="false" show-icon />
+    <el-dialog v-model="codeVisible" :title="codeDialogTitle" width="560px" :close-on-click-modal="false">
+      <el-alert :title="codeAlertTitle" type="warning" :closable="false" show-icon />
       <div class="code-box"><code>{{ generatedCode }}</code><el-button :icon="CopyDocument" @click="copyCode">复制</el-button></div>
       <template #footer><el-button type="primary" @click="codeVisible = false">我已妥善保存</el-button></template>
     </el-dialog>
@@ -132,6 +155,7 @@ import {
   createWorker,
   createWorkerInvitation,
   createWorkshop,
+  createWorkshopAdminInvitation,
   deletePosition,
   deleteTeam,
   deleteWorkerProfile,
@@ -179,15 +203,21 @@ const selectedWorkers = ref([])
 const loading = ref(false)
 const saving = ref(false)
 const dialogVisible = ref(false)
+const managerDialogVisible = ref(false)
 const importVisible = ref(false)
 const codeVisible = ref(false)
 const generatedCode = ref('')
+const generatedCodeTarget = ref('worker')
 const formRef = ref()
+const managerFormRef = ref()
 const importFile = ref(null)
 const labels = { workshops: '车间', managers: '车间管理员', teams: '班组', positions: '岗位', workers: '工人档案' }
 const activeLabel = computed(() => labels[active.value])
 const canCreate = computed(() => active.value !== 'managers' && (isSystemAdmin.value || ['teams', 'workers'].includes(active.value)))
+const codeDialogTitle = computed(() => generatedCodeTarget.value === 'manager' ? '车间管理员邀请码已生成' : '工人邀请码已生成')
+const codeAlertTitle = computed(() => generatedCodeTarget.value === 'manager' ? '邀请码仅显示本次，请立即交给车间管理员。' : '邀请码仅显示本次，请立即交给工人。')
 const form = reactive({ name: '', code: '', employee_no: '', phone: '', workshop_id: '', team_id: '', position_id: '', generateInvitation: true })
+const managerForm = reactive({ phone: '', workshopIds: [], expiresInHours: 12 })
 const importForm = reactive({ mode: 'excel', workshopId: '', text: '', generateInvitations: true })
 const accountPattern = /^[A-Za-z0-9_.-]+$/
 const rules = {
@@ -200,6 +230,13 @@ const rules = {
   ],
   phone: [{ required: true, message: '请输入手机号', trigger: 'blur' }, { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' }],
   workshop_id: [{ required: true, message: '请选择车间', trigger: 'change' }],
+}
+const managerRules = {
+  phone: [
+    { required: true, message: '请输入手机号', trigger: 'blur' },
+    { pattern: /^1[3-9]\d{9}$/, message: '手机号格式不正确', trigger: 'blur' },
+  ],
+  workshopIds: [{ type: 'array', required: true, min: 1, message: '至少选择一个车间', trigger: 'change' }],
 }
 const filteredTeams = computed(() => teams.value.filter(item => !form.workshop_id || item.workshop_id === form.workshop_id))
 const workshopName = id => workshops.value.find(item => item.id === id)?.name || '-'
@@ -237,6 +274,30 @@ async function loadData() {
 function openCreate() {
   Object.assign(form, { name: '', code: '', employee_no: '', phone: '', workshop_id: workshops.value[0]?.id || '', team_id: '', position_id: '', generateInvitation: true })
   dialogVisible.value = true
+}
+
+function openManagerCreate() {
+  Object.assign(managerForm, { phone: '', workshopIds: [], expiresInHours: 12 })
+  managerFormRef.value?.clearValidate()
+  managerDialogVisible.value = true
+}
+
+async function createManagerInvitation() {
+  if (!await managerFormRef.value?.validate().catch(() => false)) return
+  saving.value = true
+  try {
+    const res = await createWorkshopAdminInvitation({
+      phone: managerForm.phone,
+      workshopIds: managerForm.workshopIds,
+      expiresInHours: managerForm.expiresInHours,
+    })
+    managerDialogVisible.value = false
+    showCode(res.data.invitation_code, 'manager')
+    ElMessage.success('邀请已创建，注册完成后将显示在管理员列表中')
+    emit('invitation-created')
+  } finally {
+    saving.value = false
+  }
 }
 
 async function save() {
@@ -350,8 +411,9 @@ async function deleteRow(row) {
   loadData()
 }
 
-function showCode(code) {
+function showCode(code, target = 'worker') {
   generatedCode.value = code
+  generatedCodeTarget.value = target
   codeVisible.value = true
 }
 
@@ -364,6 +426,6 @@ onMounted(loadData)
 </script>
 
 <style scoped>
-.organization-workbench.is-embedded{padding:4px 0 0}.page-toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}.toolbar-actions{display:flex;gap:10px}h2{margin:0;font-size:22px}p{margin:6px 0 0;color:#606266}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.import-form{margin-top:4px}.template-row{display:flex;align-items:center;justify-content:space-between;margin:4px 0 12px;color:#606266;font-size:14px}.code-box{display:flex;align-items:center;gap:12px;margin-top:18px;padding:16px;background:#f4f6f8;border:1px solid #dfe4ea}.code-box code{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}.organization-workbench :deep(.el-dialog){max-width:calc(100vw - 24px)}.subtext{color:#909399;font-size:12px}
+.organization-workbench.is-embedded{padding:4px 0 0}.page-toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}.toolbar-actions{display:flex;gap:10px}h2{margin:0;font-size:22px}p{margin:6px 0 0;color:#606266}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.manager-form{margin-top:18px}.unit{margin-left:10px;color:#606266}.import-form{margin-top:4px}.template-row{display:flex;align-items:center;justify-content:space-between;margin:4px 0 12px;color:#606266;font-size:14px}.code-box{display:flex;align-items:center;gap:12px;margin-top:18px;padding:16px;background:#f4f6f8;border:1px solid #dfe4ea}.code-box code{flex:1;overflow-wrap:anywhere;white-space:pre-wrap}.organization-workbench :deep(.el-dialog){max-width:calc(100vw - 24px)}.subtext{color:#909399;font-size:12px}
 @media(max-width:768px){.page-toolbar{align-items:stretch;flex-direction:column;gap:12px}.toolbar-actions{display:grid;grid-template-columns:1fr 1fr}.toolbar-actions .el-button:last-child{grid-column:1/-1}.form-grid{grid-template-columns:1fr}.organization-workbench :deep(.el-table__header-wrapper .mobile-hidden),.organization-workbench :deep(.el-table__body-wrapper .mobile-hidden){display:none}.code-box{align-items:stretch;flex-direction:column}}
 </style>

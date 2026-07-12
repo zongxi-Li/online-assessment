@@ -734,6 +734,7 @@ const attachedTrainingDocumentIds = computed(() => new Set(
 ))
 const attachableDocuments = computed(() =>
   documents.value.filter(item => {
+    if (item.v2_compatible === false || String(item.file_type || '').toLowerCase() !== 'pdf') return false
     if (attachedTrainingDocumentIds.value.has(item.id)) return false
     if (!selectedTask.value?.workshop_id || !item.workshop_id) return true
     return item.workshop_id === selectedTask.value.workshop_id

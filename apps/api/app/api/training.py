@@ -1,4 +1,4 @@
-"""Training document upload, parsing and source chunk endpoints."""
+"""Training document upload endpoints for V2 source reuse."""
 
 import asyncio
 import hashlib
@@ -24,16 +24,10 @@ from app.models.question import Question
 from app.models.training import DocumentChunk
 from app.schemas.common import success
 from app.services.audit_service import add_audit_log
-from app.services.content_service import run_parse_job_sync
 from app.services.storage_service import put_object
 
 router = APIRouter(prefix="/training-documents", tags=["培训资料"])
-ALLOWED_TYPES = {"pdf", "docx", "xlsx", "txt", "md", "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "pptx"}
-
-
-def _parse_idempotency_key(version_id: str, file_hash: str | None) -> str:
-    value = f"parse:{version_id}:{file_hash or ''}"
-    return hashlib.sha256(value.encode()).hexdigest()
+ALLOWED_TYPES = {"pdf"}
 
 
 def _document_out(document: Document) -> dict:
@@ -49,6 +43,7 @@ def _document_out(document: Document) -> dict:
         "product_models": json.loads(document.product_models or "[]"),
         "status": document.status.upper(),
         "page_count": document.page_count,
+        "v2_compatible": document.file_type.lower() == "pdf",
         "enabled": document.enabled,
         "created_by": document.created_by,
         "created_at": document.created_at,
@@ -102,7 +97,6 @@ async def upload_training_document(
     position_ids: str = Form("[]"),
     product_models: str = Form("[]"),
     file_version: str = Form("1.0"),
-    parse_immediately: bool = Form(True),
 ):
     ensure_workshop_access(user, workshop_id)
     extension = Path(file.filename or "").suffix.lower().lstrip(".")
@@ -157,15 +151,6 @@ async def upload_training_document(
     )
     db.add(document)
     await db.flush()
-    version = DocumentVersion(
-        tenant_id=user.tenant_id,
-        document_id=document.id,
-        version_number=1,
-        storage_key=storage_key,
-        file_hash=digest,
-        parsed_status="UPLOADED",
-    )
-    db.add(version)
     db.add(
         FileRecord(
             tenant_id=user.tenant_id,
@@ -180,64 +165,8 @@ async def upload_training_document(
         )
     )
     await db.flush()
-    job = None
-    if parse_immediately:
-        job = ParseJob(
-            tenant_id=user.tenant_id,
-            document_id=document.id,
-            document_version_id=version.id,
-            status="queued",
-            idempotency_key=_parse_idempotency_key(version.id, digest),
-        )
-        db.add(job)
-        await db.flush()
-        await run_parse_job_sync(db, job.id, user.tenant_id)
     add_audit_log(db, user, "upload", "training_document", document.id, after=_document_out(document))
-    return success({"document": _document_out(document), "parse_job_id": job.id if job else None})
-
-
-@router.post("/{document_id}/parse")
-async def parse_training_document(
-    document_id: str,
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
-):
-    document = await db.scalar(
-        select(Document).where(
-            Document.id == document_id, Document.tenant_id == user.tenant_id, Document.deleted_at.is_(None)
-        )
-    )
-    if document is None:
-        raise HTTPException(status_code=404, detail="资料不存在")
-    ensure_workshop_access(user, document.workshop_id)
-    version = await db.scalar(
-        select(DocumentVersion)
-        .where(DocumentVersion.document_id == document.id, DocumentVersion.deleted_at.is_(None))
-        .order_by(DocumentVersion.version_number.desc())
-        .limit(1)
-    )
-    if version is None:
-        raise HTTPException(status_code=409, detail="资料版本不存在")
-    existing = await db.scalar(
-        select(ParseJob).where(
-            ParseJob.document_version_id == version.id, ParseJob.status.in_(["queued", "running"])
-        )
-    )
-    if existing:
-        return success({"job_id": existing.id, "status": existing.status})
-    job = ParseJob(
-        tenant_id=user.tenant_id,
-        document_id=document.id,
-        document_version_id=version.id,
-        status="queued",
-        idempotency_key=_parse_idempotency_key(version.id, version.file_hash),
-    )
-    db.add(job)
-    await db.flush()
-    await run_parse_job_sync(db, job.id, user.tenant_id)
-    add_audit_log(db, user, "parse", "training_document", document.id, after={"status": document.status})
-    return success({"job_id": job.id, "status": job.status, "message": job.message, "error": job.error_message})
+    return success({"document": _document_out(document), "v2_ready": True})
 
 
 @router.delete("/{document_id}")
@@ -309,41 +238,3 @@ async def delete_training_document(
         after={"question_count": question_count, "version_count": len(versions), "chunk_count": len(chunks)},
     )
     return success({"deleted": True, "id": document.id, "question_count": question_count})
-
-
-@router.get("/{document_id}/parse-status")
-async def get_training_parse_status(
-    document_id: str,
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
-):
-    document = await db.scalar(
-        select(Document).where(Document.id == document_id, Document.tenant_id == user.tenant_id)
-    )
-    if document is None:
-        raise HTTPException(status_code=404, detail="资料不存在")
-    ensure_workshop_access(user, document.workshop_id)
-    job = await db.scalar(
-        select(ParseJob).where(ParseJob.document_id == document.id).order_by(ParseJob.created_at.desc()).limit(1)
-    )
-    chunk_count = len(
-        (
-            await db.execute(
-                select(DocumentChunk.id).where(
-                    DocumentChunk.document_id == document.id, DocumentChunk.deleted_at.is_(None)
-                )
-            )
-        ).all()
-    )
-    return success(
-        {
-            "document_id": document.id,
-            "status": document.status.upper(),
-            "page_count": document.page_count,
-            "chunk_count": chunk_count,
-            "job": None
-            if job is None
-            else {"id": job.id, "status": job.status, "progress": job.progress, "error": job.error_message},
-        }
-    )

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.database import DATABASE_URL, async_session_factory
+from app.models.content import Document, DocumentVersion
 from app.models.exam import Exam, ExamAttempt
 from app.models.operations import ExamResult
 from app.models.training import DocumentChunk
@@ -19,6 +20,52 @@ from app.services.document_question_service import validate_generated_question
 from app.services.grading_service import grade_objective
 from app.services.paper_export_service import inspect_exported_paper_docx
 from app.services.statistics_service import build_statistics_workbook
+
+
+def _pdf_bytes(text: str) -> bytes:
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_textbox((72, 72, 523, 770), text, fontsize=11)
+    content = document.write()
+    document.close()
+    return content
+
+
+async def _seed_legacy_document_chunk(document_id: str, content: str) -> None:
+    async with async_session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        version = DocumentVersion(
+            tenant_id=document.tenant_id,
+            document_id=document.id,
+            version_number=1,
+            storage_key=document.storage_key,
+            file_hash=document.file_hash,
+            parsed_status="PARSED",
+            extracted_text=content,
+            page_count=1,
+        )
+        session.add(version)
+        await session.flush()
+        session.add(
+            DocumentChunk(
+                tenant_id=document.tenant_id,
+                document_id=document.id,
+                document_version_id=version.id,
+                workshop_id=document.workshop_id,
+                page_number=1,
+                chunk_index=0,
+                content=content,
+                content_hash="legacy-test-chunk",
+                created_by=document.created_by,
+            )
+        )
+        document.status = "PARSED"
+        document.parsed_text = content
+        document.page_count = 1
+        await session.commit()
 
 
 async def _login(client, username: str, password: str) -> str:
@@ -286,17 +333,17 @@ async def test_training_upload_rejects_disguised_and_duplicate_files(auth_client
     )
     assert disguised.status_code == 422
 
-    content = "设备检查前必须停机并确认安全状态。".encode()
+    content = _pdf_bytes("设备检查前必须停机并确认安全状态。")
     first = await auth_client.post(
         "/api/training-documents/upload",
-        data={"workshop_id": workshop_id, "parse_immediately": "false"},
-        files={"file": ("../培训资料.txt", content, "text/plain")},
+        data={"workshop_id": workshop_id},
+        files={"file": ("../培训资料.pdf", content, "application/pdf")},
     )
     assert first.status_code == 200, first.text
     duplicate = await auth_client.post(
         "/api/training-documents/upload",
-        data={"workshop_id": workshop_id, "parse_immediately": "false"},
-        files={"file": ("相同内容.txt", content, "text/plain")},
+        data={"workshop_id": workshop_id},
+        files={"file": ("相同内容.pdf", content, "application/pdf")},
     )
     assert duplicate.status_code == 409
 
@@ -332,8 +379,8 @@ async def test_management_delete_actions_are_guarded(auth_client):
 
     upload = await auth_client.post(
         "/api/training-documents/upload",
-        data={"workshop_id": workshop_id, "title": "待删除资料", "parse_immediately": "false"},
-        files={"file": ("delete-doc.txt", "删除资料测试".encode(), "text/plain")},
+        data={"workshop_id": workshop_id, "title": "待删除资料"},
+        files={"file": ("delete-doc.pdf", _pdf_bytes("删除资料测试"), "application/pdf")},
     )
     assert upload.status_code == 200, upload.text
     document_id = upload.json()["data"]["document"]["id"]
@@ -680,11 +727,12 @@ async def test_generate_all_supported_question_types(auth_client):
     )
     upload = await auth_client.post(
         "/api/training-documents/upload",
-        data={"workshop_id": workshop_id, "title": "多题型测试资料", "parse_immediately": "true"},
-        files={"file": ("question-types.txt", source_text.encode(), "text/plain")},
+        data={"workshop_id": workshop_id, "title": "多题型测试资料"},
+        files={"file": ("question-types.pdf", _pdf_bytes(source_text), "application/pdf")},
     )
     assert upload.status_code == 200, upload.text
     document_id = upload.json()["data"]["document"]["id"]
+    await _seed_legacy_document_chunk(document_id, source_text)
     question_types = [
         "single_choice",
         "multiple_choice",
@@ -761,18 +809,22 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
             "position_ids": "[]",
             "product_models": '["通用型号"]',
             "file_version": "1.0",
-            "parse_immediately": "true",
         },
         files={
             "file": (
-                "inspection.txt",
-                "装配完成后必须检查紧固件。检查合格后方可流转到下一工序。".encode(),
-                "text/plain",
+                "inspection.pdf",
+                _pdf_bytes("装配完成后必须检查紧固件。检查合格后方可流转到下一工序。"),
+                "application/pdf",
             )
         },
     )
     assert upload.status_code == 200, upload.text
     document = upload.json()["data"]["document"]
+    await _seed_legacy_document_chunk(
+        document["id"],
+        "装配完成后必须检查紧固件。检查合格后方可流转到下一工序。",
+    )
+    document["status"] = "PARSED"
     assert document["status"] == "PARSED"
 
     generation = await auth_client.post(

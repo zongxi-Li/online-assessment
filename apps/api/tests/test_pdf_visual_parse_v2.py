@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.database import async_session_factory
+from app.models.content import Document, DocumentVersion, ParseJob
 from app.models.document_knowledge import (
     DocumentKnowledgeBlock,
     DocumentKnowledgePoint,
@@ -16,6 +17,7 @@ from app.models.document_knowledge import (
     SourceDocument,
 )
 from app.models.question import GeneratedQuestionCandidate, Question
+from app.models.training import DocumentChunk
 from app.services.model_providers.base import (
     ProviderCallMetadata,
     ProviderResponseError,
@@ -127,6 +129,69 @@ async def _wait_parse_task(auth_client, task_id: str) -> dict:
             return data
         await asyncio.sleep(0.05)
     raise AssertionError(f"parse task {task_id} did not finish")
+
+
+@pytest.mark.asyncio
+async def test_uploaded_training_pdf_skips_legacy_parse_and_runs_v2(auth_client):
+    workshop_id, task_id = await _create_task(auth_client)
+    upload = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id, "title": "V2 reusable PDF"},
+        files={"file": ("v2-reusable.pdf", _pdf_with_visual_standard(), "application/pdf")},
+    )
+    assert upload.status_code == 200, upload.text
+    upload_data = upload.json()["data"]
+    training_document = upload_data["document"]
+    assert training_document["status"] == "UPLOADED"
+    assert training_document["v2_compatible"] is True
+    assert upload_data["v2_ready"] is True
+    assert "parse_job_id" not in upload_data
+
+    async with async_session_factory() as session:
+        assert await session.scalar(
+            select(func.count()).select_from(DocumentVersion).where(
+                DocumentVersion.document_id == training_document["id"]
+            )
+        ) == 0
+        assert await session.scalar(
+            select(func.count()).select_from(ParseJob).where(ParseJob.document_id == training_document["id"])
+        ) == 0
+        assert await session.scalar(
+            select(func.count()).select_from(DocumentChunk).where(
+                DocumentChunk.document_id == training_document["id"]
+            )
+        ) == 0
+        stored = await session.get(Document, training_document["id"])
+        assert stored is not None and stored.storage_key
+
+    legacy_parse = await auth_client.post(f"/api/training-documents/{training_document['id']}/parse")
+    assert legacy_parse.status_code == 404
+
+    attached = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/documents/attach-existing",
+        json={"document_id": training_document["id"]},
+    )
+    assert attached.status_code == 200, attached.text
+    source_document = attached.json()["data"]
+    assert source_document["status"] == "UPLOADED"
+    assert source_document["document_type"] == "PDF"
+    assert source_document["metadata"]["attachedFromTrainingDocumentId"] == training_document["id"]
+
+    parsed = await auth_client.post(
+        f"/api/source-documents/{source_document['id']}/parse-v2",
+        json={"mode": "auto", "enable_visual": True, "force_reparse": False},
+    )
+    assert parsed.status_code == 200, parsed.text
+    parse_task = await _wait_parse_task(auth_client, parsed.json()["data"]["taskId"])
+    assert parse_task["status"] == "SUCCEEDED"
+    assert parse_task["document_id"] == source_document["id"]
+
+    non_pdf = await auth_client.post(
+        "/api/training-documents/upload",
+        data={"workshop_id": workshop_id},
+        files={"file": ("legacy.txt", b"legacy text", "text/plain")},
+    )
+    assert non_pdf.status_code == 400
 
 
 @pytest.mark.asyncio
