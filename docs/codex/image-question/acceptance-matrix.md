@@ -4,8 +4,8 @@
 
 | ID | Acceptance item | Result | Evidence |
 |---|---|---|---|
-| WB-GAP-01 | 工作区不再被固定最小高度撑出额外空白 | PASS | 移除 machine-human-grid 和双面板的 586px min-height；真实阶段高度收缩为 571px |
-| WB-GAP-02 | 去除空白后继续保持底部对齐 | PASS | 机器解析、知识块闸门 Edge 实测左右面板 bottom delta 均为 0px |
+| WB-GAP-01 | 工作区不再被固定高度或左栏撑出额外空白 | PASS | 移除 586px min-height、Grid stretch 和面板 height:100%；机器解析右栏 485px、知识块右栏 555px |
+| WB-GAP-02 | 右侧内容紧贴面板底部 | PASS | 两阶段 Edge 实测内容到面板底部均仅保留 15px 正常内边距 |
 | WB-GAP-03 | 构建、容器和浏览器检查通过 | PASS | admin build PASS；admin-web 重建 PASS；无横向溢出及 console/page errors |
 
 ## 2026-07-12 V2 审核工作台交互与底部对齐

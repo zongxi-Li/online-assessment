@@ -3,11 +3,11 @@
 ## 2026-07-12 V2 审核工作台多余空白移除
 - Status: COMPLETED
 - Migration: none.
-- Scope: 移除双栏容器及面板的固定 `586px` 最小高度，改为由当前阶段真实内容决定高度；Grid 继续拉伸较短面板，保留左右底部对齐。
+- Scope: 移除双栏容器及面板的固定 `586px` 最小高度，并取消 Grid 等高拉伸和面板 `height: 100%`；左右面板分别按真实内容结束，右侧不再被较高的资产栏撑出空白。
 - Verification:
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
   - `docker compose up -d --build admin-web`: PASS; admin-web and API recreated, API healthy.
-  - Edge headless at 1920x1080: machine parse and knowledge gate panels both measured `571px`, bottom delta `0px`, no horizontal overflow, no console warnings/errors.
+  - Edge headless at 2048x1100: machine parse panel measured `485px`, knowledge gate `555px`, content-to-panel bottom gap both `15px`; left asset panel remains `571px` independently.
 - Known issues: no new open issue.
 
 ## 2026-07-12 V2 审核工作台交互与底部对齐
