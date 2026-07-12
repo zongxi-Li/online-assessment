@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -17,7 +18,7 @@ from app.services.model_providers.base import (
     QuestionGenerationResult,
 )
 
-QUESTION_PROMPT_VERSION = "knowledge-block-question-json-v1"
+QUESTION_PROMPT_VERSION = "knowledge-block-question-json-v2"
 
 
 def _json_loads(raw: str) -> dict[str, Any]:
@@ -125,8 +126,10 @@ class MockQuestionGenerationProvider:
         if option_count != 4:
             raise ProviderResponseError("mock question provider only supports option_count=4")
         questions: list[GeneratedQuestionDraft] = []
-        for block in blocks[:max_candidates]:
-            correct = _answer_label(block.standard or block.source_text)
+        for index in range(max_candidates):
+            block = blocks[index % len(blocks)]
+            clauses = _requirement_clauses(block.standard or block.source_text)
+            correct = _answer_label(clauses[index % len(clauses)])
             options = [
                 {"key": "A", "text": correct},
                 {"key": "B", "text": "线迹保持顺直完整"},
@@ -135,7 +138,10 @@ class MockQuestionGenerationProvider:
             ]
             questions.append(
                 GeneratedQuestionDraft(
-                    question_text=f"{_compact(block.inspection_object, '该检验对象')}在执行{_compact(block.inspection_action, '检验')}时，下列哪项符合要求？",
+                    question_text=(
+                        f"{_compact(block.inspection_object, '该检验对象')}在执行"
+                        f"{_compact(block.inspection_action, '检验')}时，第 {index + 1} 项要求中下列哪项正确？"
+                    ),
                     question_type="single_choice",
                     option_count=4,
                     options=options,
@@ -193,7 +199,7 @@ class DeepSeekQuestionGenerationProvider:
     ) -> QuestionGenerationResult:
         if option_count != 4:
             raise ProviderResponseError("deepseek question provider only supports option_count=4")
-        prompt = self._build_prompt(blocks[:max_candidates], option_count=option_count)
+        prompt = self._build_prompt(blocks[:max_candidates], option_count=option_count, expected_count=max_candidates)
         request_payload = {
             "model": self.model_name,
             "messages": [
@@ -234,7 +240,13 @@ class DeepSeekQuestionGenerationProvider:
     def parse_model_output(self, raw_output: str) -> QuestionGenerationResult:
         return parse_question_generation_json(raw_output, provider=self.provider_name, model_name=self.model_name)
 
-    def _build_prompt(self, blocks: list[DocumentKnowledgeBlock], *, option_count: int) -> str:
+    def _build_prompt(self, blocks: list[DocumentKnowledgeBlock], *, option_count: int, expected_count: int) -> str:
+        target_counts: dict[str, int] = {}
+        unique_blocks: list[DocumentKnowledgeBlock] = []
+        for block in blocks:
+            target_counts[block.id] = target_counts.get(block.id, 0) + 1
+            if target_counts[block.id] == 1:
+                unique_blocks.append(block)
         items = [
             {
                 "id": block.id,
@@ -244,13 +256,16 @@ class DeepSeekQuestionGenerationProvider:
                 "source_text": block.source_text,
                 "status": block.status,
             }
-            for block in blocks
+            for block in unique_blocks
         ]
         return (
             "Generate four-option single-choice candidate questions from CONFIRMED knowledge blocks only.\n"
             "Do not read or infer from the original PDF. Use only the provided knowledge block JSON.\n"
             "Write every question as a standalone exam question. Never mention knowledge blocks, source materials, "
             "provided information, or phrases such as '根据知识块' in question_text.\n"
+            f"Return exactly {expected_count} questions. Every question must use exactly one of the provided knowledge block IDs.\n"
+            f"Required question count per knowledge block ID: {json.dumps(target_counts, ensure_ascii=False)}. Satisfy every count exactly.\n"
+            "When one knowledge block needs multiple questions, test different independent requirements and do not repeat the same stem or answer.\n"
             f"option_count must be {option_count}. Output JSON only using this schema:\n"
             "{\"questions\":[{\"question_text\":\"A28产品剪口部位成品检视时，下列哪项符合检验要求？\","
             "\"question_type\":\"single_choice\",\"option_count\":4,"
@@ -304,3 +319,8 @@ def _answer_label(value: str | None) -> str:
         if sep in text and len(text) > 14:
             text = text.split(sep, 1)[0].strip()
     return (text[:18] or "符合标准要求").strip()
+
+
+def _requirement_clauses(value: str | None) -> list[str]:
+    clauses = [item.strip() for item in re.split(r"[；;。，,\n]+", _text(value)) if item.strip()]
+    return clauses or ["符合标准要求"]

@@ -275,11 +275,12 @@ async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_b
             "knowledge_block_ids": [fixture["block_id"]],
             "question_types": ["single_choice"],
             "option_count": 4,
-            "max_candidates": 1,
+            "max_candidates": 3,
         },
     )
     assert text_response.status_code == 200, text_response.text
-    assert len(text_response.json()["data"]["created"]) == 1
+    text_created_count = len(text_response.json()["data"]["created"])
+    assert 1 <= text_created_count <= 3
 
     image_response = await auth_client.post(
         f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
@@ -297,7 +298,7 @@ async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_b
     listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
     assert listed.status_code == 200, listed.text
     items = listed.json()["data"]["items"]
-    assert len(items) == 2
+    assert len(items) == text_created_count + 1
     assert sum(item["model_metadata"].get("imageQuestionMode") == "IMAGE_TO_TEXT" for item in items) == 1
     assert {
         item["model_metadata"].get("imageQuestionVariant")

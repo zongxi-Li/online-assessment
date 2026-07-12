@@ -1,5 +1,25 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - 现场任务 `4794c61a-932e-445c-9a60-545df92938de` 有 15 个已确认知识块、13 道图片题和 2 道文本题；旧后端覆盖统计未区分题型，把 13 道图片题也计为文本知识块已覆盖，因此实际只把剩余 2 个块交给 DeepSeek。
+  - DeepSeek 原始响应确为 2 题，`finish_reason=stop`、completion tokens 484/4096；不是校验失败或 token 截断。两道文本题均 `PASSED`，文本校验失败为 0。
+  - 旧服务以集合记录 generated/covered block ID，明确禁止同一知识块生成多题；Prompt 和 JSON schema 也未要求每块完整返回目标数量。
+- Scope:
+  - 文本覆盖只统计 `source=document_knowledge_blocks` 的可用文本候选，图片题不再占用文本覆盖名额。
+  - 按标准/验收要求/source text 中独立的分号、句号、逗号条目为每个知识块确定 1–3 道题，并按已有可用文本题数量补足缺口。
+  - Provider Prompt 携带每个知识块 ID 的精确目标题量；服务按块计数接收，数量不足时补调一次，仍不足则写入 `PROVIDER_INCOMPLETE` 失败候选，不再静默成功。
+  - 大批量计划每批最多 6 题、最多 3 批并发，避免 4096 token 单响应截断；请求上限不足时明确返回 422。
+  - 管理端展示预计题数，并按动态缺口提交 `max_candidates`；确认弹窗显示知识块数和预计题数。
+- Verification:
+  - targeted compileall and Ruff: PASS.
+  - related pytest: PASS, 46 passed, 1 skipped (existing SQLite concurrency skip).
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - deployed service read-only calculation for the现场 task: 15 blocks, target 42 text questions, existing 2, remaining 40; distribution 3 blocks x 2 questions and 12 blocks x 3 questions.
+- Known issues: no new open issue.
+
 ## 2026-07-12 V2 审核工作台多余空白移除
 - Status: COMPLETED
 - Migration: none.

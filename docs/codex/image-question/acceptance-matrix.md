@@ -1,5 +1,17 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| TXT-SCOPE-01 | 每个已确认知识块按内容生成 1–3 题 | PASS | 分号/句号/逗号独立要求计数，目标限制在 1–3；动态数量 API 回归通过 |
+| TXT-SCOPE-02 | 图片题不占用文本知识块覆盖 | PASS | 覆盖统计限定 `source=document_knowledge_blocks`；图片/文本同块回归通过 |
+| TXT-SCOPE-03 | 同一知识块允许多道不重复文本题 | PASS | 移除 block ID 集合去重，改为每块目标题量与已生成计数 |
+| TXT-SCOPE-04 | Provider 少返回时不会静默成功 | PASS | 缺口补调一次；仍不足写 `PROVIDER_INCOMPLETE` 失败候选 |
+| TXT-SCOPE-05 | 大批量生成避免单响应过大 | PASS | 每批最多 6 题、并发 3；Prompt 携带每块精确题量 |
+| TXT-SCOPE-06 | 管理端显示并提交动态预计题数 | PASS | 候选题闸门显示预计题数，max_candidates 使用剩余目标题量；admin build PASS |
+| TXT-SCOPE-07 | 相关回归通过 | PASS | 46 passed, 1 skipped；Ruff/compileall/admin build PASS |
+
 ## 2026-07-12 V2 审核工作台多余空白移除
 
 | ID | Acceptance item | Result | Evidence |

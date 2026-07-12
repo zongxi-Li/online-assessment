@@ -1,10 +1,16 @@
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentKnowledgeBlock
 from app.models.question import GeneratedQuestionCandidate, Question
-from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateValidationService
+from app.services.knowledge_block_candidate_generation_service import (
+    KnowledgeBlockCandidateGenerationService,
+    KnowledgeBlockCandidateValidationService,
+    question_count_for_block,
+)
 from tests.test_pdf_visual_parse_v2 import _create_task, _upload_pdf
 
 
@@ -82,6 +88,79 @@ async def test_generate_from_knowledge_blocks_writes_only_candidates(auth_client
             )
         )
     assert active_count == 1
+
+
+@pytest.mark.asyncio
+async def test_generate_from_knowledge_block_uses_dynamic_one_to_three_question_count(auth_client):
+    task_id, _, block_id = await _confirmed_block(auth_client)
+    async with async_session_factory() as session:
+        block = await session.get(DocumentKnowledgeBlock, block_id)
+        block.standard = "拉链开关顺畅；拉头方向正确；表面无污渍"
+        block.source_text = block.standard
+        await session.commit()
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json={
+            "knowledge_block_ids": [block_id],
+            "question_types": ["single_choice"],
+            "option_count": 4,
+            "max_candidates": 3,
+        },
+    )
+    assert response.status_code == 200, response.text
+    created = response.json()["data"]["created"]
+    assert len(created) == 3
+    assert all(row["validation_status"] == "PASSED" for row in created)
+    assert all(row["source_evidence"][0]["knowledgeBlockId"] == block_id for row in created)
+
+
+@pytest.mark.asyncio
+async def test_generate_from_knowledge_block_rejects_insufficient_request_limit(auth_client):
+    task_id, _, block_id = await _confirmed_block(auth_client)
+    async with async_session_factory() as session:
+        block = await session.get(DocumentKnowledgeBlock, block_id)
+        block.standard = "第一项要求；第二项要求；第三项要求"
+        block.source_text = block.standard
+        await session.commit()
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json={
+            "knowledge_block_ids": [block_id],
+            "question_types": ["single_choice"],
+            "option_count": 4,
+            "max_candidates": 1,
+        },
+    )
+    assert response.status_code == 422
+    assert "至少应为 3" in response.json()["detail"]
+
+
+def test_text_coverage_ignores_image_candidates_and_counts_only_usable_text_candidates():
+    image_candidate = SimpleNamespace(
+        status="PENDING_REVIEW",
+        validation_status="PASSED",
+        model_metadata='{"source":"source_document_image_references","knowledgeBlockIds":["kb-1"]}',
+        source_evidence='[{"sourceKnowledgeBlockId":"kb-1"}]',
+    )
+    text_candidate = SimpleNamespace(
+        status="PENDING_REVIEW",
+        validation_status="PASSED",
+        model_metadata='{"source":"document_knowledge_blocks","knowledgeBlockIds":["kb-2"]}',
+        source_evidence='[{"knowledgeBlockId":"kb-2"}]',
+    )
+    counts = KnowledgeBlockCandidateGenerationService._usable_candidate_counts([image_candidate, text_candidate])
+    assert counts == {"kb-2": 1}
+
+
+def test_question_count_for_block_is_capped_between_one_and_three():
+    assert question_count_for_block(SimpleNamespace(standard="单项要求", acceptance_criteria=None, source_text="")) == 1
+    assert question_count_for_block(SimpleNamespace(standard="要求一；要求二", acceptance_criteria=None, source_text="")) == 2
+    assert question_count_for_block(SimpleNamespace(standard="要求一，要求二，要求三", acceptance_criteria=None, source_text="")) == 3
+    assert question_count_for_block(
+        SimpleNamespace(standard="要求一；要求二；要求三；要求四", acceptance_criteria=None, source_text="")
+    ) == 3
 
 
 @pytest.mark.asyncio

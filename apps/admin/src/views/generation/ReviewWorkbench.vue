@@ -296,11 +296,11 @@
                         <span class="prepare-eyebrow">文本候选题</span>
                         <strong>从已确认知识块生成</strong>
                       </div>
-                      <el-tag type="primary" effect="plain">{{ candidateSourceBlocks.length }} 可生成</el-tag>
+                      <el-tag type="primary" effect="plain">预计 {{ candidateSourceQuestionCount }} 题</el-tag>
                     </div>
                     <div class="prepare-metrics">
                       <span>已确认知识块 <b>{{ confirmedBlockCount }}</b></span>
-                      <span>已覆盖文本题 <b>{{ coveredTextCandidateBlockIds.size }}</b></span>
+                      <span>已有文本题 <b>{{ textCandidateCount }}</b></span>
                       <span>当前文本候选 <b>{{ textCandidateCount }}</b></span>
                     </div>
                     <el-button
@@ -774,12 +774,25 @@ const effectiveCandidateRows = computed(() => {
   return [...rowsBySource.values()]
 })
 const metaStemCandidateRows = computed(() => candidates.value.filter(item => hasMetaStemWording(item.stem)))
-const coveredTextCandidateBlockIds = computed(() => {
-  const ids = new Set()
+function textQuestionTargetForBlock(block) {
+  const source = String(block.standard || block.acceptance_criteria || block.source_text || '')
+  const clauses = new Set(source.split(/[；;。，,\n]+/).map(item => item.replace(/[\s,，。；;:：\-—_()（）[\]【】]/g, '').toLowerCase()).filter(item => item.length >= 2))
+  return Math.max(1, Math.min(3, clauses.size))
+}
+
+const coveredTextCandidateCounts = computed(() => {
+  const counts = new Map()
   for (const row of effectiveCandidateRows.value) {
     if (!isImageToTextCandidate(row) && isUsableCandidate(row)) {
-      candidateKnowledgeBlockIds(row).forEach(id => ids.add(id))
+      candidateKnowledgeBlockIds(row).forEach(id => counts.set(id, (counts.get(id) || 0) + 1))
     }
+  }
+  return counts
+})
+const coveredTextCandidateBlockIds = computed(() => {
+  const ids = new Set()
+  for (const block of confirmedBlockRows.value) {
+    if ((coveredTextCandidateCounts.value.get(String(block.id)) || 0) >= textQuestionTargetForBlock(block)) ids.add(String(block.id))
   }
   return ids
 })
@@ -788,6 +801,9 @@ const candidateSourceBlocks = computed(() => {
   const source = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
   return source.filter(item => !coveredTextCandidateBlockIds.value.has(String(item.id)))
 })
+const candidateSourceQuestionCount = computed(() => candidateSourceBlocks.value.reduce((total, block) => (
+  total + Math.max(0, textQuestionTargetForBlock(block) - (coveredTextCandidateCounts.value.get(String(block.id)) || 0))
+), 0))
 const allImageReferences = computed(() => {
   const references = new Map()
   for (const block of knowledgeBlocks.value) {
@@ -1657,7 +1673,7 @@ async function confirmPendingImageBindings() {
 async function generateCandidatesFromBlocks() {
   if (candidateGenerationBusy.value) return
   if (!candidateSourceBlocks.value.length) return
-  await ElMessageBox.confirm(`将使用 ${candidateSourceBlocks.value.length} 个已确认知识块生成四选候选题。生成结果只进入候选题审核，不会直接入正式题库。`, '生成候选题', { type: 'info' })
+  await ElMessageBox.confirm(`将使用 ${candidateSourceBlocks.value.length} 个已确认知识块，按内容生成约 ${candidateSourceQuestionCount.value} 道四选候选题。生成结果只进入候选题审核，不会直接入正式题库。`, '生成候选题', { type: 'info' })
   if (candidateGenerationBusy.value) return
   generatingTextCandidates.value = true
   try {
@@ -1665,7 +1681,7 @@ async function generateCandidatesFromBlocks() {
       knowledge_block_ids: candidateSourceBlocks.value.map(item => item.id),
       question_types: ['single_choice'],
       option_count: 4,
-      max_candidates: candidateSourceBlocks.value.length,
+      max_candidates: Math.min(100, candidateSourceQuestionCount.value),
     })
     const createdCount = res.data.created?.length || 0
     if (createdCount) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -20,6 +21,9 @@ from app.services.question_text_normalization import normalize_public_question_s
 
 PROMPT_VERSION = "knowledge-block-candidate-v2"
 VALIDATOR_VERSION = "knowledge-block-validator-v3"
+MAX_PROVIDER_COMPLETION_ATTEMPTS = 2
+PROVIDER_BATCH_SIZE = 6
+PROVIDER_BATCH_CONCURRENCY = 3
 
 
 def json_dumps(value: Any) -> str:
@@ -60,6 +64,17 @@ def compact_label(value: str | None, *, fallback: str, max_len: int = 40) -> str
         if sep in text and len(text) > 16:
             text = text.split(sep, 1)[0]
     return text[:max_len]
+
+
+def question_count_for_block(block: DocumentKnowledgeBlock) -> int:
+    """Choose one to three questions from independent requirements in a block."""
+    source = str(block.standard or block.acceptance_criteria or block.source_text or "")
+    clauses = {
+        normalize_text(item)
+        for item in re.split(r"[；;。，,\n]+", source)
+        if len(normalize_text(item)) >= 2
+    }
+    return max(1, min(3, len(clauses)))
 
 
 class WeakQuestionValidator:
@@ -284,10 +299,14 @@ class KnowledgeBlockCandidateGenerationService:
             raise HTTPException(status_code=422, detail="知识块候选题当前仅支持 single_choice")
         blocks = await self._load_blocks(db, task, knowledge_block_ids)
         existing_candidates = await self._load_existing_candidates(db, task)
-        covered_block_ids = self._covered_block_ids(existing_candidates)
-        blocks = [block for block in blocks if block.id not in covered_block_ids]
+        usable_counts = self._usable_candidate_counts(existing_candidates)
+        generation_plan = [
+            (block, max(0, question_count_for_block(block) - usable_counts.get(block.id, 0)))
+            for block in blocks
+        ]
+        generation_plan = [(block, count) for block, count in generation_plan if count]
         created: list[GeneratedQuestionCandidate] = []
-        if not blocks:
+        if not generation_plan:
             await self._recalculate_counts(db, task)
             task.status = "PENDING_REVIEW"
             task.stage = "pending_manual_review"
@@ -298,56 +317,97 @@ class KnowledgeBlockCandidateGenerationService:
         task.error_message = None
         await db.flush()
 
-        try:
-            generation = await self.provider.generate_questions(blocks, option_count=option_count, max_candidates=max_candidates)
-            drafts = generation.questions
-            provider_metadata = generation.metadata.model_dump() if generation.metadata else {}
-        except ProviderResponseError as exc:
-            drafts = []
-            provider_metadata = {
-                "provider": getattr(self.provider, "provider_name", "unknown"),
-                "model_name": getattr(self.provider, "model_name", "unknown"),
-                "prompt_version": getattr(self.provider, "prompt_version", PROMPT_VERSION),
-                "error": str(exc),
-            }
-
-        if not drafts:
-            failure_payload = self._failure_payload(blocks[0], str(provider_metadata.get("error") or "provider returned no questions"))
-            candidate = self._candidate_from_payload(task, user_id, failure_payload, {"passed": False, "issues": [issue("PROVIDER_FAILED", "provider", failure_payload["stem"])]}, provider_metadata)
-            db.add(candidate)
-            created.append(candidate)
-            await db.flush()
-            await self._supersede_failed_attempts(
-                db,
-                existing_candidates,
-                knowledge_block_ids=failure_payload["knowledgeBlockIds"],
-                replacement_candidate_id=candidate.id,
-                user_id=user_id,
+        planned_count = sum(count for _, count in generation_plan)
+        if planned_count > max_candidates:
+            raise HTTPException(
+                status_code=422,
+                detail=f"当前知识块按内容需要生成 {planned_count} 道题，max_candidates 至少应为 {planned_count}",
             )
-        else:
-            block_by_id = {block.id: block for block in blocks}
-            generated_block_ids: set[str] = set()
-            for draft in drafts[:max_candidates]:
-                payload = self._payload_from_draft(draft, block_by_id)
-                payload_block_ids = {str(item) for item in payload["knowledgeBlockIds"]}
-                if (
-                    not payload_block_ids
-                    or not payload_block_ids.issubset(block_by_id)
-                    or payload_block_ids & generated_block_ids
-                ):
-                    continue
-                validation_blocks = [block_by_id[block_id] for block_id in payload["knowledgeBlockIds"] if block_id in block_by_id]
-                validation = self.validator.validate(payload, validation_blocks)
-                candidate = self._candidate_from_payload(task, user_id, payload, validation, provider_metadata)
+
+        block_by_id = {block.id: block for block, _ in generation_plan}
+        targets = {block.id: count for block, count in generation_plan}
+        created_by_block: dict[str, list[GeneratedQuestionCandidate]] = {block.id: [] for block, _ in generation_plan}
+        metadata_by_block: dict[str, dict[str, Any]] = {block.id: {} for block, _ in generation_plan}
+
+        expanded_blocks = [block for block, count in generation_plan for _ in range(count)]
+        generation_calls = [
+            (expanded_blocks[index : index + PROVIDER_BATCH_SIZE], len(expanded_blocks[index : index + PROVIDER_BATCH_SIZE]))
+            for index in range(0, len(expanded_blocks), PROVIDER_BATCH_SIZE)
+        ]
+        for attempt in range(MAX_PROVIDER_COMPLETION_ATTEMPTS):
+            if attempt:
+                missing_blocks = [
+                    block
+                    for block, _ in generation_plan
+                    for _ in range(targets[block.id] - len(created_by_block[block.id]))
+                ]
+                generation_calls = [
+                    (missing_blocks[index : index + PROVIDER_BATCH_SIZE], len(missing_blocks[index : index + PROVIDER_BATCH_SIZE]))
+                    for index in range(0, len(missing_blocks), PROVIDER_BATCH_SIZE)
+                ]
+            semaphore = asyncio.Semaphore(PROVIDER_BATCH_CONCURRENCY)
+
+            async def generate_call(call_blocks: list[DocumentKnowledgeBlock], expected_count: int):
+                async with semaphore:
+                    try:
+                        result = await self.provider.generate_questions(
+                            call_blocks, option_count=option_count, max_candidates=expected_count
+                        )
+                        return result.questions, result.metadata.model_dump() if result.metadata else {}
+                    except ProviderResponseError as exc:
+                        return [], {
+                            "provider": getattr(self.provider, "provider_name", "unknown"),
+                            "model_name": getattr(self.provider, "model_name", "unknown"),
+                            "prompt_version": getattr(self.provider, "prompt_version", PROMPT_VERSION),
+                            "error": str(exc),
+                        }
+
+            call_results = await asyncio.gather(
+                *(generate_call(call_blocks, expected_count) for call_blocks, expected_count in generation_calls)
+            )
+            for (call_blocks, expected_count), (drafts, call_metadata) in zip(generation_calls, call_results, strict=True):
+                for block in {item.id: item for item in call_blocks}.values():
+                    metadata_by_block[block.id] = call_metadata
+                for draft in drafts[:expected_count]:
+                    source_ids = [str(item) for item in draft.source_knowledge_block_ids]
+                    if len(source_ids) != 1 or source_ids[0] not in block_by_id:
+                        continue
+                    block_id = source_ids[0]
+                    if len(created_by_block[block_id]) >= targets[block_id]:
+                        continue
+                    block = block_by_id[block_id]
+                    payload = self._payload_from_draft(draft, {block.id: block})
+                    validation = self.validator.validate(payload, [block])
+                    candidate = self._candidate_from_payload(task, user_id, payload, validation, call_metadata)
+                    db.add(candidate)
+                    created.append(candidate)
+                    created_by_block[block_id].append(candidate)
+                    await db.flush()
+
+        for block, target_count in generation_plan:
+            block_created = created_by_block[block.id]
+            last_metadata = metadata_by_block[block.id]
+            missing_count = target_count - len(block_created)
+            for _ in range(missing_count):
+                reason = str(last_metadata.get("error") or f"provider returned fewer than {target_count} questions")
+                failure_payload = self._failure_payload(block, reason)
+                candidate = self._candidate_from_payload(
+                    task,
+                    user_id,
+                    failure_payload,
+                    {"passed": False, "issues": [issue("PROVIDER_INCOMPLETE", "provider", reason)]},
+                    last_metadata,
+                )
                 db.add(candidate)
                 created.append(candidate)
-                generated_block_ids.update(payload_block_ids)
                 await db.flush()
+
+            if block_created:
                 await self._supersede_failed_attempts(
                     db,
                     existing_candidates,
-                    knowledge_block_ids=payload["knowledgeBlockIds"],
-                    replacement_candidate_id=candidate.id,
+                    knowledge_block_ids=[block.id],
+                    replacement_candidate_id=block_created[0].id,
                     user_id=user_id,
                 )
 
@@ -416,15 +476,18 @@ class KnowledgeBlockCandidateGenerationService:
         return block_ids
 
     @classmethod
-    def _covered_block_ids(cls, candidates: list[GeneratedQuestionCandidate]) -> set[str]:
-        covered: set[str] = set()
+    def _usable_candidate_counts(cls, candidates: list[GeneratedQuestionCandidate]) -> dict[str, int]:
+        counts: dict[str, int] = {}
         for candidate in candidates:
+            if not cls.is_knowledge_block_candidate(candidate):
+                continue
             is_usable = candidate.status in {"APPROVED", "PUBLISHED"} or (
                 candidate.status == "PENDING_REVIEW" and candidate.validation_status == "PASSED"
             )
             if is_usable:
-                covered.update(cls._candidate_block_ids(candidate))
-        return covered
+                for block_id in cls._candidate_block_ids(candidate):
+                    counts[block_id] = counts.get(block_id, 0) + 1
+        return counts
 
     @classmethod
     async def _supersede_failed_attempts(
