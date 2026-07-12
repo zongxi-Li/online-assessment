@@ -1,5 +1,16 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-12 V2 审核工作台交互与底部对齐
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| WB-UX-01 | 页面主题和流程层级明确 | PASS | 顶部概览突出下一步；流程条明确呈现解析、确认、审核、组卷四阶段 |
+| WB-UX-02 | 四个流程节点可直接操作并反馈状态 | PASS | Edge headless 逐项点击后分别激活四个对应页签；支持 hover/active/focus-visible/current/done 状态 |
+| WB-UX-03 | 桌面端左右面板底部严格对齐 | PASS | 1920x1080 实测 left/main top 均为 405.90625，bottom 均为 991.90625，差值 0px |
+| WB-UX-04 | 资产较多时不破坏工作区底线 | PASS | 左栏资产区使用内部滚动和稳定 scrollbar gutter；左右面板统一 586px 最小高度 |
+| WB-UX-05 | 窄屏无横向溢出 | PASS | 760x1000 Edge headless 实测 horizontalOverflow=false，流程和资产网格均为两列 |
+| WB-UX-06 | 构建、容器和浏览器控制台通过 | PASS | admin build PASS；admin-web 重建 PASS；API healthy；console/page errors 为空 |
+
 ## 2026-07-12 图片题按图片知识范围动态出题
 
 | ID | Acceptance item | Result | Evidence |

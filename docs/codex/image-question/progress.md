@@ -1,5 +1,21 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 V2 审核工作台交互与底部对齐
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 四个审核流程节点改为可点击导航，支持键盘焦点、悬停、按下、当前阶段和完成阶段反馈，并与原有页签双向保持一致。
+  - 强化“下一步”视觉层级，收紧顶部概览和流程条密度，使页面主题聚焦于“解析 -> 确认 -> 审核 -> 组卷”。
+  - 桌面端左右工作面板统一高度和底线；PDF 原图资产改为左栏内部滚动，资产数量不再单独撑长页面。
+  - 980px 以下改为单列，资料区移到主操作区之后；760px 下流程导航与资产卡片均为两列，无横向溢出。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - `docker compose up -d --build admin-web`: PASS; admin-web and API recreated, API healthy.
+  - Edge headless at 1920x1080: PASS; left/right panel top and bottom coordinates match, bottom delta `0px`, no horizontal overflow.
+  - Edge headless at 760x1000: PASS; no horizontal overflow; workflow and asset grids render as two columns.
+  - Four workflow buttons navigated to their matching tabs; browser console and page errors: none.
+- Known issues: no new open issue.
+
 ## 2026-07-12 图片题按图片知识范围动态出题
 - Status: COMPLETED
 - Migration: none.

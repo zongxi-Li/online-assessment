@@ -40,7 +40,7 @@
     </el-empty>
 
     <template v-else>
-      <section class="status-grid">
+      <section class="status-grid" aria-label="任务审核概览">
         <div class="status-card">
           <span>资料</span>
           <strong>{{ taskDocuments.length }}</strong>
@@ -56,34 +56,34 @@
           <strong>{{ effectiveCandidateRows.length }}</strong>
           <small>{{ approvedCount }} 已批准，{{ publishedCount }} 已入库；{{ candidates.length }} 条历史记录</small>
         </div>
-        <div class="status-card">
+        <div class="status-card next-action-card">
           <span>下一步</span>
           <strong>{{ nextAction.title }}</strong>
           <small>{{ nextAction.detail }}</small>
         </div>
       </section>
 
-      <section class="handoff-strip">
-        <div :class="['handoff-step', { active: activeStage === 'parse', done: knowledgeBlocks.length }]">
-          <span>机器解析</span>
+      <section class="handoff-strip" aria-label="审核流程导航">
+        <button type="button" :class="['handoff-step', { active: activeStage === 'parse', done: knowledgeBlocks.length }]" @click="activeStage = 'parse'">
+          <span><b>01</b> 机器解析</span>
           <strong>{{ visualBlocks.length }}</strong>
           <small>视觉块</small>
-        </div>
-        <div :class="['handoff-step', { active: activeStage === 'knowledge', done: confirmedBlockCount }]">
-          <span>人工确认</span>
+        </button>
+        <button type="button" :class="['handoff-step', { active: activeStage === 'knowledge', done: confirmedBlockCount }]" @click="activeStage = 'knowledge'">
+          <span><b>02</b> 人工确认</span>
           <strong>{{ confirmedBlockCount }}</strong>
           <small>已确认知识块</small>
-        </div>
-        <div :class="['handoff-step', { active: activeStage === 'candidates', done: approvedCount || publishedCount }]">
-          <span>题目审核</span>
+        </button>
+        <button type="button" :class="['handoff-step', { active: activeStage === 'candidates', done: approvedCount || publishedCount }]" @click="activeStage = 'candidates'">
+          <span><b>03</b> 题目审核</span>
           <strong>{{ approvedCount + publishedCount }}</strong>
           <small>已批准/入库</small>
-        </div>
-        <div :class="['handoff-step', { active: activeStage === 'dispatch', done: publishedCandidateRows.length }]">
-          <span>试卷预览</span>
+        </button>
+        <button type="button" :class="['handoff-step', { active: activeStage === 'dispatch', done: publishedCandidateRows.length }]" @click="activeStage = 'dispatch'">
+          <span><b>04</b> 试卷预览</span>
           <strong>{{ publishedCandidateRows.length }}</strong>
           <small>可组卷题</small>
-        </div>
+        </button>
       </section>
 
       <div class="machine-human-grid">
@@ -113,14 +113,16 @@
             <span>PDF 原图资产</span>
             <el-button size="small" :icon="Picture" :disabled="!selectedDocument" :loading="extractingImageAssets" @click="extractImageAssets">提取</el-button>
           </div>
-          <div v-loading="loadingImageAssets" class="asset-strip">
-            <div v-for="asset in visibleImageAssets" :key="asset.id" class="asset-card">
-              <img v-if="asset.image_url" :src="asset.image_url" alt="PDF 原图" />
-              <div v-else class="asset-placeholder">image</div>
-              <span>第 {{ (asset.page_numbers || asset.pageNumbers || []).join('、') || '-' }} 页</span>
-              <small>{{ asset.width || '-' }} x {{ asset.height || '-' }} · {{ formatSize(asset.file_size || asset.fileSize) }}</small>
+          <div class="asset-scroll-region">
+            <div v-loading="loadingImageAssets" class="asset-strip">
+              <div v-for="asset in visibleImageAssets" :key="asset.id" class="asset-card">
+                <img v-if="asset.image_url" :src="asset.image_url" alt="PDF 原图" />
+                <div v-else class="asset-placeholder">暂无预览</div>
+                <span>第 {{ (asset.page_numbers || asset.pageNumbers || []).join('、') || '-' }} 页</span>
+                <small>{{ asset.width || '-' }} x {{ asset.height || '-' }} · {{ formatSize(asset.file_size || asset.fileSize) }}</small>
+              </div>
+              <el-empty v-if="selectedDocument && !visibleImageAssets.length && !loadingImageAssets" description="暂无原图资产" />
             </div>
-            <el-empty v-if="selectedDocument && !visibleImageAssets.length && !loadingImageAssets" description="暂无原图资产" />
           </div>
         </aside>
 
@@ -1902,31 +1904,48 @@ onMounted(loadWorkbench)
 </script>
 
 <style scoped>
-.review-workbench{min-height:100%}
-.workbench-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}
-.workbench-header h2{margin:0;font-size:22px}
-.workbench-header p{margin:6px 0 0;color:#606266}
-.header-actions{display:flex;gap:10px}
+.review-workbench{--workbench-line:#dfe7f0;--workbench-muted:#748399;--workbench-ink:#172538;min-height:100%;color:var(--workbench-ink)}
+.workbench-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:12px}
+.workbench-header>div:first-child{min-width:0}
+.workbench-header h2{margin:0;color:var(--workbench-ink);font-size:22px;letter-spacing:0}
+.workbench-header p{max-width:760px;margin:5px 0 0;color:var(--workbench-muted);font-size:13px;line-height:1.55;text-wrap:pretty}
+.header-actions{display:flex;gap:10px;flex-shrink:0}
 .header-actions .el-select{width:320px}
-.human-alert{margin-bottom:14px}
-.status-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
-.status-card{padding:14px 16px;border:1px solid #e4e7ed;border-radius:6px;background:#fff}
-.status-card span,.status-card small{display:block;color:#909399;font-size:12px}
-.status-card strong{display:block;margin:7px 0;color:#303133;font-size:20px;line-height:1.2}
-.handoff-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px}
-.handoff-step{min-width:0;padding:10px 12px;border:1px solid #e4e7ed;border-radius:6px;background:#fff}
-.handoff-step.active{border-color:#409eff;background:#ecf5ff}
-.handoff-step.done strong{color:#67c23a}
-.handoff-step span,.handoff-step small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#909399;font-size:12px}
-.handoff-step strong{display:block;margin:5px 0;color:#303133;font-size:18px;line-height:1.2}
-.machine-human-grid{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;align-items:start}
-.left-panel,.main-panel{border:1px solid #e4e7ed;border-radius:6px;background:#fff;padding:14px}
+.human-alert{margin-bottom:12px}
+.status-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(240px,1.12fr);gap:10px;margin-bottom:10px}
+.status-card{min-width:0;min-height:88px;padding:13px 16px;border:1px solid var(--workbench-line);border-radius:6px;background:#fff;box-shadow:0 1px 2px rgba(31,55,82,.025)}
+.status-card span,.status-card small{display:block;overflow:hidden;color:var(--workbench-muted);font-size:12px;line-height:1.35;text-overflow:ellipsis;white-space:nowrap}
+.status-card strong{display:block;overflow:hidden;margin:5px 0 4px;color:var(--workbench-ink);font-size:20px;line-height:1.2;text-overflow:ellipsis;white-space:nowrap}
+.next-action-card{border-color:#b9d8f8;background:#f5faff}
+.next-action-card strong{color:#1677d2;font-size:18px}
+.handoff-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin-bottom:12px;padding:4px;border:1px solid var(--workbench-line);border-radius:6px;background:#f7f9fc}
+.handoff-step{position:relative;min-width:0;padding:8px 12px;border:0;border-right:1px solid var(--workbench-line);border-radius:4px;background:transparent;text-align:left;cursor:pointer;transition:background-color .16s ease,box-shadow .16s ease,transform .16s ease}
+.handoff-step:last-child{border-right:0}
+.handoff-step:hover{z-index:1;background:#fff;box-shadow:0 3px 10px rgba(31,55,82,.08)}
+.handoff-step:active{transform:translateY(1px)}
+.handoff-step:focus-visible{z-index:2;outline:2px solid #409eff;outline-offset:1px}
+.handoff-step.active{z-index:1;background:#fff;box-shadow:0 2px 8px rgba(31,55,82,.1)}
+.handoff-step.active::after{position:absolute;right:12px;bottom:0;left:12px;height:2px;border-radius:2px;background:#2684e8;content:""}
+.handoff-step.done strong{color:#319457}
+.handoff-step span,.handoff-step small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--workbench-muted);font-size:12px}
+.handoff-step span b{margin-right:5px;color:#9aa7b7;font-size:11px;font-weight:700}
+.handoff-step.active span,.handoff-step.active span b{color:#1677d2}
+.handoff-step strong{display:block;margin:3px 0;color:var(--workbench-ink);font-size:17px;line-height:1.2}
+.machine-human-grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:12px;align-items:stretch;min-height:586px}
+.left-panel,.main-panel{min-width:0;height:100%;min-height:586px;border:1px solid var(--workbench-line);border-radius:6px;background:#fff;box-shadow:0 1px 3px rgba(31,55,82,.035)}
+.left-panel{display:flex;min-height:0;flex-direction:column;padding:14px}
+.main-panel{padding:10px 14px 14px}
+.main-panel :deep(.el-tabs__header){margin-bottom:14px}
+.main-panel :deep(.el-tabs__item){height:42px;font-weight:600}
 .panel-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-weight:600}
 .panel-title.with-gap{margin-top:16px}
 .document-actions{display:flex;gap:8px;margin-bottom:10px}
 .document-actions :deep(.el-upload){display:inline-flex}
-.asset-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-height:160px}
-.asset-card{min-width:0;border:1px solid #ebeef5;border-radius:4px;padding:8px;background:#fafafa}
+.left-panel>.el-table{flex:0 0 auto}
+.asset-scroll-region{min-height:220px;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;padding-right:3px;scrollbar-gutter:stable}
+.asset-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:8px;min-height:100%}
+.asset-card{min-width:0;height:max-content;border:1px solid #e7ecf2;border-radius:4px;padding:8px;background:#fafbfd;transition:border-color .16s ease,background-color .16s ease,transform .16s ease}
+.asset-card:hover{border-color:#a9cdf3;background:#fff;transform:translateY(-1px)}
 .asset-card img,.asset-placeholder{width:100%;aspect-ratio:4/3;border:1px solid #e4e7ed;border-radius:4px;background:#fff;object-fit:contain}
 .asset-placeholder{display:grid;place-items:center;color:#c0c4cc;font-size:12px}
 .asset-card span,.asset-card small{display:block;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#606266;font-size:12px}
@@ -1985,6 +2004,8 @@ onMounted(loadWorkbench)
 .dispatch-form{max-width:820px}
 .dispatch-form :deep(.el-select),.dispatch-form :deep(.el-date-editor){width:100%}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
-@media(max-width:1100px){.status-grid,.handoff-strip,.candidate-prepare-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-human-grid{grid-template-columns:1fr}.left-panel{order:2}}
-@media(max-width:760px){.workbench-header{display:block}.header-actions{margin-top:10px;display:block}.header-actions .el-select{width:100%;margin-bottom:8px}.status-grid,.handoff-strip,.form-grid,.candidate-prepare-grid,.prepare-metrics{grid-template-columns:1fr}.stage-toolbar{display:block}.stage-toolbar .el-select,.stage-toolbar .el-button{width:100%;margin:0 0 8px}.candidate-filter-row,.candidate-selection-bar{display:block}.candidate-filter-row .el-radio-group,.candidate-filter-row .el-button,.candidate-selection-bar .el-button{width:100%;margin:0 0 8px}.asset-strip{grid-template-columns:1fr}.parse-progress-meta{display:block}}
+@media(max-width:1200px){.status-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-human-grid{grid-template-columns:300px minmax(0,1fr)}}
+@media(max-width:980px){.machine-human-grid{grid-template-columns:1fr}.left-panel,.main-panel{min-height:0}.left-panel{order:2}.asset-scroll-region{max-height:480px}.asset-strip{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){.workbench-header{display:block}.header-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;margin-top:10px}.header-actions .el-select{width:100%}.status-grid,.form-grid,.candidate-prepare-grid,.prepare-metrics{grid-template-columns:1fr}.handoff-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.handoff-step:nth-child(2){border-right:0}.handoff-step:nth-child(-n+2){border-bottom:1px solid var(--workbench-line)}.stage-toolbar{display:block}.stage-toolbar .el-select,.stage-toolbar .el-button{width:100%;margin:0 0 8px}.candidate-filter-row,.candidate-selection-bar{display:block}.candidate-filter-row .el-radio-group,.candidate-filter-row .el-button,.candidate-selection-bar .el-button{width:100%;margin:0 0 8px}.asset-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.parse-progress-meta{display:block}}
+@media(prefers-reduced-motion:reduce){.handoff-step,.asset-card{transition:none}}
 </style>
