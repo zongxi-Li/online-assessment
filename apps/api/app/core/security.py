@@ -15,8 +15,8 @@ def hash_password(password: str) -> str:
     return pwd_context.hash(password)
 
 
-def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+def verify_password(plain: str, hashed: str | None) -> bool:
+    return bool(hashed) and pwd_context.verify(plain, hashed)
 
 
 def create_access_token(subject: str, extra: dict[str, Any] | None = None) -> str:

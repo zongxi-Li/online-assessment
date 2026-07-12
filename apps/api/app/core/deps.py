@@ -130,6 +130,16 @@ def require_permission(*permissions: str):
 async def authenticate_user(db: AsyncSession, username: str, password: str) -> User | None:
     result = await db.execute(select(User).where(User.username == username))
     user = result.scalar_one_or_none()
+    if user is None:
+        normalized_username = username.strip().upper()
+        result = await db.execute(
+            select(User).where(
+                User.username == normalized_username,
+                User.role_code == "WORKER",
+                User.deleted_at.is_(None),
+            )
+        )
+        user = result.scalar_one_or_none()
     if user is None or not verify_password(password, user.hashed_password):
         return None
     if user.status.upper() != "ACTIVE":

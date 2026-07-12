@@ -93,7 +93,7 @@ class User(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     hashed_password: Mapped[str | None] = mapped_column(String(500), nullable=True)
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     avatar: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE/DISABLED/LOCKED
+    status: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # PENDING_ACTIVATION/ACTIVE/DISABLED/LOCKED
     user_type: Mapped[str] = mapped_column(String(50), default="worker")
 
     # 微信

@@ -3,10 +3,14 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PHONE_PATTERN = r"^1[3-9]\d{9}$"
 ACCOUNT_PATTERN = r"^[A-Za-z0-9_.-]+$"
+
+
+def normalize_employee_no(value: str) -> str:
+    return value.strip().upper()
 
 
 class StrictModel(BaseModel):
@@ -32,8 +36,8 @@ class WorkerInvitationBatch(WorkerInvitationCreate):
 
 class InvitationRegister(StrictModel):
     invitation_code: str = Field(alias="invitationCode", min_length=20, max_length=200)
-    username: str = Field(min_length=3, max_length=100, pattern=ACCOUNT_PATTERN)
-    phone: str = Field(pattern=PHONE_PATTERN)
+    username: str | None = Field(default=None, min_length=3, max_length=100, pattern=ACCOUNT_PATTERN)
+    phone: str | None = Field(default=None, pattern=PHONE_PATTERN)
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(alias="confirmPassword", min_length=8, max_length=128)
     employee_no: str | None = Field(default=None, alias="employeeNo", max_length=100)
@@ -54,6 +58,11 @@ class WorkerProfileCreate(StrictModel):
     workshop_id: str = Field(alias="workshopId")
     team_id: str | None = Field(default=None, alias="teamId")
     position_id: str | None = Field(default=None, alias="positionId")
+
+    @field_validator("employee_no", mode="before")
+    @classmethod
+    def normalize_account(cls, value: str) -> str:
+        return normalize_employee_no(value)
 
 
 class WorkerProfileImport(StrictModel):

@@ -1,5 +1,6 @@
 """Closed invitation, worker profile and administrator management APIs."""
 
+import json
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Annotated
@@ -13,6 +14,7 @@ from starlette.responses import StreamingResponse
 
 from app.core.deps import CurrentUser, normalized_role, require_admin_role, require_system_admin
 from app.core.errors import business_error
+from app.core.permissions import role_permissions
 from app.database import get_db
 from app.models.access import Invitation, InvitationWorkshopScope, WorkerProfile, WorkshopAdminScope
 from app.models.identity import User
@@ -84,24 +86,47 @@ async def _validate_profile_refs(db: AsyncSession, actor: User, data: WorkerProf
 
 async def _create_profile(db: AsyncSession, actor: User, data: WorkerProfileCreate) -> WorkerProfile:
     await _validate_profile_refs(db, actor, data)
-    duplicate = await db.scalar(select(WorkerProfile.id).where(
-        WorkerProfile.tenant_id == actor.tenant_id,
-        (WorkerProfile.employee_no == data.employee_no) | (WorkerProfile.phone == data.phone),
+    duplicate_profile = await db.scalar(select(WorkerProfile.id).where(
+        (WorkerProfile.employee_no == data.employee_no)
+        | ((WorkerProfile.tenant_id == actor.tenant_id) & (WorkerProfile.phone == data.phone)),
     ))
-    if duplicate:
-        raise business_error("WORKER_PROFILE_DUPLICATE", "账号或手机号已存在", 409)
+    duplicate_user = await db.scalar(select(User.id).where(
+        (func.upper(func.trim(User.username)) == data.employee_no) | (User.phone == data.phone),
+    ))
+    if duplicate_profile or duplicate_user:
+        raise business_error("WORKER_PROFILE_DUPLICATE", "工号或手机号已存在", 409)
+    account = User(
+        tenant_id=actor.tenant_id,
+        username=data.employee_no,
+        employee_no=data.employee_no,
+        phone=data.phone,
+        display_name=data.real_name,
+        hashed_password=None,
+        role_code="WORKER",
+        user_type="worker",
+        status="PENDING_ACTIVATION",
+        permissions=json.dumps(role_permissions("WORKER")),
+        is_super_admin=False,
+        must_change_password=False,
+        workshop_id=data.workshop_id,
+        team_id=data.team_id,
+        position_id=data.position_id,
+        created_by=actor.id,
+    )
+    db.add(account)
+    await db.flush()
     profile = WorkerProfile(
         tenant_id=actor.tenant_id, employee_no=data.employee_no, real_name=data.real_name,
         phone=data.phone, workshop_id=data.workshop_id, team_id=data.team_id,
         position_id=data.position_id, employment_status="ACTIVE",
-        activation_status="PENDING_ACTIVATION", created_by=actor.id,
+        user_id=account.id, activation_status="PENDING_ACTIVATION", created_by=actor.id,
     )
     db.add(profile)
     try:
         await db.flush()
     except IntegrityError as exc:
-        if "uq_worker_profiles_tenant_employee_no" in str(exc.orig) or "uq_worker_profiles_tenant_phone" in str(exc.orig):
-            raise business_error("WORKER_PROFILE_DUPLICATE", "账号或手机号已存在", 409) from exc
+        if "employee_no" in str(exc.orig) or "phone" in str(exc.orig) or "username" in str(exc.orig):
+            raise business_error("WORKER_PROFILE_DUPLICATE", "工号或手机号已存在", 409) from exc
         raise
     return profile
 
@@ -411,7 +436,7 @@ async def update_worker_profile_status(
     elif profile.user_id and data.employment_status == "ACTIVE":
         account = await db.get(User, profile.user_id)
         if account:
-            account.status = "ACTIVE"
+            account.status = "ACTIVE" if profile.activation_status == "ACTIVE" else "PENDING_ACTIVATION"
     add_audit_log(
         db, user, "update_status", "worker_profile", profile.id,
         before={"employment_status": before}, after={"employment_status": profile.employment_status},
@@ -429,7 +454,8 @@ async def delete_worker_profile(
     if profile is None or profile.tenant_id != user.tenant_id or profile.deleted_at is not None:
         raise business_error("WORKER_PROFILE_NOT_FOUND", "工人档案不存在", 404)
     await require_workshop_access(db, user, profile.workshop_id)
-    if profile.user_id:
+    account = await db.get(User, profile.user_id) if profile.user_id else None
+    if profile.activation_status == "ACTIVE" or (account and account.status == "ACTIVE"):
         raise business_error("WORKER_ALREADY_BOUND", "已激活账号的工人档案不能删除，请改为停用或离职", 409)
     before = _profile_record(profile)
     now = datetime.now(timezone.utc)
@@ -448,6 +474,10 @@ async def delete_worker_profile(
     for invitation in invitations:
         invitation.status = "REVOKED"
         invitation.revoked_at = now
+    if account:
+        profile.user_id = None
+        await db.flush()
+        await db.delete(account)
     add_audit_log(
         db, user, "delete", "worker_profile", profile.id,
         before=before, after={"revoked_invitations": len(invitations)},

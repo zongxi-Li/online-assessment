@@ -16,8 +16,8 @@ from app.core.security import hash_password
 from app.models.access import Invitation, InvitationWorkshopScope, WorkerProfile, WorkshopAdminScope
 from app.models.identity import User
 from app.models.platform import AuditLog
-from app.models.workforce import Workshop
-from app.schemas.invitation import InvitationRegister
+from app.models.workforce import Position, Team, Workshop
+from app.schemas.invitation import InvitationRegister, normalize_employee_no
 from app.services.audit_service import add_audit_log
 from app.services.authorization_service import require_workshop_access
 
@@ -26,6 +26,10 @@ _registration_locks: dict[str, asyncio.Lock] = {}
 
 def code_hash(raw_code: str) -> str:
     return hashlib.sha256(raw_code.encode("utf-8")).hexdigest()
+
+
+def _masked_phone(phone: str) -> str:
+    return f"{phone[:3]}****{phone[-4:]}"
 
 
 def invitation_record(invitation: Invitation) -> dict:
@@ -92,8 +96,17 @@ async def create_invitation(
         if worker_profile is None or worker_profile.deleted_at is not None:
             raise business_error("WORKER_PROFILE_NOT_FOUND", "工人档案不存在", 404)
         await require_workshop_access(db, inviter, worker_profile.workshop_id)
-        if worker_profile.user_id:
-            raise business_error("WORKER_ALREADY_BOUND", "工人档案已绑定账号", 409)
+        if not worker_profile.user_id:
+            raise business_error("WORKER_ACCOUNT_NOT_FOUND", "工人档案未绑定待激活账号", 409)
+        account = await db.get(User, worker_profile.user_id)
+        if account is None or account.tenant_id != worker_profile.tenant_id:
+            raise business_error("WORKER_ACCOUNT_NOT_FOUND", "工人待激活账号不存在", 409)
+        if worker_profile.activation_status != "PENDING_ACTIVATION":
+            raise business_error("WORKER_ALREADY_BOUND", "工人账号已激活，不能生成初始激活邀请", 409)
+        if account.status != "PENDING_ACTIVATION" or account.hashed_password:
+            raise business_error("WORKER_ALREADY_BOUND", "工人账号已激活，不能生成初始激活邀请", 409)
+        if normalize_employee_no(account.username or "") != worker_profile.employee_no:
+            raise business_error("WORKER_ACCOUNT_MISMATCH", "工人账号与档案工号不一致", 409)
         if worker_profile.employment_status in {"DISABLED", "RESIGNED"}:
             raise business_error("WORKER_PROFILE_DISABLED", "工人档案已停用或离职", 409)
         previous = (
@@ -141,6 +154,40 @@ async def create_invitation(
         request_ip=request_ip,
     )
     return invitation, raw_code
+
+
+async def preview_invitation(db: AsyncSession, raw_code: str) -> dict:
+    invitation = await db.scalar(select(Invitation).where(Invitation.code_hash == code_hash(raw_code)))
+    if invitation is None:
+        raise business_error("INVITATION_NOT_FOUND", "邀请码不存在", 404)
+    now = datetime.now(timezone.utc)
+    expires_at = invitation.expires_at if invitation.expires_at.tzinfo else invitation.expires_at.replace(tzinfo=timezone.utc)
+    preview_status = "EXPIRED" if invitation.status == "UNUSED" and expires_at <= now else invitation.status
+    result = {
+        "valid": preview_status == "UNUSED",
+        "status": preview_status,
+        "targetRole": invitation.target_role,
+        "expiresAt": invitation.expires_at,
+    }
+    if invitation.target_role != "WORKER":
+        result["maskedPhone"] = _masked_phone(invitation.target_phone)
+        return result
+    profile = await db.get(WorkerProfile, invitation.worker_profile_id) if invitation.worker_profile_id else None
+    if profile is None or profile.deleted_at is not None:
+        result.update({"valid": False, "status": "WORKER_PROFILE_NOT_FOUND"})
+        return result
+    workshop = await db.get(Workshop, profile.workshop_id)
+    team = await db.get(Team, profile.team_id) if profile.team_id else None
+    position = await db.get(Position, profile.position_id) if profile.position_id else None
+    result["worker"] = {
+        "realName": profile.real_name,
+        "employeeNo": profile.employee_no,
+        "maskedPhone": _masked_phone(profile.phone),
+        "workshopName": workshop.name if workshop else "-",
+        "teamName": team.name if team else "-",
+        "positionName": position.name if position else "-",
+    }
+    return result
 
 
 async def get_manageable_invitation(db: AsyncSession, actor: User, invitation_id: str) -> Invitation:
@@ -246,12 +293,6 @@ async def _register_locked(
         raise business_error("INVITATION_EXPIRED", "邀请码已过期", 409)
     if invitation.status != "UNUSED":
         raise business_error("INVITATION_ROLE_INVALID", "邀请状态无效", 409)
-    if invitation.target_phone != data.phone:
-        await _persist_failure(db, invitation, "INVITATION_PHONE_MISMATCH", "手机号与邀请不匹配")
-    if await db.scalar(select(User.id).where(User.username == data.username)):
-        raise business_error("USERNAME_ALREADY_EXISTS", "用户名已存在", 409)
-    if await db.scalar(select(User.id).where(User.phone == data.phone, User.deleted_at.is_(None))):
-        raise business_error("PHONE_ALREADY_EXISTS", "手机号已注册", 409)
     if invitation.target_role not in {"SYSTEM_ADMIN", "WORKSHOP_ADMIN", "WORKER"}:
         raise business_error("INVITATION_ROLE_INVALID", "邀请角色无效", 409)
     inviter = await db.get(User, invitation.inviter_user_id)
@@ -260,67 +301,85 @@ async def _register_locked(
     ):
         raise business_error("INVITATION_ROLE_INVALID", "管理员邀请来源无效", 409)
 
-    profile = None
-    scope_ids: list[str] = []
     if invitation.target_role == "WORKER":
+        if data.username is not None or data.phone is not None or data.employee_no is not None:
+            raise business_error(
+                "WORKER_INVITATION_FIELDS_NOT_ALLOWED",
+                "工人激活只能提交邀请码和密码",
+                422,
+            )
         profile = await db.scalar(
             select(WorkerProfile).where(WorkerProfile.id == invitation.worker_profile_id).with_for_update()
         )
         if profile is None or profile.deleted_at is not None:
             raise business_error("WORKER_PROFILE_NOT_FOUND", "工人档案不存在", 404)
-        if profile.user_id:
-            raise business_error("WORKER_ALREADY_BOUND", "工人档案已绑定账号", 409)
-        if data.employee_no != profile.employee_no:
-            await _persist_failure(db, invitation, "EMPLOYEE_NO_MISMATCH", "工号与工人档案不匹配")
-        if profile.phone != data.phone:
-            await _persist_failure(db, invitation, "INVITATION_PHONE_MISMATCH", "手机号与工人档案不匹配")
+        if not profile.user_id:
+            raise business_error("WORKER_ACCOUNT_NOT_FOUND", "工人档案未绑定待激活账号", 409)
+        user = await db.scalar(select(User).where(User.id == profile.user_id).with_for_update())
+        if user is None:
+            raise business_error("WORKER_ACCOUNT_NOT_FOUND", "工人待激活账号不存在", 409)
+        if profile.activation_status != "PENDING_ACTIVATION":
+            raise business_error("WORKER_ALREADY_BOUND", "工人账号已激活", 409)
+        if user.status != "PENDING_ACTIVATION" or user.hashed_password:
+            raise business_error("WORKER_ALREADY_BOUND", "工人账号已激活", 409)
+        if normalize_employee_no(user.username or "") != normalize_employee_no(profile.employee_no):
+            raise business_error("WORKER_ACCOUNT_MISMATCH", "工人账号与档案工号不一致", 409)
         if profile.employment_status in {"DISABLED", "RESIGNED"}:
             raise business_error("WORKER_PROFILE_DISABLED", "工人档案已停用或离职", 409)
-    elif data.employee_no is not None:
-        raise business_error("INVITATION_ROLE_INVALID", "管理员注册不能填写工号", 422)
-    if invitation.target_role == "WORKSHOP_ADMIN":
-        scope_ids = list(
-            (await db.scalars(select(InvitationWorkshopScope.workshop_id).where(
-                InvitationWorkshopScope.invitation_id == invitation.id
-            ))).all()
-        )
-        if not scope_ids:
-            raise business_error("WORKSHOP_ACCESS_DENIED", "邀请未配置有效车间范围", 409)
-        await _active_workshops(db, invitation.tenant_id, scope_ids)
-
-    user = User(
-        tenant_id=invitation.tenant_id,
-        username=data.username,
-        phone=data.phone,
-        display_name=profile.real_name if profile else data.username,
-        hashed_password=hash_password(data.password),
-        role_code=invitation.target_role,
-        user_type=invitation.target_role.lower(),
-        status="ACTIVE",
-        permissions=json.dumps(role_permissions(invitation.target_role)),
-        is_super_admin=False,
-        must_change_password=False,
-        workshop_id=profile.workshop_id if profile else (scope_ids[0] if len(scope_ids) == 1 else None),
-        team_id=profile.team_id if profile else None,
-        position_id=profile.position_id if profile else None,
-        employee_no=profile.employee_no if profile else None,
-        created_by=invitation.inviter_user_id,
-    )
-    db.add(user)
-    await db.flush()
-    if profile:
-        profile.user_id = user.id
+        user.hashed_password = hash_password(data.password)
+        user.status = "ACTIVE"
+        user.updated_by = user.id
         profile.activation_status = "ACTIVE"
         profile.updated_by = user.id
-    for workshop_id in scope_ids:
-        db.add(
-            WorkshopAdminScope(
-                tenant_id=user.tenant_id,
-                user_id=user.id,
-                workshop_id=workshop_id,
-                created_by=invitation.inviter_user_id,
+    else:
+        if data.employee_no is not None:
+            raise business_error("INVITATION_ROLE_INVALID", "管理员注册不能填写工号", 422)
+        if not data.username or not data.phone:
+            raise business_error("ADMIN_INVITATION_FIELDS_REQUIRED", "管理员注册必须填写登录账号和手机号", 422)
+        if invitation.target_phone != data.phone:
+            await _persist_failure(db, invitation, "INVITATION_PHONE_MISMATCH", "手机号与邀请不匹配")
+        if await db.scalar(select(User.id).where(User.username == data.username)):
+            raise business_error("USERNAME_ALREADY_EXISTS", "用户名已存在", 409)
+        if await db.scalar(select(User.id).where(User.phone == data.phone, User.deleted_at.is_(None))):
+            raise business_error("PHONE_ALREADY_EXISTS", "手机号已注册", 409)
+
+        scope_ids: list[str] = []
+        if invitation.target_role == "WORKSHOP_ADMIN":
+            scope_ids = list(
+                (await db.scalars(select(InvitationWorkshopScope.workshop_id).where(
+                    InvitationWorkshopScope.invitation_id == invitation.id
+                ))).all()
             )
+            if not scope_ids:
+                raise business_error("WORKSHOP_ACCESS_DENIED", "邀请未配置有效车间范围", 409)
+            await _active_workshops(db, invitation.tenant_id, scope_ids)
+
+        user = User(
+            tenant_id=invitation.tenant_id,
+            username=data.username,
+            phone=data.phone,
+            display_name=data.username,
+            hashed_password=hash_password(data.password),
+            role_code=invitation.target_role,
+            user_type=invitation.target_role.lower(),
+            status="ACTIVE",
+            permissions=json.dumps(role_permissions(invitation.target_role)),
+            is_super_admin=False,
+            must_change_password=False,
+            workshop_id=scope_ids[0] if len(scope_ids) == 1 else None,
+            created_by=invitation.inviter_user_id,
         )
+        db.add(user)
+        await db.flush()
+        for workshop_id in scope_ids:
+            db.add(
+                WorkshopAdminScope(
+                    tenant_id=user.tenant_id,
+                    user_id=user.id,
+                    workshop_id=workshop_id,
+                    created_by=invitation.inviter_user_id,
+                )
+            )
     invitation.status = "USED"
     invitation.used_at = now
     db.add(

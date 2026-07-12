@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,7 @@ from app.schemas.common import success
 from app.schemas.identity import LoginRequest, PasswordChangeRequest, RefreshTokenRequest, UserOut, WechatLoginRequest
 from app.schemas.invitation import InvitationRegister
 from app.services.audit_service import add_audit_log
-from app.services.invitation_service import register_with_invitation
+from app.services.invitation_service import preview_invitation, register_with_invitation
 
 router = APIRouter(prefix="/auth", tags=["认证"])
 
@@ -153,6 +153,14 @@ async def invitation_register(
         await db.rollback()
         raise business_error("REGISTRATION_CONFLICT", "用户名、手机号或工人档案已被占用", 409)
     return success({"user": user_out(user), "registered": True})
+
+
+@router.get("/invitations/preview")
+async def invitation_preview(
+    token: Annotated[str, Query(min_length=20, max_length=200)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    return success(await preview_invitation(db, token))
 
 
 @router.post("/wechat/login")
