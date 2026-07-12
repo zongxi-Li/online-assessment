@@ -147,22 +147,19 @@ async def test_profile_endpoint_returns_worker_profile_from_archive(auth_client)
         "/api/auth/invitation-register",
         json={
             "invitationCode": invitation.json()["data"]["invitation_code"],
-            "username": "profile-worker",
-            "phone": "13800009002",
-            "employeeNo": "PROFILE-001",
             "password": "WorkerPass123!",
             "confirmPassword": "WorkerPass123!",
         },
     )
     assert registered.status_code == 200, registered.text
-    login = await auth_client.post("/api/auth/login", json={"username": "profile-worker", "password": "WorkerPass123!"})
+    login = await auth_client.post("/api/auth/login", json={"username": "PROFILE-001", "password": "WorkerPass123!"})
     auth_client.headers["Authorization"] = f"Bearer {login.json()['data']['access_token']}"
 
     resp = await auth_client.get("/api/auth/me/profile")
     assert resp.status_code == 200
     data = resp.json()["data"]
     assert data["role_code"] == "WORKER"
-    assert data["account"]["username"] == "profile-worker"
+    assert data["account"]["username"] == "PROFILE-001"
     assert data["worker_profile"]["employee_no"] == "PROFILE-001"
     assert data["worker_profile"]["real_name"] == "资料工人"
     assert data["worker_profile"]["workshop"]["code"] == "PROFILE-WORKER"

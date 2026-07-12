@@ -7,11 +7,13 @@ from io import BytesIO
 import pytest
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.database import async_session_factory
 from app.models.access import Invitation, InvitationWorkshopScope, WorkerProfile, WorkshopAdminScope
-from app.models.identity import User
+from app.models.identity import Tenant, User
 from app.models.platform import AuditLog
+from app.models.workforce import Workshop
 
 
 async def login(client, username: str, password: str) -> str:
@@ -55,15 +57,25 @@ async def create_profile(client, workshop_id: str, suffix: str):
 async def test_create_worker_profile_uses_account_and_allows_chinese_name(auth_client):
     workshop = await create_workshop(auth_client, "ACCOUNT")
     created = await auth_client.post("/api/admin/workers", json={
-        "employeeNo": "worker_zhangsan",
+        "employeeNo": "  worker_zhangsan  ",
         "realName": "张三",
         "phone": "13800001001",
         "workshopId": workshop,
     })
     assert created.status_code == 200, created.text
     profile = created.json()["data"]
-    assert profile["employee_no"] == "worker_zhangsan"
+    assert profile["employee_no"] == "WORKER_ZHANGSAN"
     assert profile["real_name"] == "张三"
+    assert profile["user_id"]
+    async with async_session_factory() as db:
+        account = await db.get(User, profile["user_id"])
+        assert account.username == account.employee_no == profile["employee_no"]
+        assert account.status == "PENDING_ACTIVATION"
+        assert account.hashed_password is None
+    pending_login = await auth_client.post(
+        "/api/auth/login", json={"username": "WORKER_ZHANGSAN", "password": "WorkerPass123!"}
+    )
+    assert pending_login.status_code == 401
 
     duplicate_phone = await auth_client.post("/api/admin/workers", json={
         "employeeNo": "worker_lisi",
@@ -74,6 +86,15 @@ async def test_create_worker_profile_uses_account_and_allows_chinese_name(auth_c
     assert duplicate_phone.status_code == 409, duplicate_phone.text
     assert duplicate_phone.json()["detail"]["code"] == "WORKER_PROFILE_DUPLICATE"
 
+    duplicate_employee_no = await auth_client.post("/api/admin/workers", json={
+        "employeeNo": " worker_zhangsan ",
+        "realName": "重复工号",
+        "phone": "13800001008",
+        "workshopId": workshop,
+    })
+    assert duplicate_employee_no.status_code == 409, duplicate_employee_no.text
+    assert duplicate_employee_no.json()["detail"]["code"] == "WORKER_PROFILE_DUPLICATE"
+
     chinese_account = await auth_client.post("/api/admin/workers", json={
         "employeeNo": "张三",
         "realName": "张三",
@@ -81,6 +102,21 @@ async def test_create_worker_profile_uses_account_and_allows_chinese_name(auth_c
         "workshopId": workshop,
     })
     assert chinese_account.status_code == 422
+
+    async with async_session_factory() as db:
+        db.add(Tenant(id="second-tenant", name="第二租户", code="second-tenant", status="active"))
+        db.add(Workshop(id="second-workshop", tenant_id="second-tenant", name="第二车间", code="SECOND", status="ACTIVE"))
+        await db.flush()
+        db.add(WorkerProfile(
+            tenant_id="second-tenant",
+            employee_no="WORKER_ZHANGSAN",
+            real_name="跨租户重复工号",
+            phone="13800001009",
+            workshop_id="second-workshop",
+        ))
+        with pytest.raises(IntegrityError):
+            await db.flush()
+        await db.rollback()
 
 
 def worker_import_file(rows: list[list[str]]) -> bytes:
@@ -147,22 +183,38 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
         f"/api/admin/workers/{profile['id']}/invitation", json={"expiresInHours": 72}
     )
     code = invitation.json()["data"]["invitation_code"]
+    preview = await auth_client.get("/api/auth/invitations/preview", params={"token": code})
+    assert preview.status_code == 200, preview.text
+    preview_data = preview.json()["data"]
+    assert preview_data["valid"] is True
+    assert preview_data["targetRole"] == "WORKER"
+    assert preview_data["worker"]["employeeNo"] == profile["employee_no"]
+    assert preview_data["worker"]["maskedPhone"] == "139****0201"
+    assert "id" not in preview_data["worker"]
+    assert "code_hash" not in preview_data
+
+    base_payload = {
+        "invitationCode": code,
+        "password": "WorkerPass123!",
+        "confirmPassword": "WorkerPass123!",
+    }
+    for forbidden in (
+        {"username": "injected"},
+        {"phone": profile["phone"]},
+        {"employeeNo": profile["employee_no"]},
+    ):
+        rejected = await auth_client.post("/api/auth/invitation-register", json={**base_payload, **forbidden})
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "WORKER_INVITATION_FIELDS_NOT_ALLOWED"
     injected = await auth_client.post("/api/auth/invitation-register", json={
-        "invitationCode": code, "username": "injected", "phone": profile["phone"],
-        "password": "WorkerPass123!", "confirmPassword": "WorkerPass123!",
-        "employeeNo": profile["employee_no"], "role": "SYSTEM_ADMIN", "workshopIds": ["other"],
+        **base_payload, "role": "SYSTEM_ADMIN", "workshopIds": ["other"],
     })
     assert injected.status_code == 422
-    wrong_employee = await auth_client.post("/api/auth/invitation-register", json={
-        "invitationCode": code, "username": "wrong-employee", "phone": profile["phone"],
-        "password": "WorkerPass123!", "confirmPassword": "WorkerPass123!", "employeeNo": "WRONG",
-    })
-    assert wrong_employee.status_code == 409
-    assert wrong_employee.json()["detail"]["code"] == "EMPLOYEE_NO_MISMATCH"
+
+    async with async_session_factory() as db:
+        users_before = await db.scalar(select(func.count()).select_from(User))
     registered = await auth_client.post("/api/auth/invitation-register", json={
-        "invitationCode": code, "username": "worker-201", "phone": profile["phone"],
-        "password": "WorkerPass123!", "confirmPassword": "WorkerPass123!",
-        "employeeNo": profile["employee_no"],
+        **base_payload,
     })
     assert registered.status_code == 200, registered.text
     worker = registered.json()["data"]["user"]
@@ -172,7 +224,15 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
         stored = await db.get(WorkerProfile, profile["id"])
         assert stored.user_id == worker["id"]
         assert stored.activation_status == "ACTIVE"
-    token = await login(auth_client, "worker-201", "WorkerPass123!")
+        account = await db.get(User, worker["id"])
+        invitation_row = await db.get(Invitation, invitation.json()["data"]["id"])
+        users_after = await db.scalar(select(func.count()).select_from(User))
+        assert users_after == users_before
+        assert account.status == "ACTIVE"
+        assert account.username == stored.employee_no
+        assert invitation_row.status == "USED"
+        assert invitation_row.used_at is not None
+    token = await login(auth_client, f"  {profile['employee_no'].lower()}  ", "WorkerPass123!")
     auth_client.headers["Authorization"] = f"Bearer {token}"
     assert (await auth_client.get("/api/admin/invitations")).status_code == 403
     assert (await auth_client.get("/api/questions")).status_code == 403
@@ -184,6 +244,27 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
     rebound = await auth_client.post(f"/api/admin/workers/{profile['id']}/invitation", json={})
     assert rebound.status_code == 409
     assert rebound.json()["detail"]["code"] == "WORKER_ALREADY_BOUND"
+
+    reused = await auth_client.post("/api/auth/invitation-register", json=base_payload)
+    assert reused.status_code == 409
+    assert reused.json()["detail"]["code"] == "INVITATION_USED"
+
+
+@pytest.mark.asyncio
+async def test_worker_invitation_concurrent_activation_is_single_use(auth_client):
+    workshop = await create_workshop(auth_client, "WORKER-CONCURRENT")
+    profile = await create_profile(auth_client, workshop, "209")
+    invitation = await auth_client.post(f"/api/admin/workers/{profile['id']}/invitation", json={})
+    payload = {
+        "invitationCode": invitation.json()["data"]["invitation_code"],
+        "password": "WorkerPass123!",
+        "confirmPassword": "WorkerPass123!",
+    }
+    first, second = await asyncio.gather(
+        auth_client.post("/api/auth/invitation-register", json=payload),
+        auth_client.post("/api/auth/invitation-register", json=payload),
+    )
+    assert sorted([first.status_code, second.status_code]) == [200, 409]
 
 
 @pytest.mark.asyncio
@@ -290,22 +371,21 @@ async def test_disabled_worker_cannot_login(auth_client):
     profile = await create_profile(auth_client, workshop, "360")
     invitation = await auth_client.post(f"/api/admin/workers/{profile['id']}/invitation", json={})
     registered = await auth_client.post("/api/auth/invitation-register", json={
-        "invitationCode": invitation.json()["data"]["invitation_code"], "username": "disabled-worker",
-        "phone": profile["phone"], "password": "WorkerPass123!", "confirmPassword": "WorkerPass123!",
-        "employeeNo": profile["employee_no"],
+        "invitationCode": invitation.json()["data"]["invitation_code"],
+        "password": "WorkerPass123!", "confirmPassword": "WorkerPass123!",
     })
     worker_id = registered.json()["data"]["user"]["id"]
     disabled = await auth_client.post(f"/api/admin/users/{worker_id}/disable", json={"workerStatus": "RESIGNED"})
     assert disabled.status_code == 200
     assert (await auth_client.post("/api/auth/login", json={
-        "username": "disabled-worker", "password": "WorkerPass123!",
+        "username": profile["employee_no"], "password": "WorkerPass123!",
     })).status_code == 401
     restored = await auth_client.patch(
         f"/api/admin/workers/{profile['id']}/status", json={"employmentStatus": "ACTIVE"}
     )
     assert restored.status_code == 200
     assert (await auth_client.post("/api/auth/login", json={
-        "username": "disabled-worker", "password": "WorkerPass123!",
+        "username": profile["employee_no"], "password": "WorkerPass123!",
     })).status_code == 200
 
 
@@ -324,6 +404,11 @@ async def test_invitation_expired_revoked_used_and_failure_lock(auth_client):
         "phone": "13800000401", "password": "SecurePass123!", "confirmPassword": "SecurePass123!",
     })
     assert expired.status_code == 409 and expired.json()["detail"]["code"] == "INVITATION_EXPIRED"
+    expired_preview = await auth_client.get(
+        "/api/auth/invitations/preview", params={"token": first_data["invitation_code"]}
+    )
+    assert expired_preview.json()["data"]["valid"] is False
+    assert expired_preview.json()["data"]["status"] == "EXPIRED"
 
     second = await auth_client.post("/api/admin/invitations/system-admin", json={
         "phone": "13800000402", "expiresInHours": 12,
@@ -335,6 +420,10 @@ async def test_invitation_expired_revoked_used_and_failure_lock(auth_client):
         "phone": "13800000402", "password": "SecurePass123!", "confirmPassword": "SecurePass123!",
     })
     assert revoked.json()["detail"]["code"] == "INVITATION_REVOKED"
+    revoked_preview = await auth_client.get(
+        "/api/auth/invitations/preview", params={"token": second_data["invitation_code"]}
+    )
+    assert revoked_preview.json()["data"]["status"] == "REVOKED"
 
     third, _ = await invite_and_register_admin(auth_client, "SYSTEM_ADMIN", "13800000403", "used-admin")
     used = await auth_client.post("/api/auth/invitation-register", json={
@@ -342,6 +431,10 @@ async def test_invitation_expired_revoked_used_and_failure_lock(auth_client):
         "phone": "13800000403", "password": "SecurePass123!", "confirmPassword": "SecurePass123!",
     })
     assert used.json()["detail"]["code"] == "INVITATION_USED"
+    used_preview = await auth_client.get(
+        "/api/auth/invitations/preview", params={"token": third["invitation_code"]}
+    )
+    assert used_preview.json()["data"]["status"] == "USED"
 
     locked = await auth_client.post("/api/admin/invitations/system-admin", json={
         "phone": "13800000404", "expiresInHours": 12,
@@ -353,6 +446,10 @@ async def test_invitation_expired_revoked_used_and_failure_lock(auth_client):
             "phone": "13800000999", "password": "SecurePass123!", "confirmPassword": "SecurePass123!",
         })
     assert response.json()["detail"]["code"] == "INVITATION_LOCKED"
+    locked_preview = await auth_client.get(
+        "/api/auth/invitations/preview", params={"token": lock_data["invitation_code"]}
+    )
+    assert locked_preview.json()["data"]["status"] == "LOCKED"
 
 
 @pytest.mark.asyncio
