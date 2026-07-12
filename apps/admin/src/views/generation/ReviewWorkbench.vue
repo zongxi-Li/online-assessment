@@ -286,33 +286,103 @@
             </el-tab-pane>
 
             <el-tab-pane label="3. 候选题闸门" name="candidates">
-              <div class="stage-toolbar">
-                <el-button type="primary" :disabled="!candidateSourceBlocks.length" :loading="generatingCandidates" @click="generateCandidatesFromBlocks">
-                  生成四选候选题 {{ candidateSourceBlocks.length || '' }}
-                </el-button>
-                <el-button
-                  type="success"
-                  :icon="Picture"
-                  :disabled="!imageCandidateReferences.length && !pendingImageReferences.length"
-                  :loading="generatingCandidates || reviewingImageBindings"
-                  @click="generateImageCandidatesFromBindings"
-                >
-                  生成图片题 {{ imageCandidateReferences.length || '' }}
-                </el-button>
-                <el-tag v-if="pendingImageReferences.length" type="warning" effect="plain">
-                  待确认图片绑定 {{ pendingImageReferences.length }}
-                </el-tag>
-                <el-button
-                  v-if="metaStemCandidateRows.length"
-                  :icon="MagicStick"
-                  :loading="normalizingQuestionStems"
-                  @click="normalizeExistingQuestionStems"
-                >规范题干表述 {{ metaStemCandidateRows.length }}</el-button>
-                <el-button type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">批准选中 {{ selectedApprovableCandidates.length || '' }}</el-button>
-                <el-button type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">正式入库 {{ selectedPublishableCandidates.length || '' }}</el-button>
-                <el-button type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">驳回选中 {{ selectedRejectableCandidates.length || '' }}</el-button>
+              <div class="candidate-gate">
+                <section class="candidate-prepare-grid">
+                  <article class="candidate-prepare-card">
+                    <div class="prepare-card-head">
+                      <div>
+                        <span class="prepare-eyebrow">文本候选题</span>
+                        <strong>从已确认知识块生成</strong>
+                      </div>
+                      <el-tag type="primary" effect="plain">{{ candidateSourceBlocks.length }} 可生成</el-tag>
+                    </div>
+                    <div class="prepare-metrics">
+                      <span>已确认知识块 <b>{{ confirmedBlockCount }}</b></span>
+                      <span>已覆盖文本题 <b>{{ coveredTextCandidateBlockIds.size }}</b></span>
+                      <span>当前文本候选 <b>{{ textCandidateCount }}</b></span>
+                    </div>
+                    <el-button
+                      type="primary"
+                      :disabled="!candidateSourceBlocks.length"
+                      :loading="generatingCandidates"
+                      @click="generateCandidatesFromBlocks"
+                    >
+                      生成文本候选题
+                    </el-button>
+                  </article>
+
+                  <article :class="['candidate-prepare-card', { warning: pendingImageReferences.length }]">
+                    <div class="prepare-card-head">
+                      <div>
+                        <span class="prepare-eyebrow">图片候选题</span>
+                        <strong>先确认图片绑定，再生成图片题</strong>
+                      </div>
+                      <el-tag :type="pendingImageReferences.length ? 'warning' : 'success'" effect="plain">
+                        {{ imageCandidateReferences.length }} 可生成
+                      </el-tag>
+                    </div>
+                    <div class="prepare-metrics">
+                      <span>待确认绑定 <b>{{ pendingImageReferences.length }}</b></span>
+                      <span>已确认绑定 <b>{{ confirmedImageReferenceCount }}</b></span>
+                      <span>当前图片题 <b>{{ imageCandidateCount }}</b></span>
+                    </div>
+                    <el-button
+                      type="success"
+                      :icon="Picture"
+                      :disabled="!imageCandidateReferences.length && !pendingImageReferences.length && !imageCandidateCount"
+                      :loading="generatingCandidates || reviewingImageBindings"
+                      @click="handleImageCandidatePrimaryAction"
+                    >
+                      {{ imageCandidateButtonText }}
+                    </el-button>
+                  </article>
+                </section>
+
+                <div class="candidate-filter-row">
+                  <el-radio-group v-model="candidateKindFilter" size="small">
+                    <el-radio-button value="all">全部题目</el-radio-button>
+                    <el-radio-button value="text">文本题 {{ textCandidateCount }}</el-radio-button>
+                    <el-radio-button value="image">图片题 {{ imageCandidateCount }}</el-radio-button>
+                  </el-radio-group>
+                  <el-radio-group v-model="candidateStatusFilter" size="small">
+                    <el-radio-button value="all">全部状态</el-radio-button>
+                    <el-radio-button value="pending">待审核 {{ pendingCandidateCount }}</el-radio-button>
+                    <el-radio-button value="failed">校验失败 {{ failedCandidateCount }}</el-radio-button>
+                    <el-radio-button value="approved">已批准 {{ approvedCount }}</el-radio-button>
+                    <el-radio-button value="published">已入库 {{ publishedCount }}</el-radio-button>
+                  </el-radio-group>
+                  <el-button
+                    v-if="metaStemCandidateRows.length"
+                    :icon="MagicStick"
+                    :loading="normalizingQuestionStems"
+                    @click="normalizeExistingQuestionStems"
+                  >
+                    规范题干表述 {{ metaStemCandidateRows.length }}
+                  </el-button>
+                </div>
+
+                <div v-if="selectedCandidateRows.length" class="candidate-selection-bar">
+                  <span>已选 {{ selectedCandidateRows.length }} 题</span>
+                  <el-button size="small" type="success" :disabled="!selectedApprovableCandidates.length" @click="approveSelectedCandidates">
+                    批准 {{ selectedApprovableCandidates.length || '' }}
+                  </el-button>
+                  <el-button size="small" type="primary" :disabled="!selectedPublishableCandidates.length" @click="publishSelectedCandidates">
+                    正式入库 {{ selectedPublishableCandidates.length || '' }}
+                  </el-button>
+                  <el-button size="small" type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">
+                    驳回 {{ selectedRejectableCandidates.length || '' }}
+                  </el-button>
+                </div>
               </div>
-              <el-table v-loading="loadingCandidates" :data="effectiveCandidateRows" border height="430" @selection-change="rows => selectedCandidateRows = rows">
+
+              <el-table
+                v-loading="loadingCandidates"
+                :data="filteredCandidateRows"
+                border
+                height="430"
+                :empty-text="candidateEmptyText"
+                @selection-change="rows => selectedCandidateRows = rows"
+              >
                 <el-table-column type="selection" width="42" />
                 <el-table-column type="expand">
                   <template #default="{ row }">
@@ -635,6 +705,8 @@ const selectedKnowledgeRows = ref([])
 const selectedCandidateRows = ref([])
 const knowledgeStatusFilter = ref('')
 const knowledgeQualityFilter = ref('')
+const candidateKindFilter = ref('all')
+const candidateStatusFilter = ref('all')
 const activeStage = ref('knowledge')
 const rejectVisible = ref(false)
 const rejectForm = reactive({ rejectionCode: 'OTHER', rejectionReason: '' })
@@ -726,6 +798,9 @@ const allImageReferences = computed(() => {
 const pendingImageReferences = computed(() => allImageReferences.value.filter(
   image => (image.reviewStatus || image.review_status) === 'PENDING_REVIEW',
 ))
+const confirmedImageReferenceCount = computed(() => allImageReferences.value.filter(
+  image => (image.reviewStatus || image.review_status) === 'CONFIRMED',
+).length)
 const coveredImageReferenceIds = computed(() => new Set(
   effectiveCandidateRows.value
     .filter(isImageToTextCandidate)
@@ -748,6 +823,10 @@ const imageCandidateReferences = computed(() => {
   return [...references.values()]
 })
 const approvedCount = computed(() => effectiveCandidateRows.value.filter(item => item.status === 'APPROVED').length)
+const imageCandidateCount = computed(() => effectiveCandidateRows.value.filter(isImageToTextCandidate).length)
+const textCandidateCount = computed(() => effectiveCandidateRows.value.filter(item => !isImageToTextCandidate(item)).length)
+const pendingCandidateCount = computed(() => effectiveCandidateRows.value.filter(item => item.status === 'PENDING_REVIEW').length)
+const failedCandidateCount = computed(() => effectiveCandidateRows.value.filter(item => item.validation_status === 'FAILED').length)
 const publishedCandidateRows = computed(() => {
   const seenQuestions = new Set()
   const seenSources = new Set()
@@ -773,6 +852,29 @@ const selectedApprovableCandidates = computed(() =>
 )
 const selectedPublishableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status === 'APPROVED'))
 const selectedRejectableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status !== 'PUBLISHED'))
+const filteredCandidateRows = computed(() => effectiveCandidateRows.value.filter(row => {
+  if (candidateKindFilter.value === 'image' && !isImageToTextCandidate(row)) return false
+  if (candidateKindFilter.value === 'text' && isImageToTextCandidate(row)) return false
+  if (candidateStatusFilter.value === 'pending' && row.status !== 'PENDING_REVIEW') return false
+  if (candidateStatusFilter.value === 'failed' && row.validation_status !== 'FAILED') return false
+  if (candidateStatusFilter.value === 'approved' && row.status !== 'APPROVED') return false
+  if (candidateStatusFilter.value === 'published' && row.status !== 'PUBLISHED') return false
+  return true
+}))
+const imageCandidateButtonText = computed(() => {
+  if (pendingImageReferences.value.length) return '去确认图片绑定并生成'
+  if (imageCandidateReferences.value.length) return '生成图片候选题'
+  if (imageCandidateCount.value) return '查看图片候选题'
+  return '暂无可生成图片题'
+})
+const candidateEmptyText = computed(() => {
+  if (!effectiveCandidateRows.value.length) {
+    if (pendingImageReferences.value.length) return '当前没有候选题，请先确认图片绑定，或生成文本候选题'
+    if (candidateSourceBlocks.value.length || imageCandidateReferences.value.length) return '当前没有候选题，可从上方生成文本或图片候选题'
+    return '暂无候选题'
+  }
+  return '当前筛选条件下暂无候选题'
+})
 const paperScopeCandidateRows = computed(() => {
   if (dispatchForm.questionMode === 'image') return publishedImageRows.value
   if (dispatchForm.questionMode === 'text') return publishedTextRows.value
@@ -797,7 +899,10 @@ const nextAction = computed(() => {
   if (!taskDocuments.value.length) return { title: '补充资料', detail: '在左侧上传资料或关联已有资料' }
   if (!knowledgeBlocks.value.length) return { title: '解析资料', detail: '运行视觉解析 V2，得到机器结构化结果' }
   if (!confirmedBlockCount.value) return { title: '确认知识块', detail: '人工选择可信知识块，确认后才允许出题' }
-  if (!effectiveCandidateRows.value.length) return { title: '生成候选题', detail: '从已确认知识块生成四选候选题' }
+  if (pendingImageReferences.value.length) return { title: '确认图片绑定', detail: `${pendingImageReferences.value.length} 条图片绑定待人工确认` }
+  if (!effectiveCandidateRows.value.length || candidateSourceBlocks.value.length || imageCandidateReferences.value.length) {
+    return { title: '生成候选题', detail: '从已确认知识块和图片绑定生成待审题目' }
+  }
   if (!publishedCount.value) return { title: '审核入库', detail: '批准候选题并发布到正式题库' }
   return { title: '生成试卷草稿', detail: '选择题型与题量，进入试卷预览后再发布下发' }
 })
@@ -1591,6 +1696,15 @@ async function generateImageCandidatesFromBindings() {
   }
 }
 
+function handleImageCandidatePrimaryAction() {
+  if (pendingImageReferences.value.length || imageCandidateReferences.value.length) {
+    return generateImageCandidatesFromBindings()
+  }
+  candidateKindFilter.value = 'image'
+  candidateStatusFilter.value = 'all'
+  return undefined
+}
+
 async function repairCandidate(row) {
   await ElMessageBox.confirm('修复会基于当前候选题重新执行校验/修复，不会绕过人工审核。确定修复？', '修复候选题', { type: 'warning' })
   await repairQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
@@ -1767,6 +1881,19 @@ onMounted(loadWorkbench)
 .asset-card span,.asset-card small{display:block;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#606266;font-size:12px}
 .stage-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 .stage-toolbar .el-select{width:180px}
+.candidate-gate{display:grid;gap:12px;margin-bottom:12px}
+.candidate-prepare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.candidate-prepare-card{min-width:0;border:1px solid #e4e7ed;border-radius:6px;background:#fff;padding:12px}
+.candidate-prepare-card.warning{border-color:#f3d19e;background:#fdf6ec}
+.prepare-card-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:10px}
+.prepare-card-head strong{display:block;margin-top:3px;color:#303133;font-size:15px;line-height:1.35}
+.prepare-eyebrow{display:block;color:#909399;font-size:12px;line-height:1}
+.prepare-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.prepare-metrics span{min-width:0;border:1px solid #ebeef5;border-radius:4px;background:#fafafa;padding:7px 8px;color:#606266;font-size:12px;line-height:1.3}
+.prepare-metrics b{display:block;margin-top:3px;color:#303133;font-size:16px;line-height:1}
+.candidate-filter-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.candidate-selection-bar{display:flex;align-items:center;gap:8px;min-height:40px;border:1px solid #d9ecff;border-radius:6px;background:#ecf5ff;padding:6px 10px}
+.candidate-selection-bar span{font-weight:600;color:#303133;margin-right:4px}
 .parse-progress-card{margin-bottom:12px;padding:12px 14px;border:1px solid #e4e7ed;border-radius:6px;background:#fff}
 .parse-progress-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
 .parse-progress-head strong{min-width:0;color:#303133;font-size:14px}
@@ -1807,6 +1934,6 @@ onMounted(loadWorkbench)
 .dispatch-form{max-width:820px}
 .dispatch-form :deep(.el-select),.dispatch-form :deep(.el-date-editor){width:100%}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}
-@media(max-width:1100px){.status-grid,.handoff-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-human-grid{grid-template-columns:1fr}.left-panel{order:2}}
-@media(max-width:760px){.workbench-header{display:block}.header-actions{margin-top:10px;display:block}.header-actions .el-select{width:100%;margin-bottom:8px}.status-grid,.handoff-strip,.form-grid{grid-template-columns:1fr}.stage-toolbar{display:block}.stage-toolbar .el-select,.stage-toolbar .el-button{width:100%;margin:0 0 8px}.asset-strip{grid-template-columns:1fr}.parse-progress-meta{display:block}}
+@media(max-width:1100px){.status-grid,.handoff-strip,.candidate-prepare-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-human-grid{grid-template-columns:1fr}.left-panel{order:2}}
+@media(max-width:760px){.workbench-header{display:block}.header-actions{margin-top:10px;display:block}.header-actions .el-select{width:100%;margin-bottom:8px}.status-grid,.handoff-strip,.form-grid,.candidate-prepare-grid,.prepare-metrics{grid-template-columns:1fr}.stage-toolbar{display:block}.stage-toolbar .el-select,.stage-toolbar .el-button{width:100%;margin:0 0 8px}.candidate-filter-row,.candidate-selection-bar{display:block}.candidate-filter-row .el-radio-group,.candidate-filter-row .el-button,.candidate-selection-bar .el-button{width:100%;margin:0 0 8px}.asset-strip{grid-template-columns:1fr}.parse-progress-meta{display:block}}
 </style>

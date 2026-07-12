@@ -1,5 +1,18 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 V2 候选题闸门体验重构
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 管理端 V2 工作台“候选题闸门”拆分为文本候选题与图片候选题两张准备卡，分别展示可生成数量、已覆盖数量和当前候选数量。
+  - 图片候选题入口根据待确认绑定、可生成绑定和已有图片题自动切换为“去确认图片绑定并生成 / 生成图片候选题 / 查看图片候选题”，减少旧按钮并列造成的歧义。
+  - 候选题列表增加题目类型与状态筛选；批量批准、入库和驳回操作仅在选中候选题后出现。
+  - 下一步提示优先暴露“确认图片绑定”，再进入“生成候选题”，保留既有生成、批准、发布和驳回逻辑。
+  - 未修改后端发布链路、旧图片题 API、`single_choice` 判分语义、二选一限制、正式题发布逻辑或小程序端。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - `docker compose up -d --build admin-web`: PASS; admin-web running on port 5173, API dependency recreated and healthy.
+- Known issues: no new open issue.
 ## 2026-07-11 PDF Visual Parse V2 视觉模型切换 MiniMax
 - Status: COMPLETED
 - Migration: none.
@@ -480,7 +493,6 @@
   - `docker compose up -d --build api worker admin-web`：PASS
   - Alembic 当前库、回滚再升级、空库迁移、旧数据兼容升级：PASS，当前 `0017 (head)`
 - 本阶段未新增开放已知问题。
-
 ## 2026-07-05 图片选择题候选生成 MVP 增量
 
 - 状态：COMPLETED

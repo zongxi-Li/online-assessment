@@ -18,6 +18,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-12 V2 候选题闸门体验重构：未新增开放问题。仅调整管理端候选题闸门的信息架构与筛选/批量操作展示；未修改后端发布链路、旧图片题 API、二选一限制、正式题发布逻辑、小程序或判分语义。
 - 2026-07-11 PDF Visual Parse V2 视觉模型切换 MiniMax：`IQ-0006` 已解决。首次真实生成调用被 MiniMax 账户余额 402 拦截；补充 API/余额后文本、小图片和单页视觉解析联通测试 3 passed。
 - 2026-07-11 PDF Visual Parse V2 停止解析：未新增开放问题。新增 `POST /api/source-documents/parse-tasks/{task_id}/cancel`、V2 worker 协作式取消检查、资料列表 `active_parse_task` 和工作台“停止解析”按钮；`IQ-0003` 更新为部分解决，单页重试与 MinIO 孤儿对象巡检仍保留。
 - 2026-07-11 从当前题库人工选题组卷：未新增开放问题。新增草稿试卷从已发布题库选择和继续追加题目的入口，追加接口复用正式题快照与图片预览链路，不修改候选题发布、判分或旧图片题 API。
