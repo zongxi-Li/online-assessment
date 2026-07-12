@@ -400,7 +400,7 @@ async def test_pdf_visual_parse_v2_retries_429_with_visible_backoff_and_continue
     assert calls[2] == 2
     assert calls[3] == 1 and calls[4] == 1
     assert any(update["stage"] == "RATE_LIMIT_BACKOFF" for update in status_updates)
-    assert any("豆包限流" in str(update["message"]) for update in status_updates)
+    assert any("Minimax M3限流" in str(update["message"]) for update in status_updates)
     assert data["status"] == "SUCCEEDED"
     assert data["metadata"]["retry_count"] == 1
 

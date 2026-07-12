@@ -1,13 +1,25 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-12 图片题按图片知识范围动态出题
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| IMG-SCOPE-01 | 同一图片按 occurrence 聚合并按有效内容生成 1–3 道题 | PASS | 稀疏图片 1 题、同图 5 个绑定最多 3 题的 API 回归通过 |
+| IMG-SCOPE-02 | 每道题只绑定一个当前图片知识块 | PASS | knowledgeBlockIds / sourceKnowledgeBlockId 只保存 focus block |
+| IMG-SCOPE-03 | 干扰项不再从整份文档其他知识块抽取 | PASS | 生成器改为 focused distractors；测试断言选项不含其他块的拉链/视力内容 |
+| IMG-SCOPE-04 | 跨知识块选项被硬校验拒绝 | PASS | OPTION_OUTSIDE_IMAGE_KNOWLEDGE 反例测试通过 |
+| IMG-SCOPE-05 | 与当前要求不同语义域的选项被硬校验拒绝 | PASS | “检视人员视力 1.0”触发 OPTION_TOPIC_MISMATCH 并将候选题置为 FAILED |
+| IMG-SCOPE-06 | 图片题重新校验使用图片知识校验器 | PASS | CandidateReviewService 和 repair API 按 IMAGE_TO_TEXT 路由 |
+| IMG-SCOPE-07 | 图片发布、审核与管理端构建保持兼容 | PASS | 相关后端 25 passed, 1 skipped；管理端 build PASS |
+
 ## 2026-07-11 PDF Visual Parse V2 视觉模型切换 MiniMax
 
 | ID | Acceptance item | Result | Evidence |
 |---|---|---|---|
-| MM-01 | 视觉模型使用 MiniMax 配置而非豆包配置 | PASS | `Settings.VISUAL_MODEL_PROVIDER=minimax`; `VISUAL_MODEL_BASE_URL=https://api.minimax.chat/v1`; `VISUAL_MODEL_NAME=MiniMax-M3` |
+| MM-01 | 视觉模型使用 MiniMax 配置而非Minimax M3配置 | PASS | `Settings.VISUAL_MODEL_PROVIDER=minimax`; `VISUAL_MODEL_BASE_URL=https://api.minimax.chat/v1`; `VISUAL_MODEL_NAME=MiniMax-M3` |
 | MM-02 | 保留现有 V2 编排、Celery、数据库和 JSON schema 校验 | PASS | 未新增服务/迁移；`VisualPageUnderstandingService` 与 `PdfVisualParseV2Service` 继续复用；V2 回归 33 passed |
 | MM-03 | layout-worker/worker 能读取新配置 | PASS | 容器内 `worker` factory provider=`minimax`, model=`MiniMax-M3`; active queues include `document` and `layout` |
-| MM-04 | 移除/调整旧豆包请求参数 | PASS | 请求体使用 `max_completion_tokens`，移除 `response_format`，保留 `thinking.disabled`；Provider 单测断言 |
+| MM-04 | 移除/调整旧Minimax M3请求参数 | PASS | 请求体使用 `max_completion_tokens`，移除 `response_format`，保留 `thinking.disabled`；Provider 单测断言 |
 | MM-05 | 纯文本请求真实联通 | PASS | `RUN_MINIMAX_CONNECTIVITY_TESTS=1 pytest tests/test_minimax_visual_connectivity.py -q`: 3 passed |
 | MM-06 | 单张小图片请求真实联通 | PASS | 同上；小图 `image_url` 请求返回可解析 JSON |
 | MM-07 | 单页 PDF 视觉解析真实联通和 JSON 返回解析 | PASS | 同上；`MiniMaxVisualUnderstandingProvider.understand_page()` 返回 schema-valid visual blocks |
@@ -89,12 +101,12 @@
 | V2F-07 | 工作台按知识块来源折叠历史候选，组卷预览不重复使用同一来源 | PASS | `effectiveCandidateRows`、`publishedCandidateRows` |
 | V2F-08 | 后端相关回归与前端构建 | PASS | pytest 34 passed；Ruff PASS；管理端 build PASS |
 
-## 2026-07-10 PDF Visual Parse V2 豆包限流可见状态修复
+## 2026-07-10 PDF Visual Parse V2 Minimax M3限流可见状态修复
 
 | ID | Acceptance item | Result | Evidence |
 |---|---|---|---|
 | V2R-01 | 页面模型调用固定串行，最大并发为 1 | PASS | `PdfVisualParseV2Service.parse_document()`；4 页测试断言调用顺序和最大并发 |
-| V2R-02 | 每次豆包请求使用 connect/read 分离超时 | PASS | `DoubaoVisualUnderstandingProvider.timeout`；默认 connect=10、read=90 |
+| V2R-02 | 每次Minimax M3请求使用 connect/read 分离超时 | PASS | `DoubaoVisualUnderstandingProvider.timeout`；默认 connect=10、read=90 |
 | V2R-03 | 429 / `RequestBurstTooFast` 进入持久化退避状态 | PASS | `parse_page_with_retry()`；429 测试断言 `RATE_LIMIT_BACKOFF` 和状态消息 |
 | V2R-04 | 请求超时和模型 JSON Schema 错误可退避重试 | PASS | `test_pdf_visual_parse_v2_retries_timeout_and_json_but_not_permanent_400` |
 | V2R-05 | 400 永久错误只请求一次，后续页继续 | PASS | same test: page 2 only called once, pages 3/4 continue |
@@ -389,4 +401,3 @@
 | IMG-MVP-10 | 查询候选题返回图片信息 | PASS | `candidate_out_with_media()`；测试断言候选题列表和详情均返回 `mediaLinks` |
 | IMG-MVP-11 | 管理端审核页展示图片、视觉证据和标准依据 | PASS | `apps/admin/src/views/generation/Index.vue`；`cd apps/admin; npm run build` PASS |
 | IMG-MVP-12 | 后端回归和静态检查已执行 | PASS | `pytest` 组合 `69 passed, 1 skipped`；`ruff check app tests alembic` PASS |
-

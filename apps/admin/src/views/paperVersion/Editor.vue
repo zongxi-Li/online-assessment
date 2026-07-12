@@ -446,11 +446,11 @@ onMounted(() => load())
 </script>
 
 <style scoped>
-.editor-page{height:calc(100vh - 100px);background:#fff}
-.editor-header{min-height:60px;padding:10px 16px;border-bottom:1px solid #dcdfe6;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.editor-page{min-height:100%;height:100%;display:flex;flex-direction:column;background:#fff}
+.editor-header{min-height:64px;padding:10px 20px;border-bottom:1px solid #dcdfe6;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0}
 .editor-header>div{display:flex;align-items:center;gap:10px}
 .paper-name{font-size:18px;font-weight:600}
-.editor-grid{display:grid;grid-template-columns:260px minmax(420px,1fr) 320px;height:calc(100% - 60px)}
+.editor-grid{display:grid;grid-template-columns:260px minmax(420px,1fr) 320px;min-height:0;flex:1}
 .question-list,.question-editor,.source-panel{overflow:auto}
 .question-list{border-right:1px solid #dcdfe6}
 .source-panel{border-left:1px solid #dcdfe6;padding:0 16px}
@@ -479,7 +479,7 @@ onMounted(() => load())
 .quote p{line-height:1.7;margin:8px 0 0;color:#606266}
 .question-editor :deep(.el-select){width:100%}
 @media(max-width:1100px){
-  .editor-page{height:auto}
+  .editor-page{height:auto;min-height:100%}
   .editor-header{align-items:flex-start;flex-direction:column}
   .header-actions{max-width:100%;flex-wrap:wrap}
   .editor-grid{grid-template-columns:190px minmax(360px,1fr);height:auto}

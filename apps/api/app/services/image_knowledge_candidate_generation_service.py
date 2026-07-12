@@ -23,11 +23,11 @@ from app.models.source_document_image import (
     SourceDocumentImageReference,
 )
 
-PROMPT_VERSION = "image-knowledge-candidate-v1"
-VALIDATOR_VERSION = "image-knowledge-validator-v1"
+PROMPT_VERSION = "image-knowledge-candidate-v2"
+VALIDATOR_VERSION = "image-knowledge-validator-v2"
 IMAGE_QUESTION_MODE = "IMAGE_TO_TEXT"
-MIN_OPTION_CHARS = 4
-MAX_OPTION_CHARS = 40
+MIN_OPTION_CHARS = 2
+MAX_OPTION_CHARS = 48
 WEAK_DISTRACTOR_TERMS = (
     "允许散口",
     "允许松线",
@@ -64,8 +64,12 @@ def candidate_hash(payload: dict[str, Any]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def issue(code: str, field: str, reason: str) -> dict[str, Any]:
-    return {"code": code, "field": field, "reason": reason, "repairable": False}
+def issue(code: str, field: str, reason: str, *, severity: str = "error") -> dict[str, Any]:
+    return {"code": code, "field": field, "reason": reason, "repairable": False, "severity": severity}
+
+
+def has_blocking_issues(issues: list[dict[str, Any]]) -> bool:
+    return any(item.get("severity") != "warning" for item in issues)
 
 
 @dataclass(frozen=True)
@@ -76,14 +80,43 @@ class ImageReferenceBundle:
     block: DocumentKnowledgeBlock
 
 
+@dataclass(frozen=True)
+class ImageQuestionScope:
+    """One displayed image and only the confirmed knowledge bound to it."""
+
+    bundles: tuple[ImageReferenceBundle, ...]
+
+    @property
+    def primary(self) -> ImageReferenceBundle:
+        return self.bundles[0]
+
+    @property
+    def block_ids(self) -> set[str]:
+        return {bundle.block.id for bundle in self.bundles}
+
+    @property
+    def reference_ids(self) -> set[str]:
+        return {bundle.reference.id for bundle in self.bundles}
+
+
 class ImageKnowledgeCandidateValidationService:
     """Strict validation for generated image evidence candidates."""
 
-    def validate(self, payload: dict[str, Any], bundle: ImageReferenceBundle) -> dict[str, Any]:
+    def validate(self, payload: dict[str, Any], scope: ImageQuestionScope) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
         metadata = payload.get("modelMetadata") or {}
         evidence = payload.get("sourceEvidence") or []
         evidence_item = evidence[0] if evidence else {}
+        focus_block_id = str(metadata.get("sourceKnowledgeBlockId") or "")
+        focus_reference_id = str(metadata.get("sourceImageReferenceId") or "")
+        focus_bundle = next(
+            (
+                bundle
+                for bundle in scope.bundles
+                if bundle.block.id == focus_block_id and bundle.reference.id == focus_reference_id
+            ),
+            None,
+        )
 
         if payload.get("optionCount") != 4:
             issues.append(issue("OPTION_COUNT_INVALID", "optionCount", "图片单选候选题必须是 4 个选项"))
@@ -91,11 +124,14 @@ class ImageKnowledgeCandidateValidationService:
             issues.append(issue("QUESTION_TYPE_INVALID", "questionType", "图片候选题第一版必须沿用 single_choice"))
         if metadata.get("imageQuestionMode") != IMAGE_QUESTION_MODE:
             issues.append(issue("IMAGE_MODE_INVALID", "modelMetadata.imageQuestionMode", "缺少 IMAGE_TO_TEXT 标记"))
-        if bundle.reference.review_status != "CONFIRMED":
+        if focus_bundle is None:
+            issues.append(issue("IMAGE_SCOPE_MISMATCH", "modelMetadata", "题目来源必须属于当前图片及其绑定知识块"))
+            focus_bundle = scope.primary
+        if focus_bundle.reference.review_status != "CONFIRMED":
             issues.append(issue("IMAGE_REFERENCE_NOT_CONFIRMED", "sourceImageReferenceId", "图片绑定必须已确认"))
-        if bundle.block.status != "CONFIRMED":
+        if focus_bundle.block.status != "CONFIRMED":
             issues.append(issue("KNOWLEDGE_BLOCK_NOT_CONFIRMED", "sourceKnowledgeBlockId", "知识块必须已确认"))
-        if not bundle.asset.storage_key:
+        if not focus_bundle.asset.storage_key:
             issues.append(issue("IMAGE_STORAGE_MISSING", "imageStorageKey", "图片对象存储 key 缺失"))
         if not evidence_item.get("imageStorageKey"):
             issues.append(issue("SOURCE_EVIDENCE_IMAGE_STORAGE_MISSING", "sourceEvidence.imageStorageKey", "来源证据缺少图片 key"))
@@ -119,18 +155,48 @@ class ImageKnowledgeCandidateValidationService:
             if len(norm) < MIN_OPTION_CHARS:
                 issues.append(issue("OPTION_TOO_SHORT", field, "选项过短"))
             if len(norm) > MAX_OPTION_CHARS:
-                issues.append(issue("OPTION_TOO_LONG", field, "选项长度不得超过 40 个字符"))
+                issues.append(issue("OPTION_TOO_LONG", field, "选项长度偏长，建议人工审核时压缩", severity="warning"))
             if self._is_weak_distractor(text):
-                issues.append(issue("WEAK_DISTRACTOR", field, "选项包含粗暴反向或无效干扰表达"))
+                issues.append(issue("WEAK_DISTRACTOR", field, "选项疑似粗暴反向或无效干扰表达，建议人工复核", severity="warning"))
+            option_block_id = str(options[index].get("knowledgeBlockId") or "")
+            if option_block_id and option_block_id != focus_bundle.block.id:
+                issues.append(
+                    issue(
+                        "OPTION_OUTSIDE_IMAGE_KNOWLEDGE",
+                        field,
+                        "选项引用了当前图片题知识块之外的内容",
+                    )
+                )
         if len(correct_answers) != 1:
             issues.append(issue("ANSWER_COUNT_INVALID", "correctAnswers", "正确答案必须唯一"))
         elif correct_answers[0] not in keys:
             issues.append(issue("ANSWER_KEY_INVALID", "correctAnswers", "正确答案 key 必须存在于选项中"))
+        else:
+            correct_index = keys.index(correct_answers[0])
+            correct_text = option_texts[correct_index]
+            for index, text in enumerate(option_texts):
+                if index == correct_index or self._is_same_topic(correct_text, text):
+                    continue
+                issues.append(
+                    issue(
+                        "OPTION_TOPIC_MISMATCH",
+                        f"options.{keys[index] or index}",
+                        "选项与当前检验对象或检验要求不属于同一语义范围",
+                    )
+                )
 
-        return {"passed": not issues, "issues": issues, "validatorVersion": VALIDATOR_VERSION}
+        return {"passed": not has_blocking_issues(issues), "issues": issues, "validatorVersion": VALIDATOR_VERSION}
 
     def _is_weak_distractor(self, text: str) -> bool:
         return any(term in text for term in WEAK_DISTRACTOR_TERMS)
+
+    def _is_same_topic(self, correct_text: str, option_text: str) -> bool:
+        correct = normalize_text(correct_text)
+        option = normalize_text(option_text)
+        if not correct or not option:
+            return False
+        shared_chars = set(correct) & set(option)
+        return len(shared_chars) >= 2 or SequenceMatcher(None, correct, option).ratio() >= 0.22
 
 
 class ImageKnowledgeCandidateGenerationService:
@@ -166,7 +232,8 @@ class ImageKnowledgeCandidateGenerationService:
             knowledge_block_ids=knowledge_block_ids,
             image_reference_ids=requested_reference_ids,
         )
-        existing_reference_ids = await self._existing_reference_ids(db, task)
+        existing_variant_keys = await self._existing_variant_keys(db, task)
+        scopes = self._group_image_scopes(bundles)
         created: list[GeneratedQuestionCandidate] = []
         stats: dict[str, Any] = {
             "taskId": task.id,
@@ -180,55 +247,67 @@ class ImageKnowledgeCandidateGenerationService:
             if requested_reference_ids
             else 0,
             "candidateIds": [],
+            "imageScopeCount": len(scopes),
         }
 
-        for bundle in bundles:
+        for scope in scopes:
             if len(created) >= max_candidates:
                 break
-            if bundle.reference.id in existing_reference_ids:
-                stats["skippedDuplicate"] += 1
-                continue
-            correct_text = self._answer_text(bundle.block)
-            if not self._is_option_text_valid(correct_text):
-                stats["skippedValidationFailed"] += 1
-                continue
-            distractors = await self._distractors(db, task, bundle.block, correct_text)
-            if len(distractors) < 3:
+            variants = self._scope_payloads(scope)
+            if not variants:
                 stats["skippedInsufficientDistractors"] += 1
                 continue
-            payload = self._payload(bundle, correct_text, distractors[:3])
-            validation = self.validator.validate(payload, bundle)
-            if not validation["passed"]:
-                stats["skippedValidationFailed"] += 1
-                continue
-            payload_hash = candidate_hash(payload)
-            candidate = GeneratedQuestionCandidate(
-                tenant_id=task.tenant_id,
-                generation_task_id=task.id,
-                source_document_id=None,
-                question_type="single_choice",
-                stem=payload["stem"],
-                options=json_dumps(payload["options"]),
-                correct_answers=json_dumps(payload["correctAnswers"]),
-                status="PENDING_REVIEW",
-                validation_status="PASSED",
-                validation_result=json_dumps({"imageKnowledgeCandidateValidation": validation}),
-                generation_attempts=1,
-                knowledge_point_ids="[]",
-                source_evidence=json_dumps(payload["sourceEvidence"]),
-                generation_prompt_version=PROMPT_VERSION,
-                review_prompt_version=VALIDATOR_VERSION,
-                model_metadata=json_dumps(payload["modelMetadata"]),
-                generated_at=datetime.now(UTC),
-                validated_at=datetime.now(UTC),
-                content_hash=payload_hash,
-                validated_content_hash=payload_hash,
+            for payload in variants:
+                if len(created) >= max_candidates:
+                    break
+                variant_key = self._variant_key(payload)
+                if variant_key in existing_variant_keys:
+                    stats["skippedDuplicate"] += 1
+                    continue
+                validation = self.validator.validate(payload, scope)
+                if not validation["passed"]:
+                    stats["skippedValidationFailed"] += 1
+                    continue
+                payload_hash = candidate_hash(payload)
+                candidate = GeneratedQuestionCandidate(
+                    tenant_id=task.tenant_id,
+                    generation_task_id=task.id,
+                    source_document_id=None,
+                    question_type="single_choice",
+                    stem=payload["stem"],
+                    options=json_dumps(payload["options"]),
+                    correct_answers=json_dumps(payload["correctAnswers"]),
+                    status="PENDING_REVIEW",
+                    validation_status="PASSED",
+                    validation_result=json_dumps({"imageKnowledgeCandidateValidation": validation}),
+                    generation_attempts=1,
+                    knowledge_point_ids="[]",
+                    source_evidence=json_dumps(payload["sourceEvidence"]),
+                    generation_prompt_version=PROMPT_VERSION,
+                    review_prompt_version=VALIDATOR_VERSION,
+                    model_metadata=json_dumps(payload["modelMetadata"]),
+                    generated_at=datetime.now(UTC),
+                    validated_at=datetime.now(UTC),
+                    content_hash=payload_hash,
+                    validated_content_hash=payload_hash,
+                    created_by=created_by,
+                )
+                db.add(candidate)
+                created.append(candidate)
+                existing_variant_keys.add(variant_key)
+                await db.flush()
+
+        if created:
+            await self._supersede_legacy_candidates(
+                db,
+                task,
                 created_by=created_by,
+                reference_ids={
+                    str(reference_id)
+                    for candidate in created
+                    for reference_id in json_loads(candidate.model_metadata, {}).get("imageReferenceIds", [])
+                },
             )
-            db.add(candidate)
-            created.append(candidate)
-            existing_reference_ids.add(bundle.reference.id)
-            await db.flush()
 
         await self._recalculate_counts(db, task)
         if created:
@@ -329,7 +408,7 @@ class ImageKnowledgeCandidateGenerationService:
         rows = (await db.execute(query)).all()
         return [ImageReferenceBundle(reference=reference, asset=asset, occurrence=occurrence, block=block) for reference, asset, occurrence, block in rows]
 
-    async def _existing_reference_ids(self, db: AsyncSession, task: QuestionGenerationTask) -> set[str]:
+    async def _existing_variant_keys(self, db: AsyncSession, task: QuestionGenerationTask) -> set[str]:
         rows = (
             await db.scalars(
                 select(GeneratedQuestionCandidate).where(
@@ -339,59 +418,124 @@ class ImageKnowledgeCandidateGenerationService:
                 )
             )
         ).all()
-        reference_ids: set[str] = set()
+        variant_keys: set[str] = set()
         for row in rows:
             metadata = json_loads(row.model_metadata, {})
             if metadata.get("imageQuestionMode") != IMAGE_QUESTION_MODE:
                 continue
             reference_id = metadata.get("sourceImageReferenceId") or metadata.get("source_image_reference_id")
+            variant = metadata.get("imageQuestionVariant") or metadata.get("image_question_variant") or "standard_requirement"
             if reference_id:
-                reference_ids.add(str(reference_id))
-        return reference_ids
+                variant_keys.add(f"{reference_id}:{variant}")
+        return variant_keys
 
-    async def _distractors(
-        self,
-        db: AsyncSession,
-        task: QuestionGenerationTask,
-        target_block: DocumentKnowledgeBlock,
-        correct_text: str,
-    ) -> list[dict[str, str]]:
-        rows = (
-            await db.scalars(
-                select(DocumentKnowledgeBlock)
-                .join(SourceDocument, SourceDocument.id == DocumentKnowledgeBlock.document_id)
-                .where(
-                    DocumentKnowledgeBlock.tenant_id == task.tenant_id,
-                    DocumentKnowledgeBlock.document_id == target_block.document_id,
-                    DocumentKnowledgeBlock.status == "CONFIRMED",
-                    DocumentKnowledgeBlock.id != target_block.id,
-                    SourceDocument.tenant_id == task.tenant_id,
-                    SourceDocument.generation_task_id == task.id,
-                    SourceDocument.deleted_at.is_(None),
-                )
-                .order_by(DocumentKnowledgeBlock.page_number.asc(), DocumentKnowledgeBlock.created_at.asc())
-            )
-        ).all()
-        used = {normalize_text(correct_text)}
-        distractors: list[dict[str, str]] = []
-        for block in rows:
-            text = self._answer_text(block)
-            norm = normalize_text(text)
-            if not self._is_option_text_valid(text):
+    def _group_image_scopes(self, bundles: list[ImageReferenceBundle]) -> list[ImageQuestionScope]:
+        grouped: dict[str, list[ImageReferenceBundle]] = {}
+        for bundle in bundles:
+            grouped.setdefault(bundle.occurrence.id, []).append(bundle)
+        return [ImageQuestionScope(tuple(group)) for group in grouped.values()]
+
+    def _scope_payloads(self, scope: ImageQuestionScope) -> list[dict[str, Any]]:
+        eligible: list[ImageReferenceBundle] = []
+        seen_focuses: set[str] = set()
+        for bundle in scope.bundles:
+            correct_text = self._answer_text(bundle.block)
+            focus = self._question_focus(bundle.block)
+            focus_key = normalize_text(f"{focus}:{correct_text}")
+            if not focus or not self._is_option_text_valid(correct_text) or focus_key in seen_focuses:
                 continue
-            if norm in used or self._is_too_similar(correct_text, text):
+            seen_focuses.add(focus_key)
+            eligible.append(bundle)
+
+        payloads: list[dict[str, Any]] = []
+        for bundle in eligible[:3]:
+            correct_text = self._answer_text(bundle.block)
+            distractors = self._focused_distractors(bundle.block, correct_text)
+            if len(distractors) < 3:
+                continue
+            focus = self._question_focus(bundle.block)
+            action = self._field_text(bundle.block.inspection_action)
+            action_text = f"{action}时" if action else ""
+            stem = f"观察图片中的“{focus}”，{action_text}下列哪项符合检验要求？"
+            payloads.append(
+                self._payload(
+                    scope,
+                    bundle,
+                    correct_text,
+                    distractors[:3],
+                    variant="knowledge_focus",
+                    stem=stem,
+                )
+            )
+        return payloads
+
+    def _focused_distractors(
+        self,
+        block: DocumentKnowledgeBlock,
+        correct_text: str,
+    ) -> list[dict[str, str | None]]:
+        replacements = (
+            ("无波浪", "允许轻微波浪"),
+            ("无跳针", "允许个别跳针"),
+            ("无断线", "允许局部断线"),
+            ("无散口", "允许轻微散口"),
+            ("无爆口", "允许轻微爆口"),
+            ("无爆边", "允许轻微爆边"),
+            ("无歪斜", "允许轻微歪斜"),
+            ("不歪斜", "允许轻微歪斜"),
+            ("不跳针", "允许个别跳针"),
+            ("不错位", "允许轻微错位"),
+            ("顺畅", "偶有卡顿即可"),
+            ("平整", "允许轻微起皱"),
+            ("牢固", "轻拉不脱即可"),
+            ("正确", "允许轻微偏位"),
+            ("完整", "允许局部缺损"),
+            ("洁净", "允许轻微污渍"),
+        )
+        candidates: list[str] = []
+        cumulative = correct_text
+        for source, target in replacements:
+            if source in correct_text:
+                candidates.append(correct_text.replace(source, target, 1))
+                cumulative = cumulative.replace(source, target, 1)
+        if cumulative != correct_text:
+            candidates.append(cumulative)
+        compact = self._shorten_option(correct_text)
+        base = compact[:32].rstrip("，,。.;；")
+        candidates.extend(
+            [
+                f"{base}，未达到其中一项仍可放行",
+                f"{base}，出现轻微缺陷仍判合格",
+                f"{base}，不要求逐项满足",
+            ]
+        )
+        used = {normalize_text(correct_text)}
+        distractors: list[dict[str, str | None]] = []
+        for text in candidates:
+            text = text[:MAX_OPTION_CHARS].strip(" \t\r\n。.;；")
+            norm = normalize_text(text)
+            if not self._is_option_text_valid(text) or norm in used:
                 continue
             used.add(norm)
-            distractors.append({"content": text, "knowledgeBlockId": block.id})
+            distractors.append({"content": text, "knowledgeBlockId": None})
             if len(distractors) >= 3:
                 break
         return distractors
 
-    def _payload(self, bundle: ImageReferenceBundle, correct_text: str, distractors: list[dict[str, str]]) -> dict[str, Any]:
+    def _payload(
+        self,
+        scope: ImageQuestionScope,
+        bundle: ImageReferenceBundle,
+        correct_text: str,
+        distractors: list[dict[str, str | None]],
+        *,
+        variant: str,
+        stem: str,
+    ) -> dict[str, Any]:
         options = [{"content": correct_text, "correct": True, "knowledgeBlockId": bundle.block.id}, *[
             {"content": item["content"], "correct": False, "knowledgeBlockId": item["knowledgeBlockId"]} for item in distractors
         ]]
-        rng = random.Random(bundle.reference.id)
+        rng = random.Random(f"{bundle.reference.id}:{bundle.block.id}")
         rng.shuffle(options)
         keyed_options = [
             {
@@ -430,7 +574,7 @@ class ImageKnowledgeCandidateGenerationService:
         option_source_ids = [option["knowledgeBlockId"] for option in keyed_options if option.get("knowledgeBlockId")]
         return {
             "questionType": "single_choice",
-            "stem": "根据图片所示检验部位，下列哪项符合对应检验要求？",
+            "stem": stem,
             "optionCount": 4,
             "options": keyed_options,
             "correctAnswers": [correct_key],
@@ -444,8 +588,12 @@ class ImageKnowledgeCandidateGenerationService:
                 "sourceImageAssetId": bundle.asset.id,
                 "sourceImageOccurrenceId": bundle.occurrence.id,
                 "sourceKnowledgeBlockId": bundle.block.id,
+                "imageQuestionVariant": variant,
+                "imageQuestionUnitKey": f"{bundle.occurrence.id}:{bundle.block.id}",
                 "knowledgeBlockIds": [bundle.block.id],
                 "imageReferenceIds": [bundle.reference.id],
+                "imageScopeKnowledgeBlockIds": sorted(scope.block_ids),
+                "imageScopeReferenceIds": sorted(scope.reference_ids),
                 "imageAssetIds": [bundle.asset.id],
                 "imageOccurrenceIds": [bundle.occurrence.id],
                 "optionSourceKnowledgeBlockIds": option_source_ids,
@@ -453,6 +601,10 @@ class ImageKnowledgeCandidateGenerationService:
                 "prompt_version": PROMPT_VERSION,
             },
         }
+
+    def _variant_key(self, payload: dict[str, Any]) -> str:
+        metadata = payload.get("modelMetadata") or {}
+        return f"{metadata.get('sourceImageReferenceId')}:{metadata.get('imageQuestionVariant') or 'standard_requirement'}"
 
     def _answer_text(self, block: DocumentKnowledgeBlock) -> str:
         raw = block.standard or block.acceptance_criteria or block.source_text or ""
@@ -463,6 +615,12 @@ class ImageKnowledgeCandidateGenerationService:
             text = self._shorten_option(text)
         return text.strip(" \t\r\n。.;；")
 
+    def _question_focus(self, block: DocumentKnowledgeBlock) -> str:
+        focus = self._field_text(block.inspection_object)
+        if not focus:
+            focus = self._field_text(block.defect_type)
+        return focus[:30]
+
     def _shorten_option(self, text: str) -> str:
         parts = [part.strip() for part in re.split(r"[。.;；\n]", text) if part.strip()]
         for part in parts:
@@ -470,6 +628,9 @@ class ImageKnowledgeCandidateGenerationService:
                 return part
         compact = re.sub(r"\s+", "", text)
         return compact[:MAX_OPTION_CHARS]
+
+    def _field_text(self, value: str | None) -> str:
+        return re.sub(r"\s+", "", str(value or "").strip(" \t\r\n，,。.;；"))
 
     def _is_option_text_valid(self, text: str) -> bool:
         norm = normalize_text(text)
@@ -483,14 +644,81 @@ class ImageKnowledgeCandidateGenerationService:
             return False
         return True
 
-    def _is_too_similar(self, left: str, right: str) -> bool:
-        left_norm = normalize_text(left)
-        right_norm = normalize_text(right)
-        if not left_norm or not right_norm:
-            return True
-        if left_norm in right_norm or right_norm in left_norm:
-            return True
-        return SequenceMatcher(None, left_norm, right_norm).ratio() >= 0.82
+    async def _supersede_legacy_candidates(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        *,
+        created_by: str | None,
+        reference_ids: set[str],
+    ) -> None:
+        if not reference_ids:
+            return
+        rows = (
+            await db.scalars(
+                select(GeneratedQuestionCandidate).where(
+                    GeneratedQuestionCandidate.tenant_id == task.tenant_id,
+                    GeneratedQuestionCandidate.generation_task_id == task.id,
+                    GeneratedQuestionCandidate.deleted_at.is_(None),
+                    GeneratedQuestionCandidate.status.in_({"DRAFT", "PENDING_REVIEW", "FAILED", "REJECTED"}),
+                )
+            )
+        ).all()
+        now = datetime.now(UTC)
+        for candidate in rows:
+            metadata = json_loads(candidate.model_metadata, {})
+            if metadata.get("imageQuestionMode") != IMAGE_QUESTION_MODE:
+                continue
+            reference_id = str(metadata.get("sourceImageReferenceId") or "")
+            if reference_id in reference_ids and metadata.get("prompt_version") != PROMPT_VERSION:
+                candidate.deleted_at = now
+                candidate.updated_by = created_by
+
+    @classmethod
+    def is_image_candidate(cls, candidate: GeneratedQuestionCandidate) -> bool:
+        metadata = json_loads(candidate.model_metadata, {})
+        return metadata.get("imageQuestionMode") == IMAGE_QUESTION_MODE
+
+    async def revalidate_candidate(
+        self,
+        db: AsyncSession,
+        task: QuestionGenerationTask,
+        candidate: GeneratedQuestionCandidate,
+    ) -> dict[str, Any]:
+        if not self.is_image_candidate(candidate):
+            raise HTTPException(status_code=409, detail="候选题不是图片知识块候选题")
+        metadata = json_loads(candidate.model_metadata, {})
+        reference_ids = [str(item) for item in metadata.get("imageScopeReferenceIds", []) if item]
+        if not reference_ids and metadata.get("sourceImageReferenceId"):
+            reference_ids = [str(metadata["sourceImageReferenceId"])]
+        bundles = await self._load_confirmed_bundles(
+            db,
+            task,
+            document_id=None,
+            knowledge_block_ids=None,
+            image_reference_ids=reference_ids,
+        )
+        scopes = self._group_image_scopes(bundles)
+        if not scopes:
+            raise HTTPException(status_code=409, detail="图片题来源绑定已失效或未确认")
+        options = json_loads(candidate.options, [])
+        payload = {
+            "questionType": candidate.question_type,
+            "stem": candidate.stem,
+            "optionCount": len(options),
+            "options": options,
+            "correctAnswers": json_loads(candidate.correct_answers, []),
+            "sourceEvidence": json_loads(candidate.source_evidence, []),
+            "modelMetadata": metadata,
+        }
+        validation = self.validator.validate(payload, scopes[0])
+        candidate.validation_result = json_dumps({"imageKnowledgeCandidateValidation": validation})
+        candidate.validated_at = datetime.now(UTC)
+        candidate.validation_status = "PASSED" if validation["passed"] else "FAILED"
+        candidate.status = "PENDING_REVIEW" if validation["passed"] else "FAILED"
+        candidate.validated_content_hash = candidate.content_hash if validation["passed"] else None
+        await self._recalculate_counts(db, task)
+        return {"imageKnowledgeCandidateValidation": validation}
 
     async def _recalculate_counts(self, db: AsyncSession, task: QuestionGenerationTask) -> None:
         total = await db.scalar(

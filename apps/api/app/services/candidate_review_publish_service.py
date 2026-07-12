@@ -639,10 +639,14 @@ class CandidateReviewService:
         user: User,
     ) -> GeneratedQuestionCandidate:
         before = candidate_out(candidate)
+        from app.services.image_knowledge_candidate_generation_service import ImageKnowledgeCandidateGenerationService
         from app.services.knowledge_block_candidate_generation_service import KnowledgeBlockCandidateGenerationService
 
+        image_service = ImageKnowledgeCandidateGenerationService()
         knowledge_block_service = KnowledgeBlockCandidateGenerationService()
-        if knowledge_block_service.is_knowledge_block_candidate(candidate):
+        if image_service.is_image_candidate(candidate):
+            await image_service.revalidate_candidate(db, task, candidate)
+        elif knowledge_block_service.is_knowledge_block_candidate(candidate):
             await knowledge_block_service.revalidate_candidate(db, task, candidate)
         else:
             await QuestionCandidateValidationOrchestrator().validate_candidate(db, task, candidate)

@@ -32,6 +32,7 @@ from app.services.audit_service import add_audit_log
 from app.services.authorization_service import require_workshop_access, workshop_scope_ids
 from app.services.invitation_service import (
     create_invitation,
+    delete_invitation,
     invitation_record,
     regenerate_invitation,
     revoke_invitation,
@@ -489,6 +490,14 @@ async def regenerate(
 ):
     invitation, raw = await regenerate_invitation(db, user, invitation_id, _ip(request))
     return success({**invitation_record(invitation), "invitation_code": raw})
+
+
+@router.delete("/invitations/{invitation_id}")
+async def delete_invitation_record(
+    invitation_id: str, request: Request, user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[User, Depends(require_admin_role)],
+):
+    return success(await delete_invitation(db, user, invitation_id, _ip(request)))
 
 
 @router.get("/invitations")

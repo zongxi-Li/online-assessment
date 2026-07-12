@@ -633,7 +633,7 @@ class PdfVisualParseV2Service:
                 db, parse_task, parse_task_service, page_index=page_index, total_pages=total_pages,
                 processed_pages=processed_pages, succeeded_pages=succeeded_pages, failed_pages=failed_pages,
                 stage="VISUAL_MODEL_REQUEST",
-                message=(f"正在请求豆包解析第 {page_index}/{total_pages} 页" if attempt == 1 else f"正在重试第 {page_index}/{total_pages} 页"),
+                message=(f"正在请求Minimax M3解析第 {page_index}/{total_pages} 页" if attempt == 1 else f"正在重试第 {page_index}/{total_pages} 页"),
                 attempt=attempt,
                 extra_metadata=self._attempt_history_metadata(attempt_history),
                 commit=True,
@@ -693,7 +693,7 @@ class PdfVisualParseV2Service:
 
                 delay = retry_delays[min(attempt - 1, len(retry_delays) - 1)]
                 if error_kind == "RATE_LIMIT":
-                    stage, message = "RATE_LIMIT_BACKOFF", f"豆包限流，{delay} 秒后自动重试"
+                    stage, message = "RATE_LIMIT_BACKOFF", f"Minimax M3限流，{delay} 秒后自动重试"
                 elif error_kind == "REQUEST_TIMEOUT":
                     stage, message = "REQUEST_TIMEOUT_BACKOFF", f"模型请求超时，{delay} 秒后自动重试"
                 else:

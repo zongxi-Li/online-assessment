@@ -29,9 +29,9 @@ function logout() {
 
 <style scoped>
 .worker-shell {
-  height: 100%;
+  min-height: 100%;
   overflow: auto;
-  background: #f3f5f7;
+  background: var(--app-bg);
   color: #252a30;
 }
 
@@ -44,7 +44,7 @@ function logout() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid #dfe3e8;
+  border-bottom: 1px solid var(--line);
   background: #fff;
 }
 
@@ -72,9 +72,9 @@ function logout() {
 
 .worker-shell main {
   width: min(1180px, 100%);
-  min-height: calc(100% - 64px);
+  min-height: calc(100vh - 64px);
   margin: auto;
-  padding: 24px 20px;
+  padding: 24px 20px 32px;
 }
 
 @media (max-width: 700px) {

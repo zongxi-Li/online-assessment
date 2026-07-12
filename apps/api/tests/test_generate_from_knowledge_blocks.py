@@ -177,6 +177,37 @@ def test_knowledge_block_validation_allows_reverse_question_and_length_differenc
     assert "CORRECT_OPTION_LENGTH_BIAS" not in codes
 
 
+def test_knowledge_block_validation_treats_short_chinese_labels_as_review_warnings():
+    block = type(
+        "Block",
+        (),
+        {
+            "id": "kb-short",
+            "status": "CONFIRMED",
+            "source_text": "第一要求是功能，第二要求是受力，第三要求是部件，第四要求是外观。",
+            "standard": "第一要求是功能，第二要求是受力，第三要求是部件，第四要求是外观。",
+        },
+    )()
+    payload = {
+        "stem": "A28产品检验要求中，第一要求是什么？",
+        "optionCount": 4,
+        "options": [
+            {"key": "A", "content": "功能", "correct": True, "knowledgeBlockId": "kb-short"},
+            {"key": "B", "content": "受力", "correct": False, "knowledgeBlockId": None},
+            {"key": "C", "content": "部件", "correct": False, "knowledgeBlockId": None},
+            {"key": "D", "content": "外观", "correct": False, "knowledgeBlockId": None},
+        ],
+        "correctAnswers": ["A"],
+        "knowledgeBlockIds": ["kb-short"],
+        "sourceEvidence": [{"knowledgeBlockId": "kb-short", "standard": block.standard}],
+    }
+    result = KnowledgeBlockCandidateValidationService().validate(payload, [block])
+    assert result["passed"] is True
+    short_issues = [item for item in result["issues"] if item["code"] == "OPTION_SHORT_REVIEW"]
+    assert short_issues
+    assert {item["severity"] for item in short_issues} == {"warning"}
+
+
 @pytest.mark.asyncio
 async def test_repair_routes_knowledge_block_candidate_to_knowledge_block_validator(auth_client):
     task_id, _, block_id = await _confirmed_block(auth_client)

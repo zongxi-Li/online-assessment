@@ -200,7 +200,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.generation-entry{min-height:calc(100vh - 100px)}
+.generation-entry{min-height:100%}
 .entry-toolbar{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:14px}
 .entry-toolbar h2{margin:0;font-size:22px}
 .entry-toolbar p{margin:6px 0 0;color:#606266}

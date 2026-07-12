@@ -174,6 +174,13 @@ onBeforeUnmount(() => {
 <style scoped>
 .main-layout {
   height: 100vh;
+  min-height: 0;
+  background: var(--app-bg);
+}
+
+.main-layout > .el-container {
+  min-width: 0;
+  min-height: 0;
 }
 
 .main-layout.is-mobile {
@@ -181,9 +188,10 @@ onBeforeUnmount(() => {
 }
 
 .sidebar {
-  background-color: #304156;
+  background-color: #263b53;
   transition: width 0.3s;
   overflow: hidden;
+  box-shadow: 2px 0 14px rgba(21, 39, 59, .08);
 }
 
 .logo {
@@ -193,12 +201,14 @@ onBeforeUnmount(() => {
   color: #fff;
   font-size: 18px;
   font-weight: bold;
-  background-color: #2b3a4d;
+  background-color: #20344b;
+  letter-spacing: 0;
 }
 
 .header {
   background-color: #fff;
-  border-bottom: 1px solid #e6e6e6;
+  height: 64px;
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -247,9 +257,12 @@ onBeforeUnmount(() => {
 }
 
 .main-content {
-  background-color: #f0f2f5;
-  padding: 20px;
+  min-width: 0;
+  min-height: 0;
+  background-color: var(--app-bg);
+  padding: 0;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 :global(.mobile-nav-drawer) {

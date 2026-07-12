@@ -174,8 +174,11 @@ onMounted(loadProfile)
 
 <style scoped>
 .profile-page {
+  width: 100%;
+  min-height: 100%;
   max-width: 1180px;
   margin: 0 auto;
+  padding: 24px;
 }
 
 .page-head {
@@ -262,7 +265,7 @@ onMounted(loadProfile)
 
 @media (max-width: 760px) {
   .profile-page {
-    padding: 14px;
+    padding: 14px 12px 18px;
   }
 
   .page-head {

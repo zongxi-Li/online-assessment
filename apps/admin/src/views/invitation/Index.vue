@@ -64,7 +64,7 @@
           <el-table-column label="过期时间" min-width="160">
             <template #default="{ row }">{{ formatDateTime(row.expires_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="176" fixed="right">
+          <el-table-column label="操作" width="220" fixed="right">
             <template #default="{ row }">
               <el-button v-if="row.status === 'UNUSED'" link type="danger" @click="revoke(row)">撤销</el-button>
               <el-button
@@ -75,7 +75,8 @@
               >
                 重新生成
               </el-button>
-              <span v-else-if="row.status === 'USED'" class="subtext">已完成注册</span>
+              <el-button v-if="row.status !== 'USED'" link type="danger" @click="remove(row)">删除</el-button>
+              <span v-else class="subtext">已完成注册</span>
             </template>
           </el-table-column>
         </el-table>
@@ -132,6 +133,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createSystemAdminInvitation,
   createWorkshopAdminInvitation,
+  deleteInvitation,
   listInvitations,
   listWorkshops,
   regenerateInvitation,
@@ -225,6 +227,13 @@ async function regenerate(row) {
   await ElMessageBox.confirm('旧邀请码将立即失效，并生成新的邀请码。', '重新生成', { type: 'warning' })
   const r = await regenerateInvitation(row.id)
   showCode(r.data.invitation_code)
+  load()
+}
+
+async function remove(row) {
+  await ElMessageBox.confirm('删除后该邀请记录将不再显示，未使用的邀请码会立即失效。确定删除？', '删除邀请记录', { type: 'warning' })
+  await deleteInvitation(row.id)
+  ElMessage.success('邀请记录已删除')
   load()
 }
 

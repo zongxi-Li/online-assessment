@@ -53,7 +53,7 @@ STAGE_LABELS = {
     "RENDERING_PAGES": "正在渲染 PDF 页面",
     "VISUAL_UNDERSTANDING": "正在执行视觉理解",
     "VISUAL_MODEL_REQUEST": "正在请求视觉模型",
-    "RATE_LIMIT_BACKOFF": "豆包限流，等待重试",
+    "RATE_LIMIT_BACKOFF": "Minimax M3限流，等待重试",
     "REQUEST_TIMEOUT_BACKOFF": "模型请求超时，等待重试",
     "MODEL_OUTPUT_RETRYING": "模型输出格式异常，等待重试",
     "PAGE_SUCCEEDED": "页面视觉理解完成",

@@ -1,5 +1,6 @@
 import json
 from io import BytesIO
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from app.models.source_document_image import (
     SourceDocumentImageOccurrence,
     SourceDocumentImageReference,
 )
+from app.services.image_knowledge_candidate_generation_service import ImageKnowledgeCandidateGenerationService
 from app.services.storage_service import put_object
 
 
@@ -40,7 +42,8 @@ async def _seed_image_candidate_fixture(
     reference_status: str = "CONFIRMED",
     block_status: str = "CONFIRMED",
     distractor_count: int = 3,
-) -> dict[str, str]:
+    bind_related_blocks: bool = False,
+) -> dict[str, Any]:
     _, task_id = await _create_task(auth_client)
     async with async_session_factory() as session:
         task = await session.get(QuestionGenerationTask, task_id)
@@ -85,7 +88,7 @@ async def _seed_image_candidate_fixture(
             source_block_ids_json=json.dumps(["vb-target"]),
             knowledge_type="inspection_requirement",
             inspection_object="A28剪口部位",
-            inspection_action="成品检视",
+            inspection_action="剪口检视",
             standard="剪口无散口，边位平整",
             acceptance_criteria="剪口无散口，边位平整",
             source_text="剪口部位成品检视时，应无散口，边位平整。",
@@ -101,6 +104,7 @@ async def _seed_image_candidate_fixture(
             "表面洁净平整，无污渍",
             "商标位置端正，粘贴牢固",
         ]
+        actions = ["拉链检视", "线迹检视", "表面检视", "商标检视"]
         for index, standard in enumerate(standards[:distractor_count]):
             blocks.append(
                 DocumentKnowledgeBlock(
@@ -112,7 +116,7 @@ async def _seed_image_candidate_fixture(
                     source_block_ids_json=json.dumps([f"vb-distractor-{index}"]),
                     knowledge_type="inspection_requirement",
                     inspection_object=f"A28部位{index}",
-                    inspection_action="成品检视",
+                    inspection_action=actions[index],
                     standard=standard,
                     acceptance_criteria=standard,
                     source_text=f"{standard}。",
@@ -152,7 +156,7 @@ async def _seed_image_candidate_fixture(
             display_order=1,
             confidence=1.0,
         )
-        reference = SourceDocumentImageReference(
+        references = [SourceDocumentImageReference(
             id=reference_id,
             tenant_id=tenant_id,
             source_document_id=document_id,
@@ -165,8 +169,26 @@ async def _seed_image_candidate_fixture(
             binding_method="MANUAL",
             review_status=reference_status,
             reason="manual confirmed binding",
-        )
-        session.add_all([document, page, *blocks, asset, occurrence, reference])
+        )]
+        if bind_related_blocks:
+            for block in blocks[1:]:
+                references.append(
+                    SourceDocumentImageReference(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        source_document_id=document_id,
+                        generation_task_id=task_id,
+                        image_asset_id=asset_id,
+                        image_occurrence_id=occurrence_id,
+                        knowledge_block_id=block.id,
+                        relation_type="INSPECTION_OBJECT_IMAGE",
+                        confidence=0.82,
+                        binding_method="MANUAL",
+                        review_status="CONFIRMED",
+                        reason="same image related inspection block",
+                    )
+                )
+        session.add_all([document, page, *blocks, asset, occurrence, *references])
         await session.commit()
     return {
         "task_id": task_id,
@@ -175,6 +197,8 @@ async def _seed_image_candidate_fixture(
         "asset_id": asset_id,
         "occurrence_id": occurrence_id,
         "reference_id": reference_id,
+        "reference_ids": [reference.id for reference in references],
+        "related_block_ids": [block.id for block in blocks[1:]],
         "storage_key": storage_key,
     }
 
@@ -200,6 +224,7 @@ async def test_generate_image_candidates_from_confirmed_binding_writes_only_cand
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["generatedCount"] == 1
+    assert data["imageScopeCount"] == 1
     assert data["candidateIds"]
 
     listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
@@ -212,6 +237,13 @@ async def test_generate_image_candidates_from_confirmed_binding_writes_only_cand
     assert candidate["validation_status"] == "PASSED"
     assert len(candidate["options"]) == 4
     assert len(candidate["correct_answers"]) == 1
+    assert candidate["model_metadata"]["imageQuestionVariant"] == "knowledge_focus"
+    assert "A28剪口部位" in candidate["stem"]
+    assert all(
+        option.get("knowledgeBlockId") in {None, fixture["block_id"]}
+        for option in candidate["options"]
+    )
+    assert all("拉链" not in option["content"] and "视力" not in option["content"] for option in candidate["options"])
     evidence = candidate["source_evidence"][0]
     assert evidence["sourceImageReferenceId"] == fixture["reference_id"]
     assert evidence["sourceImageAssetId"] == fixture["asset_id"]
@@ -256,7 +288,7 @@ async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_b
             "knowledge_block_ids": [fixture["block_id"]],
             "image_reference_ids": [fixture["reference_id"]],
             "option_count": 4,
-            "max_candidates": 1,
+            "max_candidates": 3,
         },
     )
     assert image_response.status_code == 200, image_response.text
@@ -267,6 +299,11 @@ async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_b
     items = listed.json()["data"]["items"]
     assert len(items) == 2
     assert sum(item["model_metadata"].get("imageQuestionMode") == "IMAGE_TO_TEXT" for item in items) == 1
+    assert {
+        item["model_metadata"].get("imageQuestionVariant")
+        for item in items
+        if item["model_metadata"].get("imageQuestionMode") == "IMAGE_TO_TEXT"
+    } == {"knowledge_focus"}
 
 
 @pytest.mark.asyncio
@@ -312,15 +349,15 @@ async def test_generate_image_candidates_requires_confirmed_knowledge_block(auth
 
 
 @pytest.mark.asyncio
-async def test_generate_image_candidates_skips_insufficient_distractors_and_duplicates(auth_client):
-    insufficient = await _seed_image_candidate_fixture(auth_client, distractor_count=2)
-    skipped = await auth_client.post(
-        f"/api/question-generation-tasks/{insufficient['task_id']}/generate-image-candidates-from-assets",
-        json={"image_reference_ids": [insufficient["reference_id"]], "option_count": 4, "max_candidates": 20},
+async def test_generate_image_candidates_uses_content_density_and_skips_duplicates(auth_client):
+    dense = await _seed_image_candidate_fixture(auth_client, distractor_count=4, bind_related_blocks=True)
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{dense['task_id']}/generate-image-candidates-from-assets",
+        json={"image_reference_ids": dense["reference_ids"], "option_count": 4, "max_candidates": 20},
     )
-    assert skipped.status_code == 200, skipped.text
-    assert skipped.json()["data"]["generatedCount"] == 0
-    assert skipped.json()["data"]["skippedInsufficientDistractors"] == 1
+    assert generated.status_code == 200, generated.text
+    assert generated.json()["data"]["generatedCount"] == 3
+    assert generated.json()["data"]["imageScopeCount"] == 1
 
     fixture = await _seed_image_candidate_fixture(auth_client)
     first = await auth_client.post(
@@ -350,3 +387,35 @@ async def test_generate_image_candidates_cross_task_reference_is_not_used(auth_c
     data = response.json()["data"]
     assert data["generatedCount"] == 0
     assert data["skippedInvalidReference"] == 1
+
+
+@pytest.mark.asyncio
+async def test_image_candidate_revalidation_rejects_unrelated_option(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client)
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={"image_reference_ids": [fixture["reference_id"]], "option_count": 4, "max_candidates": 3},
+    )
+    assert response.status_code == 200, response.text
+
+    async with async_session_factory() as session:
+        task = await session.get(QuestionGenerationTask, fixture["task_id"])
+        candidate = await session.scalar(
+            select(GeneratedQuestionCandidate).where(
+                GeneratedQuestionCandidate.generation_task_id == fixture["task_id"],
+                GeneratedQuestionCandidate.deleted_at.is_(None),
+            )
+        )
+        assert task is not None and candidate is not None
+        options = json.loads(candidate.options)
+        wrong_option = next(option for option in options if not option["correct"])
+        wrong_option["content"] = "检视人员视力1.0（含矫正）"
+        wrong_option["knowledgeBlockId"] = fixture["related_block_ids"][0]
+        candidate.options = json.dumps(options, ensure_ascii=False)
+
+        result = await ImageKnowledgeCandidateGenerationService().revalidate_candidate(session, task, candidate)
+        issues = result["imageKnowledgeCandidateValidation"]["issues"]
+        codes = {item["code"] for item in issues}
+        assert candidate.validation_status == "FAILED"
+        assert "OPTION_OUTSIDE_IMAGE_KNOWLEDGE" in codes
+        assert "OPTION_TOPIC_MISMATCH" in codes

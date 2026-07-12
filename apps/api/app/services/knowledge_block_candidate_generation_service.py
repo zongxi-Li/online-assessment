@@ -39,8 +39,12 @@ def normalize_text(value: str | None) -> str:
     return re.sub(r"[\s\t\r\n,，。；;:：\-—_()（）\[\]【】]+", "", str(value or "").lower())
 
 
-def issue(code: str, field: str, reason: str) -> dict[str, Any]:
-    return {"code": code, "field": field, "reason": reason, "repairable": False}
+def issue(code: str, field: str, reason: str, *, severity: str = "error") -> dict[str, Any]:
+    return {"code": code, "field": field, "reason": reason, "repairable": False, "severity": severity}
+
+
+def has_blocking_issues(issues: list[dict[str, Any]]) -> bool:
+    return any(item.get("severity") != "warning" for item in issues)
 
 
 def candidate_hash(payload: dict[str, Any]) -> str:
@@ -75,7 +79,14 @@ class WeakQuestionValidator:
         for option in payload.get("options", []):
             text = str(option.get("content") or "")
             if any(term in text for term in self.blocked_terms):
-                issues.append(issue("WEAK_DISTRACTOR", f"options.{option.get('key')}", "包含粗暴反义或弱干扰项"))
+                issues.append(
+                    issue(
+                        "WEAK_DISTRACTOR",
+                        f"options.{option.get('key')}",
+                        "疑似粗暴反义或弱干扰项，建议人工复核",
+                        severity="warning",
+                    )
+                )
         return issues
 
 
@@ -120,10 +131,26 @@ class OptionQualityValidator:
         for option in options:
             text = str(option.get("content") or "").strip()
             norm = normalize_text(text)
-            if len(norm) < 4:
+            if len(norm) < 2:
                 issues.append(issue("OPTION_TOO_SHORT", f"options.{option.get('key')}", "选项过短"))
+            elif len(norm) < 4:
+                issues.append(
+                    issue(
+                        "OPTION_SHORT_REVIEW",
+                        f"options.{option.get('key')}",
+                        "选项较短，建议人工确认表达是否明确",
+                        severity="warning",
+                    )
+                )
             if len(norm) > 40:
-                issues.append(issue("OPTION_TOO_LONG", f"options.{option.get('key')}", "选项长度建议控制在 4 到 40 个中文字符"))
+                issues.append(
+                    issue(
+                        "OPTION_TOO_LONG",
+                        f"options.{option.get('key')}",
+                        "选项长度偏长，建议人工审核时压缩",
+                        severity="warning",
+                    )
+                )
             if norm in seen:
                 issues.append(issue("OPTION_DUPLICATE", f"options.{option.get('key')}", "选项重复"))
             seen.add(norm)
@@ -132,11 +159,18 @@ class OptionQualityValidator:
             for block in block_by_id.values():
                 source_norm = normalize_text(block.source_text)
                 if norm and source_norm and norm == source_norm and len(source_norm) > 40:
-                    issues.append(issue("OPTION_COPIES_SOURCE_TEXT", f"options.{option.get('key')}", "选项不得整句复制 source_text"))
+                    issues.append(
+                        issue(
+                            "OPTION_COPIES_SOURCE_TEXT",
+                            f"options.{option.get('key')}",
+                            "选项整句复制 source_text，建议人工复核",
+                            severity="warning",
+                        )
+                    )
             type_markers.add(self._option_type(text))
 
         if len(type_markers - {"generic"}) > 1:
-            issues.append(issue("OPTION_TYPE_MISMATCH", "options", "选项类型不一致"))
+            issues.append(issue("OPTION_TYPE_MISMATCH", "options", "选项类型不完全一致，建议人工复核", severity="warning"))
         return issues
 
     def _option_type(self, text: str) -> str:
@@ -185,7 +219,7 @@ class KnowledgeBlockCandidateValidationService:
         issues: list[dict[str, Any]] = []
         for validator in self.validators:
             issues.extend(validator.validate(payload, block_by_id))
-        return {"passed": not issues, "issues": issues, "validatorVersion": VALIDATOR_VERSION}
+        return {"passed": not has_blocking_issues(issues), "issues": issues, "validatorVersion": VALIDATOR_VERSION}
 
 
 class KnowledgeBlockCandidateGenerationService:

@@ -18,6 +18,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-12 图片题按图片知识范围动态出题：未新增开放问题。旧逻辑从整份文档抽取干扰项导致跨对象内容混入；现按图片 occurrence 聚合、每图动态 1–3 题、每题只引用一个图片绑定知识块，并对跨知识块及主题不一致选项进行硬拦截。
 - 2026-07-12 图片题同图多绑定重复误判修复：未新增开放问题。现场批量批准失败源于同一图片资产绑定多个知识块时重复检测优先使用 asset 身份，现改为优先按 sourceImageReferenceId，并补充同 asset 不同绑定可批准回归。
 - 2026-07-12 候选题生成入口互斥修复：未新增开放问题。文本与图片候选题生成入口已拆分 loading 状态并加互斥保护，避免一个入口触发时另一个入口同步显示或被并发触发。
 - 2026-07-12 V2 候选题闸门体验重构：未新增开放问题。仅调整管理端候选题闸门的信息架构与筛选/批量操作展示；未修改后端发布链路、旧图片题 API、二选一限制、正式题发布逻辑、小程序或判分语义。
@@ -25,13 +26,13 @@
 - 2026-07-11 PDF Visual Parse V2 停止解析：未新增开放问题。新增 `POST /api/source-documents/parse-tasks/{task_id}/cancel`、V2 worker 协作式取消检查、资料列表 `active_parse_task` 和工作台“停止解析”按钮；`IQ-0003` 更新为部分解决，单页重试与 MinIO 孤儿对象巡检仍保留。
 - 2026-07-11 从当前题库人工选题组卷：未新增开放问题。新增草稿试卷从已发布题库选择和继续追加题目的入口，追加接口复用正式题快照与图片预览链路，不修改候选题发布、判分或旧图片题 API。
 - 2026-07-11 知识块候选题校验修正：未新增开放问题。删除无法可靠处理反向题的 `ANSWER_NOT_GROUNDED` 和容易按长度差异误伤有效操作题的 `CORRECT_OPTION_LENGTH_BIAS`；知识块题修复/重新校验已按来源路由回知识块校验器，不再要求 `knowledge_point_ids`。
-- 2026-07-11 PDF Visual Parse V2 重试降级透传修复：未新增开放问题。外层 attempt 现已驱动豆包 Provider 的两档图片、prompt、token 和 read timeout，并累计 attempt history；软删除资料任务快速取消。`IQ-0004` 继续保留真实豆包多次长跑验证，不将自动化结果冒充真实 provider 验收。
-- 2026-07-11 混合组卷数量与题干表述修复：未新增开放已知问题。混合组卷已分别控制普通题和图片题数量；新题在生成及批准边界清理内部来源措辞，历史题通过显式审计操作同步候选题、正式题、版本和试卷快照。组合测试中的 3 个旧用例因当前环境真实豆包连续请求失败而未产生可清洗知识块，保留为真实环境失败，不计入本次通过结果。
+- 2026-07-11 PDF Visual Parse V2 重试降级透传修复：未新增开放问题。外层 attempt 现已驱动Minimax M3 Provider 的两档图片、prompt、token 和 read timeout，并累计 attempt history；软删除资料任务快速取消。`IQ-0004` 继续保留真实Minimax M3多次长跑验证，不将自动化结果冒充真实 provider 验收。
+- 2026-07-11 混合组卷数量与题干表述修复：未新增开放已知问题。混合组卷已分别控制普通题和图片题数量；新题在生成及批准边界清理内部来源措辞，历史题通过显式审计操作同步候选题、正式题、版本和试卷快照。组合测试中的 3 个旧用例因当前环境真实Minimax M3连续请求失败而未产生可清洗知识块，保留为真实环境失败，不计入本次通过结果。
 - 2026-07-11 图片题重复调用提示与前端路由恢复：未新增开放已知问题。4 道图片题均已存在候选记录，重复生成属于幂等跳过；提示已改为信息。题库菜单不跳转源于已打开旧页面引用部署前哈希模块，现增加路由自动刷新恢复和 Nginx 缓存边界。
 - 2026-07-11 图片题审批与组卷数量修复：未新增开放已知问题。现场 4 道不同图片的候选题因共用通用题干被旧重复检测互判为 `EXACT_DUPLICATE`，现已按图片资产/绑定隔离重复比较；组卷页的可用总数、当前题量和模式切换默认值已修正。
 - 2026-07-11 V2 工作台图片题独立入口：未新增开放已知问题。现场确认按钮不可用是因为 4 条图片绑定均为 `PENDING_REVIEW`，且当前工作台遗漏绑定审核入口；现已补充逐条确认/驳回、待确认计数及“确认后继续生成”流程。文字题按知识块、图片题按图片绑定分别去重，同一知识块的两种候选题不再互相遮蔽。`IQ-0005` 仍只影响 Word/PDF 导出嵌图。
-- 2026-07-10 V2 工作台轮询与候选题幂等修复：未新增开放已知问题。真实日志确认任务并非 worker 死锁，而是工作台在 180 秒停止轮询、豆包请求延迟返回 429，以及候选生成缺少按知识块覆盖去重共同造成；对应自动化和前端构建已通过。
-- 2026-07-10 PDF Visual Parse V2 豆包限流可见状态修复：未新增开放已知问题。自动化已覆盖 429、超时、JSON 输出异常、永久 400、连续 429、串行 4 页和状态持久化；`IQ-0004` 的真实 provider 多次长跑验证仍按原记录保留。
+- 2026-07-10 V2 工作台轮询与候选题幂等修复：未新增开放已知问题。真实日志确认任务并非 worker 死锁，而是工作台在 180 秒停止轮询、Minimax M3请求延迟返回 429，以及候选生成缺少按知识块覆盖去重共同造成；对应自动化和前端构建已通过。
+- 2026-07-10 PDF Visual Parse V2 Minimax M3限流可见状态修复：未新增开放已知问题。自动化已覆盖 429、超时、JSON 输出异常、永久 400、连续 429、串行 4 页和状态持久化；`IQ-0004` 的真实 provider 多次长跑验证仍按原记录保留。
 - IQ-0004 | PDF Visual Parse V2 timeout hardening | OPEN_VERIFICATION | Three consecutive real A28 Doubao runs were requested as an acceptance target, but one full real run takes about 6-7 minutes. After prompt/output tightening, one real A28 run passed with 4/4 successful pages, 19 visual blocks, 16 knowledge blocks, 0 failed pages, and 0 provider timeouts. Continue manual or scheduled 3-run verification after rebuilding the API container.
 | IQ-0001 | 0 | OPEN | 旧学习/阅卷接口仍引用已清理旧表 | `learning.py`、`grading.py`、旧 `paper.py` 仍引用 `wrong_questions`、`favorite_questions`、`grading_tasks`、`submissions`、`paper_items` 等旧表 | 阶段 0 只做基线审计；图片题链路避开旧接口 | 调用旧学习/阅卷接口可能 500；当前图片题主链路不依赖 | 使用 `questions`、`paper_versions`、`exam_tasks` 主链路 | 删除旧路由或补迁移恢复必要表，并补接口测试 |
 | IQ-0002 | 4 | PARTIALLY_RESOLVED | 通道 B 已运行在独立 layout-worker，但仍是 CPU fallback | 2026-07-10 已新增独立 `layout-worker` 镜像、Compose 服务和 `layout` 队列；尚未接入 Paddle/专业版面模型 | 已提供 `/api/admin/documents/layout-worker/health`，Compose 默认启动 `document-worker` 与 `layout-worker`；`parse-v2` 可在 Docker 中提交到 layout queue | 不影响当前扫描页 fallback、审核和 AI 出题；复杂版面质量仍受 CPU fallback 限制 | 使用人工裁剪修正不准的通道 B 结果；控制 `LAYOUT_WORKER_CONCURRENCY`、DPI 和页数限制 | 后续接入专业版面模型，并补充模型缓存、模型健康检查和真实复杂版面回归 |
@@ -64,4 +65,3 @@
 - 2026-07-01 第三阶段规范化候选题生成与自动校验：未新增开放已知问题；连续两次修复仍失败的问题为无。PowerShell `&&` 组合迁移命令失败属于命令分隔符使用问题，迁移改为单条命令后全部通过，未登记为代码问题。
 - 2026-07-02 第四阶段考点覆盖、人工审核、正式入库与验收演示：未新增开放已知问题；连续两次修复仍失败的问题为无。真实甲方资料现场演示尚需按 `docs/phase4-demo-script.md` 执行并补录真实验收数字，当前自动化 Mock Provider 端到端已通过。
 - 2026-07-05 图片选择题候选生成 MVP 增量：未新增开放已知问题；连续两次修复仍失败的问题为无。当前 API 若未通过 `/api/system/ai-config/probe-vision` 识图探测，系统要求管理员提供人工 `visualSummary` 后再生成图片候选题，该行为为明确降级路径，不伪造模型识图结果。
-

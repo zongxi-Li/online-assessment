@@ -317,19 +317,19 @@
                         <span class="prepare-eyebrow">图片候选题</span>
                         <strong>先确认图片绑定，再生成图片题</strong>
                       </div>
-                      <el-tag :type="pendingImageReferences.length ? 'warning' : 'success'" effect="plain">
-                        {{ imageCandidateReferences.length }} 可生成
+                      <el-tag :type="imageCandidateStageTagType" effect="plain">
+                        {{ imageCandidateStageTagText }}
                       </el-tag>
                     </div>
                     <div class="prepare-metrics">
                       <span>待确认绑定 <b>{{ pendingImageReferences.length }}</b></span>
-                      <span>已确认绑定 <b>{{ confirmedImageReferenceCount }}</b></span>
+                      <span>可生成单元 <b>{{ imageCandidateScopeCount }}</b></span>
                       <span>当前图片题 <b>{{ imageCandidateCount }}</b></span>
                     </div>
                     <el-button
                       type="success"
                       :icon="Picture"
-                      :disabled="candidateGenerationBusy || (!imageCandidateReferences.length && !pendingImageReferences.length && !imageCandidateCount)"
+                      :disabled="candidateGenerationBusy || (!imageCandidateGenerationReferences.length && !pendingImageReferences.length && !imageCandidateCount)"
                       :loading="generatingImageCandidates || reviewingImageBindings"
                       @click="handleImageCandidatePrimaryAction"
                     >
@@ -708,7 +708,7 @@ const knowledgeStatusFilter = ref('')
 const knowledgeQualityFilter = ref('')
 const candidateKindFilter = ref('all')
 const candidateStatusFilter = ref('all')
-const activeStage = ref('knowledge')
+const activeStage = ref('parse')
 const rejectVisible = ref(false)
 const rejectForm = reactive({ rejectionCode: 'OTHER', rejectionReason: '' })
 const dispatchForm = reactive({
@@ -799,15 +799,15 @@ const allImageReferences = computed(() => {
 const pendingImageReferences = computed(() => allImageReferences.value.filter(
   image => (image.reviewStatus || image.review_status) === 'PENDING_REVIEW',
 ))
-const confirmedImageReferenceCount = computed(() => allImageReferences.value.filter(
-  image => (image.reviewStatus || image.review_status) === 'CONFIRMED',
-).length)
-const coveredImageReferenceIds = computed(() => new Set(
-  effectiveCandidateRows.value
-    .filter(isImageToTextCandidate)
-    .map(row => String(imageEvidenceValue(row, 'sourceImageReferenceId') || ''))
-    .filter(Boolean),
-))
+const coveredImageReferenceIds = computed(() => {
+  const ids = new Set()
+  for (const row of effectiveCandidateRows.value) {
+    if (!isImageToTextCandidate(row) || !isUsableCandidate(row)) continue
+    const referenceId = imageEvidenceValue(row, 'sourceImageReferenceId') || candidateMetadata(row).sourceImageReferenceId
+    if (referenceId) ids.add(String(referenceId))
+  }
+  return ids
+})
 const imageCandidateReferences = computed(() => {
   const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
   const blocks = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
@@ -816,13 +816,21 @@ const imageCandidateReferences = computed(() => {
     for (const image of block.relatedImages || block.related_images || []) {
       const reviewStatus = image.reviewStatus || image.review_status
       const referenceId = String(image.referenceId || image.reference_id || '')
-      if (reviewStatus === 'CONFIRMED' && referenceId && !coveredImageReferenceIds.value.has(referenceId)) {
+      if (reviewStatus === 'CONFIRMED' && referenceId) {
         references.set(referenceId, { ...image, referenceId, knowledgeBlockId: String(block.id) })
       }
     }
   }
   return [...references.values()]
 })
+const imageCandidateGenerationReferences = computed(() =>
+  imageCandidateReferences.value.filter(item => !coveredImageReferenceIds.value.has(String(item.referenceId))),
+)
+const imageCandidateScopeCount = computed(() => new Set(
+  imageCandidateGenerationReferences.value.map(item => String(
+    item.imageOccurrenceId || item.image_occurrence_id || item.imageAssetId || item.image_asset_id || item.referenceId,
+  )),
+).size)
 const approvedCount = computed(() => effectiveCandidateRows.value.filter(item => item.status === 'APPROVED').length)
 const imageCandidateCount = computed(() => effectiveCandidateRows.value.filter(isImageToTextCandidate).length)
 const textCandidateCount = computed(() => effectiveCandidateRows.value.filter(item => !isImageToTextCandidate(item)).length)
@@ -867,15 +875,30 @@ const filteredCandidateRows = computed(() => effectiveCandidateRows.value.filter
 }))
 const imageCandidateButtonText = computed(() => {
   if (pendingImageReferences.value.length) return '去确认图片绑定并生成'
-  if (imageCandidateReferences.value.length) return '生成图片候选题'
+  if (imageCandidateGenerationReferences.value.length) return '生成图片候选题'
   if (imageCandidateCount.value) return '查看图片候选题'
   return '暂无可生成图片题'
+})
+const imageCandidateStageTagType = computed(() => {
+  if (pendingImageReferences.value.length) return 'warning'
+  if (imageCandidateGenerationReferences.value.length) return 'success'
+  if (imageCandidateCount.value) return 'info'
+  return 'info'
+})
+const imageCandidateStageTagText = computed(() => {
+  if (pendingImageReferences.value.length) return `${pendingImageReferences.value.length} 条待确认`
+  if (imageCandidateGenerationReferences.value.length) return `${imageCandidateScopeCount.value} 个单元可生成`
+  if (imageCandidateCount.value) return '已有候选题'
+  return '暂无可生成'
 })
 const candidateEmptyText = computed(() => {
   if (!effectiveCandidateRows.value.length) {
     if (pendingImageReferences.value.length) return '当前没有候选题，请先确认图片绑定，或生成文本候选题'
-    if (candidateSourceBlocks.value.length || imageCandidateReferences.value.length) return '当前没有候选题，可从上方生成文本或图片候选题'
+    if (candidateSourceBlocks.value.length || imageCandidateGenerationReferences.value.length) return '当前没有候选题，可从上方生成文本或图片候选题'
     return '暂无候选题'
+  }
+  if (candidateKindFilter.value === 'image' && imageCandidateCount.value && candidateStatusFilter.value !== 'all') {
+    return '当前图片题在所选状态下为空，请切换到“全部状态”查看现有图片题'
   }
   return '当前筛选条件下暂无候选题'
 })
@@ -904,7 +927,7 @@ const nextAction = computed(() => {
   if (!knowledgeBlocks.value.length) return { title: '解析资料', detail: '运行视觉解析 V2，得到机器结构化结果' }
   if (!confirmedBlockCount.value) return { title: '确认知识块', detail: '人工选择可信知识块，确认后才允许出题' }
   if (pendingImageReferences.value.length) return { title: '确认图片绑定', detail: `${pendingImageReferences.value.length} 条图片绑定待人工确认` }
-  if (!effectiveCandidateRows.value.length || candidateSourceBlocks.value.length || imageCandidateReferences.value.length) {
+  if (!effectiveCandidateRows.value.length || candidateSourceBlocks.value.length || imageCandidateGenerationReferences.value.length) {
     return { title: '生成候选题', detail: '从已确认知识块和图片绑定生成待审题目' }
   }
   if (!publishedCount.value) return { title: '审核入库', detail: '批准候选题并发布到正式题库' }
@@ -1110,7 +1133,10 @@ function candidateIdentityKey(row) {
   const blockKey = candidateKnowledgeBlockIds(row).slice().sort().join('|')
   if (isImageToTextCandidate(row)) {
     const referenceId = imageEvidenceValue(row, 'sourceImageReferenceId')
-    return `image:${referenceId || blockKey || row.id}`
+    const metadata = row.model_metadata || {}
+    const unitKey = metadata.imageQuestionUnitKey || metadata.image_question_unit_key
+    const variant = metadata.imageQuestionVariant || metadata.image_question_variant
+    return 'image:' + (unitKey || (referenceId || 'unknown') + ':' + (variant || blockKey || row.id))
   }
   return `text:${blockKey || row.id}`
 }
@@ -1221,6 +1247,13 @@ function validationGroups(row) {
       title: '知识块出题校验',
       passed: Boolean(result.knowledgeBlockValidation.passed),
       issues: result.knowledgeBlockValidation.issues || [],
+    })
+  }
+  if (result.imageKnowledgeCandidateValidation) {
+    groups.push({
+      title: '图片题校验',
+      passed: Boolean(result.imageKnowledgeCandidateValidation.passed),
+      issues: result.imageKnowledgeCandidateValidation.issues || [],
     })
   }
   if (result.hardValidation) {
@@ -1355,6 +1388,7 @@ async function uploadTaskDocument(file) {
     ElMessage.success('资料已上传，请继续执行视觉解析 V2')
     await loadDocuments()
     selectedDocumentId.value = res.data.id
+    activeStage.value = 'parse'
     await loadVisualResults()
   } finally {
     uploadingDocument.value = false
@@ -1382,6 +1416,7 @@ async function attachExistingDocument(row) {
     attachDocumentVisible.value = false
     await loadDocuments()
     selectedDocumentId.value = res.data.id
+    activeStage.value = 'parse'
     await loadVisualResults()
   } finally {
     attachingDocumentId.value = ''
@@ -1664,15 +1699,21 @@ async function normalizeExistingQuestionStems() {
 
 async function generateImageCandidatesFromBindings() {
   if (candidateGenerationBusy.value) return
-  if (!imageCandidateReferences.value.length && pendingImageReferences.value.length) {
+  if (!imageCandidateGenerationReferences.value.length && pendingImageReferences.value.length) {
     await confirmPendingImageBindings()
   }
-  if (!imageCandidateReferences.value.length) {
-    ElMessage.warning('没有可生成的已确认图片绑定，请先在知识块闸门检查图片绑定状态')
+  if (!imageCandidateGenerationReferences.value.length) {
+    if (imageCandidateCount.value) {
+      candidateKindFilter.value = 'image'
+      candidateStatusFilter.value = 'all'
+      ElMessage.info('图片题方向已经有候选题，请直接审核现有图片题。')
+    } else {
+      ElMessage.warning('没有可生成的已确认图片绑定，请先在知识块闸门检查图片绑定状态')
+    }
     return
   }
   await ElMessageBox.confirm(
-    `将基于 ${imageCandidateReferences.value.length} 个已确认且尚未出题的图片绑定生成图片单选候选题。生成结果只进入候选题审核，不会直接入正式题库。`,
+    `将基于 ${imageCandidateScopeCount.value} 张图片及其已确认知识块生成图片单选候选题。每张图片按有效内容生成 1–3 道，每道题只使用对应图片和当前知识块。生成结果只进入候选题审核，不会直接入正式题库。`,
     '生成图片单选候选题',
     { type: 'info' },
   )
@@ -1681,10 +1722,10 @@ async function generateImageCandidatesFromBindings() {
   try {
     const res = await generateImageCandidatesFromAssets(selectedTask.value.id, {
       document_id: selectedDocumentId.value || undefined,
-      knowledge_block_ids: [...new Set(imageCandidateReferences.value.map(item => item.knowledgeBlockId))],
-      image_reference_ids: imageCandidateReferences.value.map(item => item.referenceId),
+      knowledge_block_ids: [...new Set(imageCandidateGenerationReferences.value.map(item => item.knowledgeBlockId))],
+      image_reference_ids: imageCandidateGenerationReferences.value.map(item => item.referenceId),
       option_count: 4,
-      max_candidates: imageCandidateReferences.value.length,
+      max_candidates: imageCandidateScopeCount.value * 3,
     })
     const data = res.data || {}
     const generatedCount = data.generatedCount ?? data.generated_count ?? 0
@@ -1694,18 +1735,20 @@ async function generateImageCandidatesFromBindings() {
     if (generatedCount > 0) {
       ElMessage.success(`已生成图片单选候选题 ${generatedCount} 道；跳过 ${skippedCount} 道；干扰项不足 ${skippedInsufficientDistractors} 道。`)
     } else if (skippedDuplicate > 0 && skippedDuplicate === skippedCount) {
-      ElMessage.info(`${skippedDuplicate} 个图片绑定已经有候选题，本次未重复生成。请直接审核现有图片题。`)
+      ElMessage.info(`${skippedDuplicate} 个图片题方向已经有候选题，本次未重复生成。请直接审核现有图片题。`)
     } else {
       ElMessage.warning(`未生成图片单选候选题。请检查已确认图片绑定、已确认知识块和干扰项。跳过 ${skippedCount} 道，其中重复 ${skippedDuplicate} 道、干扰项不足 ${skippedInsufficientDistractors} 道。`)
     }
     await loadCandidates()
+    candidateKindFilter.value = 'image'
+    candidateStatusFilter.value = 'all'
   } finally {
     generatingImageCandidates.value = false
   }
 }
 
 function handleImageCandidatePrimaryAction() {
-  if (pendingImageReferences.value.length || imageCandidateReferences.value.length) {
+  if (pendingImageReferences.value.length || imageCandidateGenerationReferences.value.length) {
     return generateImageCandidatesFromBindings()
   }
   candidateKindFilter.value = 'image'
@@ -1859,7 +1902,7 @@ onMounted(loadWorkbench)
 </script>
 
 <style scoped>
-.review-workbench{min-height:calc(100vh - 100px)}
+.review-workbench{min-height:100%}
 .workbench-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:12px}
 .workbench-header h2{margin:0;font-size:22px}
 .workbench-header p{margin:6px 0 0;color:#606266}

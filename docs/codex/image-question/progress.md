@@ -1,5 +1,24 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-12 图片题按图片知识范围动态出题
+- Status: COMPLETED
+- Migration: none.
+- Root cause evidence:
+  - 旧实现对每个图片绑定固定尝试“标准要求 / 检验对象 / 检验动作”三类题，没有按图片信息密度控制题量。
+  - 旧干扰项从整份文档的其他已确认知识块中抽取，导致图片部位题混入“检视人员视力 1”等跨对象、跨语义类型内容。
+- Scope:
+  - 按 sourceImageOccurrenceId 聚合同一张展示图片及其已确认绑定，每张图片根据有效且不重复的检验对象生成 1–3 道题。
+  - 每道题只聚焦一个图片绑定知识块，题干明确检验对象和动作；正确答案只引用当前知识块。
+  - 干扰项由当前正确要求做同主题错误扰动，不再读取文档内其他知识块。
+  - 图片题校验新增 OPTION_OUTSIDE_IMAGE_KNOWLEDGE 与 OPTION_TOPIC_MISMATCH；已有图片题重新校验时同样生效。
+  - 管理端按图片 occurrence 展示“最多 N 道”，不再按绑定数固定乘三。
+- Verification:
+  - targeted Ruff and compileall: PASS.
+  - pytest tests/test_generate_image_candidates_from_assets.py -q: PASS, 9 passed.
+  - pytest tests/test_publish_image_candidate.py tests/test_phase4_review_publish_coverage.py -q: PASS, 16 passed, 1 skipped.
+  - cd apps/admin; npm run build: PASS, existing Rollup/chunk warnings only.
+- Known issues: no new open issue.
+
 ## 2026-07-12 图片题同图多绑定重复误判修复
 - Status: COMPLETED
 - Migration: none.
@@ -45,7 +64,7 @@
 - Status: COMPLETED
 - Migration: none.
 - Scope:
-  - 视觉模型 Provider 从豆包配置切换为 MiniMax，保留 `VisualPageUnderstandingService`、PDF Visual Parse V2 编排、Celery 任务、数据库结构和 JSON Schema 校验逻辑。
+  - 视觉模型 Provider 从Minimax M3配置切换为 MiniMax，保留 `VisualPageUnderstandingService`、PDF Visual Parse V2 编排、Celery 任务、数据库结构和 JSON Schema 校验逻辑。
   - `VISUAL_MODEL_PROVIDER=minimax`，`VISUAL_MODEL_BASE_URL=https://api.minimax.chat/v1`，`VISUAL_MODEL_NAME=MiniMax-M3`；`api` 和 `worker` 均从同一组环境变量读取。
   - 现有 HTTP OpenAI-compatible `/chat/completions` 调用路径继续复用，不新增 `MiniMaxPdfVisualParseService`，不新增复杂模型网关或双 Provider 运行时。
   - 请求体将视觉模型输出 token 字段从 `max_tokens` 调整为 MiniMax 兼容的 `max_completion_tokens`，移除 `response_format`，通过 prompt + JSON schema 校验保证结构化输出；保留 `thinking={"type":"disabled"}` 避免思考内容污染 JSON。
@@ -131,10 +150,10 @@
 - Status: COMPLETED
 - Migration: none.
 - Root cause evidence:
-  - `PdfVisualParseV2Service.parse_page_with_retry()` 维护外层 attempt，但 facade 和豆包 Provider 每次都按 attempt 1 构造请求，导致重试没有降低图片、token、prompt 和 read timeout。
+  - `PdfVisualParseV2Service.parse_page_with_retry()` 维护外层 attempt，但 facade 和Minimax M3 Provider 每次都按 attempt 1 构造请求，导致重试没有降低图片、token、prompt 和 read timeout。
   - Provider 单次 metadata 会覆盖任务侧观测字段，现场发生两次 90 秒超时但仅保存一次 attempt。
 - Scope:
-  - `attempt/max_attempts` 从编排层传入 `VisualPageUnderstandingService`、Mock Provider 和豆包 Provider；Provider SDK 保持单次调用，不自行重试。
+  - `attempt/max_attempts` 从编排层传入 `VisualPageUnderstandingService`、Mock Provider 和Minimax M3 Provider；Provider SDK 保持单次调用，不自行重试。
   - 默认两档为 1400/75/1536/90 秒与 1100/70/1024/75 秒，第二档视觉块/知识块上限约缩减 40%。
   - 默认总尝试数改为 2，退避 15 秒；四页最坏模型等待 720 秒，低于 Celery 900/1200 秒限制。
   - 外层累计 `attempt_history`，保存尺寸、bytes、质量、token、timeout、时间和错误码，并据此计算 retry/timeout 统计。
@@ -162,7 +181,7 @@
   - 工作台增加显式“规范题干表述”操作，在用户确认后同步候选题、正式题、题目版本和既有试卷快照，保留答案、选项和来源证据，并写审计日志。
 - Verification:
   - `pytest -q apps/api/tests/test_question_stem_normalization.py`: PASS, 6 passed.
-  - 组合回归：15 passed, 1 skipped, 3 failed；失败均为旧 PDF 夹具调用真实豆包后无 PASS/WARNING 知识块，与本次逻辑无关，真实日志已保留。
+  - 组合回归：15 passed, 1 skipped, 3 failed；失败均为旧 PDF 夹具调用真实Minimax M3后无 PASS/WARNING 知识块，与本次逻辑无关，真实日志已保留。
   - targeted Ruff and compileall: PASS.
   - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
   - `docker compose build api admin-web` and `docker compose up -d --no-deps api admin-web`: PASS; API healthy, admin HTTP 200, normalization endpoint present in runtime OpenAPI.
@@ -248,7 +267,7 @@
 - Known issues: no new open issue.
 - Commit: `ea55a5a fix: keep V2 parsing and candidate flow progressing`.
 
-## 2026-07-10 PDF Visual Parse V2：豆包限流可见状态修复
+## 2026-07-10 PDF Visual Parse V2：Minimax M3限流可见状态修复
 - Status: COMPLETED
 - Migration: none.
 - Scope:
@@ -688,4 +707,3 @@
   - Mock Provider 自动化端到端已覆盖候选题、覆盖补齐、审核、发布、题库、组卷和判分。
   - 甲方真实资料现场人工演示需按 `docs/phase4-demo-script.md` 执行后补充真实数据；当前未伪造人工现场数字。
 - 本阶段未新增开放已知问题。
-

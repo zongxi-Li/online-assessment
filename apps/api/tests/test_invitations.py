@@ -9,7 +9,7 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
-from app.models.access import Invitation, WorkerProfile, WorkshopAdminScope
+from app.models.access import Invitation, InvitationWorkshopScope, WorkerProfile, WorkshopAdminScope
 from app.models.identity import User
 from app.models.platform import AuditLog
 
@@ -321,6 +321,36 @@ async def test_invitation_expired_revoked_used_and_failure_lock(auth_client):
             "phone": "13800000999", "password": "SecurePass123!", "confirmPassword": "SecurePass123!",
         })
     assert response.json()["detail"]["code"] == "INVITATION_LOCKED"
+
+
+@pytest.mark.asyncio
+async def test_delete_invitation_record_removes_non_used_records_only(auth_client):
+    workshop = await create_workshop(auth_client, "DEL-INV")
+    invitation = await auth_client.post("/api/admin/invitations/workshop-admin", json={
+        "phone": "13800000451", "workshopIds": [workshop], "expiresInHours": 12,
+    })
+    assert invitation.status_code == 200, invitation.text
+    invitation_data = invitation.json()["data"]
+    assert (await auth_client.post(f"/api/admin/invitations/{invitation_data['id']}/revoke")).status_code == 200
+
+    deleted = await auth_client.delete(f"/api/admin/invitations/{invitation_data['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"] == {"deleted": True, "id": invitation_data["id"]}
+    listed = await auth_client.get("/api/admin/invitations")
+    assert invitation_data["id"] not in {row["id"] for row in listed.json()["data"]}
+    async with async_session_factory() as db:
+        assert await db.get(Invitation, invitation_data["id"]) is None
+        remaining_scopes = await db.scalar(
+            select(func.count()).select_from(InvitationWorkshopScope).where(
+                InvitationWorkshopScope.invitation_id == invitation_data["id"]
+            )
+        )
+        assert remaining_scopes == 0
+
+    used, _ = await invite_and_register_admin(auth_client, "SYSTEM_ADMIN", "13800000452", "used-delete-admin")
+    used_deleted = await auth_client.delete(f"/api/admin/invitations/{used['id']}")
+    assert used_deleted.status_code == 409
+    assert used_deleted.json()["detail"]["code"] == "INVITATION_STATUS_INVALID"
 
 
 @pytest.mark.asyncio

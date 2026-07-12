@@ -140,6 +140,7 @@ export const createWorkerInvitation = (id, data) => request.post(`/admin/workers
 export const batchCreateWorkerInvitations = (data) => request.post('/admin/workers/invitations/batch', data)
 export const revokeInvitation = (id) => request.post(`/admin/invitations/${id}/revoke`)
 export const regenerateInvitation = (id) => request.post(`/admin/invitations/${id}/regenerate`)
+export const deleteInvitation = (id) => request.delete(`/admin/invitations/${id}`)
 export const updateWorkerProfileStatus = (id, data) => request.patch(`/admin/workers/${id}/status`, data)
 export const importWorkerProfiles = (data) => request.post('/admin/workers/import', data)
 export const downloadWorkerImportTemplate = () => request.get('/admin/workers/import-template', { responseType: 'blob' })

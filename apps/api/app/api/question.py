@@ -981,8 +981,11 @@ async def repair_generation_task_candidate(
     task = await get_scoped_generation_task(db, user, task_id)
     candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
     before = candidate_out(candidate)
+    image_service = ImageKnowledgeCandidateGenerationService()
     knowledge_block_service = KnowledgeBlockCandidateGenerationService()
-    if knowledge_block_service.is_knowledge_block_candidate(candidate):
+    if image_service.is_image_candidate(candidate):
+        result = await image_service.revalidate_candidate(db, task, candidate)
+    elif knowledge_block_service.is_knowledge_block_candidate(candidate):
         result = await knowledge_block_service.revalidate_candidate(db, task, candidate)
     else:
         result = await QuestionCandidateValidationOrchestrator().repair_candidate(db, task, candidate)

@@ -6,7 +6,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import normalized_role
@@ -168,6 +168,25 @@ async def revoke_invitation(db: AsyncSession, actor: User, invitation_id: str, r
     invitation.revoked_at = datetime.now(timezone.utc)
     add_audit_log(db, actor, "revoke_invitation", "invitation", invitation.id, request_ip=request_ip)
     return invitation
+
+
+async def delete_invitation(db: AsyncSession, actor: User, invitation_id: str, request_ip: str | None) -> dict:
+    invitation = await get_manageable_invitation(db, actor, invitation_id)
+    if invitation.status == "USED":
+        raise business_error("INVITATION_STATUS_INVALID", "已完成注册的邀请记录不能删除", 409)
+    before = invitation_record(invitation)
+    await db.execute(delete(InvitationWorkshopScope).where(InvitationWorkshopScope.invitation_id == invitation.id))
+    await db.delete(invitation)
+    add_audit_log(
+        db,
+        actor,
+        "delete_invitation",
+        "invitation",
+        invitation_id,
+        before=before,
+        request_ip=request_ip,
+    )
+    return {"deleted": True, "id": invitation_id}
 
 
 async def regenerate_invitation(
