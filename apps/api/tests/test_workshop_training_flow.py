@@ -8,12 +8,12 @@ from zipfile import ZipFile
 import pytest
 from docx import Document as WordDocument
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.database import DATABASE_URL, async_session_factory
 from app.models.content import Document, DocumentVersion
 from app.models.exam import Exam, ExamAttempt
-from app.models.operations import ExamResult
+from app.models.operations import ExamResult, PaperQuestion
 from app.models.training import DocumentChunk
 from app.schemas.workshop_training import ExamTaskCreate
 from app.services.document_question_service import validate_generated_question
@@ -463,6 +463,9 @@ async def test_question_paper_and_exam_delete_rules(auth_client):
     )
     assert referenced_question.status_code == 200, referenced_question.text
     question_id = referenced_question.json()["data"]["id"]
+    assert (await auth_client.post(f"/api/questions/{question_id}/submit-review")).status_code == 200
+    assert (await auth_client.post(f"/api/questions/{question_id}/approve", json={"decision": "approved", "comment": "ok"})).status_code == 200
+    assert (await auth_client.post(f"/api/questions/{question_id}/publish")).status_code == 200
     paper = await auth_client.post(
         "/api/paper-versions",
         json={
@@ -493,6 +496,9 @@ async def test_question_paper_and_exam_delete_rules(auth_client):
         },
     )
     second_question_id = second_question.json()["data"]["id"]
+    assert (await auth_client.post(f"/api/questions/{second_question_id}/submit-review")).status_code == 200
+    assert (await auth_client.post(f"/api/questions/{second_question_id}/approve", json={"decision": "approved", "comment": "ok"})).status_code == 200
+    assert (await auth_client.post(f"/api/questions/{second_question_id}/publish")).status_code == 200
     second_paper = await auth_client.post(
         "/api/paper-versions",
         json={
@@ -590,38 +596,43 @@ async def test_add_published_question_to_draft_paper(auth_client):
 
 
 @pytest.mark.asyncio
-async def test_add_draft_question_to_draft_paper(auth_client):
-    workshop = await auth_client.post("/api/workshops", json={"name": "草稿组卷车间", "code": "DRAFT-PAPER"})
+async def test_only_published_questions_can_be_added_to_draft_paper(auth_client):
+    workshop = await auth_client.post("/api/workshops", json={"name": "发布题组卷车间", "code": "PUBLISHED-ONLY-PAPER"})
     assert workshop.status_code == 200, workshop.text
     workshop_id = workshop.json()["data"]["id"]
 
-    first = await auth_client.post(
-        "/api/questions",
-        json={
-            "workshop_id": workshop_id,
-            "question_type": "true_false",
-            "stem": "草稿卷已有题",
-            "answer": json.dumps({"value": True}),
-            "score": 5,
-        },
-    )
-    assert first.status_code == 200, first.text
-    first_id = first.json()["data"]["id"]
-
+    first_id = await _create_published_true_false_question(auth_client, workshop_id, "草稿卷已有已发布题", answer=True)
+    second_published_id = await _create_published_true_false_question(auth_client, workshop_id, "批量回滚中的已发布题", answer=True)
     draft = await auth_client.post(
         "/api/questions",
         json={
             "workshop_id": workshop_id,
-            "question_type": "single_choice",
-            "stem": "根据图片所示检验部位，下列哪项符合对应检验要求？",
-            "options": [{"key": "A", "text": "边位平整"}],
-            "answer": json.dumps({"selected_keys": ["A"]}),
+            "question_type": "true_false",
+            "stem": "草稿题不得入卷",
+            "answer": json.dumps({"value": True}),
             "score": 5,
         },
     )
     assert draft.status_code == 200, draft.text
     draft_id = draft.json()["data"]["id"]
     assert draft.json()["data"]["status"] == "draft"
+    disabled_id = await _create_published_true_false_question(auth_client, workshop_id, "停用题不得入卷", answer=True)
+    disabled = await auth_client.post(f"/api/questions/{disabled_id}/disable")
+    assert disabled.status_code == 200, disabled.text
+    deleted = await auth_client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": "逻辑删除题不得入卷",
+            "answer": json.dumps({"value": True}),
+            "score": 5,
+        },
+    )
+    assert deleted.status_code == 200, deleted.text
+    deleted_id = deleted.json()["data"]["id"]
+    deleted = await auth_client.delete(f"/api/questions/{deleted_id}")
+    assert deleted.status_code == 200, deleted.text
 
     paper = await auth_client.post(
         "/api/paper-versions",
@@ -633,16 +644,34 @@ async def test_add_draft_question_to_draft_paper(auth_client):
         },
     )
     assert paper.status_code == 200, paper.text
+    paper_id = paper.json()["data"]["id"]
 
-    added = await auth_client.post(
-        f"/api/paper-versions/{paper.json()['data']['id']}/questions",
-        json={"questions": [{"question_id": draft_id, "score": 5, "sort_order": 2, "section_name": "图片单选题"}]},
+    async with async_session_factory() as db:
+        before_count = await db.scalar(select(func.count()).select_from(PaperQuestion))
+
+    for question_id in (draft_id, disabled_id, deleted_id):
+        rejected = await auth_client.post(
+            f"/api/paper-versions/{paper_id}/questions",
+            json={"questions": [{"question_id": question_id, "score": 5, "sort_order": 2, "section_name": "true_false"}]},
+        )
+        assert rejected.status_code in {400, 422}, rejected.text
+        if rejected.status_code == 422:
+            assert rejected.json()["detail"]["code"] == "QUESTION_NOT_PUBLISHED"
+
+    batch = await auth_client.post(
+        f"/api/paper-versions/{paper_id}/questions",
+        json={
+            "questions": [
+                {"question_id": second_published_id, "score": 5, "sort_order": 2, "section_name": "true_false"},
+                {"question_id": draft_id, "score": 5, "sort_order": 3, "section_name": "true_false"},
+            ]
+        },
     )
-    assert added.status_code == 200, added.text
-    data = added.json()["data"]
-    assert len(data["questions"]) == 2
-    assert data["questions"][1]["question_id"] == draft_id
-    assert data["questions"][1]["section_name"] == "图片单选题"
+    assert batch.status_code == 422, batch.text
+    assert batch.json()["detail"]["code"] == "QUESTION_NOT_PUBLISHED"
+    async with async_session_factory() as db:
+        after_count = await db.scalar(select(func.count()).select_from(PaperQuestion))
+    assert after_count == before_count
 
 
 @pytest.mark.asyncio
@@ -661,6 +690,10 @@ async def test_update_draft_paper_version_settings(auth_client):
         },
     )
     assert question.status_code == 200, question.text
+    question_id = question.json()["data"]["id"]
+    assert (await auth_client.post(f"/api/questions/{question_id}/submit-review")).status_code == 200
+    assert (await auth_client.post(f"/api/questions/{question_id}/approve", json={"decision": "approved", "comment": "ok"})).status_code == 200
+    assert (await auth_client.post(f"/api/questions/{question_id}/publish")).status_code == 200
     paper = await auth_client.post(
         "/api/paper-versions",
         json={
@@ -668,7 +701,7 @@ async def test_update_draft_paper_version_settings(auth_client):
             "workshop_id": workshop_id,
             "passing_score": 6,
             "duration_minutes": 30,
-            "questions": [{"question_id": question.json()["data"]["id"], "score": 10, "sort_order": 1, "section_name": "判断题"}],
+            "questions": [{"question_id": question_id, "score": 10, "sort_order": 1, "section_name": "判断题"}],
         },
     )
     assert paper.status_code == 200, paper.text

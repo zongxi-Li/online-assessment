@@ -40,6 +40,7 @@ from app.services.storage_service import get_object
 
 router = APIRouter(tags=["试卷版本"])
 logger = logging.getLogger(__name__)
+QUESTION_STATUS_PUBLISHED = "published"
 
 
 def _legacy_paper_regeneration_disabled():
@@ -48,6 +49,11 @@ def _legacy_paper_regeneration_disabled():
         "旧试卷重新生成链路已停用。题目重新生成必须进入候选题生成、审核和发布流程。",
         410,
     )
+
+
+def _ensure_question_can_enter_paper(question: Question) -> None:
+    if str(question.status or "").lower() != QUESTION_STATUS_PUBLISHED:
+        raise business_error("QUESTION_NOT_PUBLISHED", "只有已发布正式题可以加入试卷", 422)
 
 
 async def _get_version(db: AsyncSession, user: User, version_id: str) -> PaperVersion:
@@ -129,6 +135,7 @@ async def _load_questions_for_paper_items(
         raise HTTPException(status_code=400, detail="部分题目不存在")
     for question in by_id.values():
         ensure_workshop_access(user, question.workshop_id)
+        _ensure_question_can_enter_paper(question)
     return by_id
 
 
@@ -354,18 +361,7 @@ async def create_paper_version(
 ):
     ensure_workshop_access(user, data.workshop_id)
     question_ids = {item.question_id for item in data.questions}
-    questions = (
-        await db.execute(
-            select(Question).where(
-                Question.id.in_(question_ids),
-                Question.tenant_id == user.tenant_id,
-                Question.deleted_at.is_(None),
-            )
-        )
-    ).scalars().all()
-    by_id = {row.id: row for row in questions}
-    if len(by_id) != len(question_ids):
-        raise HTTPException(status_code=400, detail="部分题目不存在")
+    by_id = await _load_questions_for_paper_items(db, user, data.questions)
     source_task = await _validate_generation_task_paper_source(db, user, data, question_ids)
     total_score = sum(item.score for item in data.questions)
     if data.passing_score > total_score:

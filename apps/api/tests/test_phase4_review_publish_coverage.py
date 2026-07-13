@@ -303,7 +303,7 @@ async def test_phase4_publish_creates_formal_question_source_and_supports_paper_
             )
         )
         assert question.source == "DOCUMENT_AI"
-        assert question.status == "draft"
+        assert question.status == "published"
         assert version.question_id == question_id
         assert len(options) == 4
         assert sum(1 for option in options if option.is_correct) == 2

@@ -894,7 +894,7 @@ class CandidatePublishService:
                 analysis=None,
                 difficulty=(task.difficulty_min + task.difficulty_max) / 2 if task else 0.5,
                 score=1.0,
-                status="draft",
+                status="published",
                 source="DOCUMENT_AI",
                 source_task_id=task.id,
                 source_quote=first_evidence.get("sourceText"),
