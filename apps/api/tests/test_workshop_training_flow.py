@@ -16,7 +16,6 @@ from app.models.exam import Exam, ExamAttempt
 from app.models.operations import ExamResult, PaperQuestion
 from app.models.training import DocumentChunk
 from app.schemas.workshop_training import ExamTaskCreate
-from app.services.document_question_service import validate_generated_question
 from app.services.grading_service import grade_objective
 from app.services.paper_export_service import inspect_exported_paper_docx
 from app.services.statistics_service import build_statistics_workbook
@@ -249,104 +248,6 @@ def test_statistics_export_does_not_create_formulas_from_user_text():
             if name.startswith("xl/worksheets/")
         )
     assert "<f>" not in worksheet_xml
-
-
-def test_generated_source_quote_is_anchored_to_ocr_text():
-    original = "检视人员视力需在\n1.0 以上（含矫正视力）。"
-    chunk = DocumentChunk(
-        document_id="document",
-        document_version_id="version",
-        tenant_id="tenant",
-        page_number=1,
-        content=original,
-    )
-    validated = validate_generated_question(
-        {
-            "questionType": "single_choice",
-            "content": "检视人员的最低视力要求是什么？",
-            "options": [{"key": "A", "text": "1.0以上"}, {"key": "B", "text": "0.5以上"}],
-            "correctAnswer": "A",
-            "sourceQuote": "检视人员视力需在1.0以上(含矫正视力)",
-            "sourcePage": 1,
-        },
-        "single_choice",
-        [chunk],
-    )
-    assert validated["source_quote"] == "检视人员视力需在\n1.0 以上（含矫正视力）"
-
-
-def test_generated_source_quote_falls_back_to_real_document_text():
-    chunk = DocumentChunk(
-        document_id="document",
-        document_version_id="version",
-        tenant_id="tenant",
-        page_number=3,
-        content="动作要决 手带眼，眼带脑，手动眼跟，检验不全少。检验要求 1功能，2受力，3部件，4外观。",
-    )
-    validated = validate_generated_question(
-        {
-            "questionType": "single_choice",
-            "content": "检验动作要求中，手、眼、脑应如何配合？",
-            "options": [{"key": "A", "text": "手带眼，眼带脑"}, {"key": "B", "text": "只看外观"}],
-            "correctAnswer": "A",
-            "sourceQuote": "模型生成的改写片段不完全等于原文",
-            "sourcePage": 3,
-        },
-        "single_choice",
-        [chunk],
-    )
-    assert validated["source_page"] == 3
-    assert validated["source_quote"] in chunk.content
-    assert "手带眼" in validated["source_quote"]
-
-
-def test_generated_question_rejects_invalid_boolean_and_duplicate_options():
-    chunk = DocumentChunk(
-        document_id="document",
-        document_version_id="version",
-        tenant_id="tenant",
-        page_number=1,
-        content="作业前必须停机并确认设备处于安全状态。",
-    )
-    with pytest.raises(ValueError, match="判断题"):
-        validate_generated_question(
-            {
-                "questionType": "true_false",
-                "content": "设备可以不停机检查吗？",
-                "correctAnswer": "无法判断",
-                "sourceQuote": chunk.content,
-                "sourcePage": 1,
-            },
-            "true_false",
-            [chunk],
-        )
-
-
-def test_generated_multiple_choice_accepts_delimited_answer_text():
-    chunk = DocumentChunk(
-        document_id="document",
-        document_version_id="version",
-        tenant_id="tenant",
-        page_number=1,
-        content="Check fasteners before production. Confirm torque and visual marks.",
-    )
-    validated = validate_generated_question(
-        {
-            "questionType": "multiple_choice",
-            "content": "Which checks are required before production?",
-            "options": [
-                {"key": "A", "text": "Check fasteners"},
-                {"key": "B", "text": "Confirm torque"},
-                {"key": "C", "text": "Skip visual marks"},
-            ],
-            "correctAnswer": "A、B",
-            "sourceQuote": "Check fasteners before production.",
-            "sourcePage": 1,
-        },
-        "multiple_choice",
-        [chunk],
-    )
-    assert validated["answer"] == {"selected_keys": ["A", "B"]}
 
 
 def test_exam_task_retake_configuration_is_consistent():
@@ -725,29 +626,6 @@ async def test_update_draft_paper_version_settings(auth_client):
     assert locked.status_code == 409
 
 
-def test_generated_question_rejects_duplicate_option_keys():
-    chunk = DocumentChunk(
-        document_id="document",
-        document_version_id="version",
-        tenant_id="tenant",
-        page_number=1,
-        content="作业前必须停机并确认设备处于安全状态。",
-    )
-    with pytest.raises(ValueError, match="选项键"):
-        validate_generated_question(
-            {
-                "questionType": "single_choice",
-                "content": "作业前首先应做什么？",
-                "options": [{"key": "A", "text": "停机"}, {"key": "A", "text": "直接检查"}],
-                "correctAnswer": "A",
-                "sourceQuote": chunk.content,
-                "sourcePage": 1,
-            },
-            "single_choice",
-            [chunk],
-        )
-
-
 @pytest.mark.asyncio
 async def test_workshop_manager_scope(auth_client):
     first = await auth_client.post("/api/workshops", json={"name": "一车间", "code": "W1"})
@@ -789,47 +667,6 @@ async def test_workshop_manager_scope(auth_client):
     dashboard = await auth_client.get("/api/dashboard")
     assert dashboard.status_code == 200
     assert dashboard.json()["data"]["questions"]["total"] == 1
-
-
-@pytest.mark.asyncio
-async def test_generate_all_supported_question_types(auth_client):
-    workshop = await auth_client.post("/api/workshops", json={"name": "多题型车间", "code": "QUESTION-TYPES"})
-    workshop_id = workshop.json()["data"]["id"]
-    source_text = (
-        "作业前必须停机并确认安全状态。紧固件检查应确认数量齐全、无松动且防松标记清晰。"
-        "扭矩扳手使用前必须确认校准在有效期内。检查顺序为停机隔离、确认参数、执行检查、记录结果。"
-    )
-    upload = await auth_client.post(
-        "/api/training-documents/upload",
-        data={"workshop_id": workshop_id, "title": "多题型测试资料"},
-        files={"file": ("question-types.pdf", _pdf_bytes(source_text), "application/pdf")},
-    )
-    assert upload.status_code == 200, upload.text
-    document_id = upload.json()["data"]["document"]["id"]
-    await _seed_legacy_document_chunk(document_id, source_text)
-    question_types = [
-        "single_choice",
-        "multiple_choice",
-        "true_false",
-        "fill_blank",
-        "ordering",
-        "scenario_choice",
-    ]
-    generated = await auth_client.post(
-        "/api/ai/questions/generate-from-documents",
-        json={
-            "document_ids": [document_id],
-            "workshop_id": workshop_id,
-            "paper_name": "多题型测试试卷",
-            "question_types": [
-                {"question_type": question_type, "count": 1, "score": 10, "difficulty": "easy"}
-                for question_type in question_types
-            ],
-            "passing_score": 40,
-        },
-    )
-    assert generated.status_code == 410, generated.text
-    assert generated.json()["detail"]["code"] == "LEGACY_DOCUMENT_GENERATION_DISABLED"
 
 
 @pytest.mark.asyncio

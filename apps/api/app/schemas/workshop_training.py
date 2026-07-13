@@ -53,41 +53,6 @@ class WorkerUpdate(BaseModel):
     status: Literal["active", "disabled"] | None = None
 
 
-class QuestionTypeConfig(BaseModel):
-    question_type: Literal[
-        "single_choice",
-        "multiple_choice",
-        "true_false",
-        "fill_blank",
-        "ordering",
-        "scenario_choice",
-    ]
-    source: Literal["text"] = "text"
-    count: int = Field(ge=1, le=100)
-    score: float = Field(gt=0, le=100)
-    difficulty: Literal["easy", "medium", "hard"] = "medium"
-
-    @model_validator(mode="after")
-    def validate_source(self):
-        return self
-
-
-class DocumentQuestionGeneration(BaseModel):
-    document_ids: list[str] = Field(min_length=1, max_length=20)
-    workshop_id: str
-    paper_name: str = Field(min_length=1, max_length=200)
-    question_types: list[QuestionTypeConfig] = Field(min_length=1)
-    passing_score: float = Field(default=60, ge=0)
-    generate_explanation: bool = True
-    shuffle_questions: bool = False
-    shuffle_options: bool = False
-
-
-class QuestionRegenerateRequest(BaseModel):
-    preserve_manual_changes: bool = True
-    instruction: str | None = Field(default=None, max_length=500)
-
-
 class PaperQuestionInput(BaseModel):
     question_id: str
     score: float = Field(gt=0)
