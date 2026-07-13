@@ -7,7 +7,7 @@ from io import BytesIO
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,12 +29,11 @@ from app.schemas.workshop_training import (
     PaperVersionCopy,
     PaperVersionCreate,
     PaperVersionUpdate,
-    QuestionRegenerateRequest,
 )
 from app.services.audit_service import add_audit_log
 from app.services.document_question_service import question_snapshot_with_image
 from app.services.paper_export_service import build_paper_docx
-from app.services.paper_version_service import current_options, parse_json, regenerate_paper_question
+from app.services.paper_version_service import current_options, parse_json
 from app.services.question_image_evidence_service import question_image_evidence_service
 from app.services.storage_service import get_object
 
@@ -861,84 +860,39 @@ async def copy_paper_version(
     return success(await _version_detail(db, target))
 
 
-async def _regenerate(
-    db: AsyncSession,
-    user: User,
-    version: PaperVersion,
-    request: QuestionRegenerateRequest,
-    *,
-    question_type: str | None = None,
-    paper_question_id: str | None = None,
-) -> dict:
-    query = select(PaperQuestion).where(
-        PaperQuestion.paper_version_id == version.id, PaperQuestion.deleted_at.is_(None)
-    )
-    if question_type:
-        query = query.where(PaperQuestion.section_name == question_type)
-    if paper_question_id:
-        query = query.where(PaperQuestion.id == paper_question_id)
-    rows = (await db.execute(query.order_by(PaperQuestion.sort_order))).scalars().all()
-    if not rows:
-        raise HTTPException(status_code=404, detail="没有符合条件的题目")
-    regenerated, skipped = [], []
-    for row in rows:
-        changed = await regenerate_paper_question(
-            db, user, row, preserve_manual_changes=request.preserve_manual_changes
-        )
-        (regenerated if changed else skipped).append(row.id)
-    add_audit_log(
-        db,
-        user,
-        "regenerate",
-        "paper_version",
-        version.id,
-        after={"regenerated": regenerated, "skipped_manual": skipped},
-        reason=request.instruction,
-    )
-    return {"regenerated": regenerated, "skipped_manual": skipped}
-
-
 @router.post("/paper-versions/{version_id}/questions/{paper_question_id}/regenerate")
 async def regenerate_single_question(
     version_id: str,
     paper_question_id: str,
-    data: QuestionRegenerateRequest,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    data: Annotated[dict | None, Body()] = None,
 ):
+    _ = (version_id, paper_question_id, data, user, db)
     _legacy_paper_regeneration_disabled()
-    return success(
-        await _regenerate(
-            db, user, await _get_version(db, user, version_id), data, paper_question_id=paper_question_id
-        )
-    )
 
 
 @router.post("/paper-versions/{version_id}/question-types/{question_type}/regenerate")
 async def regenerate_question_type(
     version_id: str,
     question_type: str,
-    data: QuestionRegenerateRequest,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    data: Annotated[dict | None, Body()] = None,
 ):
+    _ = (version_id, question_type, data, user, db)
     _legacy_paper_regeneration_disabled()
-    return success(
-        await _regenerate(
-            db, user, await _get_version(db, user, version_id), data, question_type=question_type
-        )
-    )
 
 
 @router.post("/paper-versions/{version_id}/regenerate")
 async def regenerate_whole_paper(
     version_id: str,
-    data: QuestionRegenerateRequest,
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+    data: Annotated[dict | None, Body()] = None,
 ):
+    _ = (version_id, data, user, db)
     _legacy_paper_regeneration_disabled()
-    return success(await _regenerate(db, user, await _get_version(db, user, version_id), data))
