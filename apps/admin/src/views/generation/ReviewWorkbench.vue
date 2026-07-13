@@ -310,11 +310,12 @@
                         </el-radio-button>
                       </el-radio-group>
                       <span class="mode-description">{{ selectedTextGenerationSpec.description }}</span>
+                      <span class="question-count-label">生成题数</span>
                       <el-input-number
                         v-model="textGenerationForm.maxCandidates"
                         size="small"
                         :min="minimumTextGenerationCount"
-                        :max="100"
+                        :max="maximumTextGenerationCount"
                         controls-position="right"
                       />
                     </div>
@@ -909,7 +910,7 @@ const coveredTextCandidateCounts = computed(() => {
 const coveredTextCandidateBlockIds = computed(() => {
   const ids = new Set()
   for (const block of confirmedBlockRows.value) {
-    if ((coveredTextCandidateCounts.value.get(String(block.id)) || 0) >= textQuestionTargetForBlock(block)) ids.add(String(block.id))
+    if ((coveredTextCandidateCounts.value.get(String(block.id)) || 0) >= 1) ids.add(String(block.id))
   }
   return ids
 })
@@ -921,19 +922,27 @@ const candidateSourceBlocks = computed(() => {
 const candidateSourceQuestionCount = computed(() => candidateSourceBlocks.value.reduce((total, block) => (
   total + Math.max(0, textQuestionTargetForBlock(block) - (coveredTextCandidateCounts.value.get(String(block.id)) || 0))
 ), 0))
+const candidateSourceBlockCount = computed(() => candidateSourceBlocks.value.length)
 const selectedTextGenerationSpec = computed(() =>
   textGenerationModeSpecs[textGenerationForm.generationMode] || textGenerationModeSpecs.TEXT_BINARY_SINGLE,
 )
 const textGenerationTargetCount = computed(() => {
-  const count = Number(textGenerationForm.maxCandidates) || candidateSourceQuestionCount.value || 1
-  return Math.max(minimumTextGenerationCount.value, Math.min(100, count))
+  const count = Number(textGenerationForm.maxCandidates) || minimumTextGenerationCount.value
+  return Math.max(minimumTextGenerationCount.value, Math.min(maximumTextGenerationCount.value, count))
 })
-const minimumTextGenerationCount = computed(() => Math.max(1, Math.min(100, candidateSourceQuestionCount.value || 1)))
+const minimumTextGenerationCount = computed(() => Math.max(1, Math.min(100, candidateSourceBlockCount.value || 1)))
+const maximumTextGenerationCount = computed(() => Math.max(
+  minimumTextGenerationCount.value,
+  Math.min(100, candidateSourceQuestionCount.value || minimumTextGenerationCount.value),
+))
 watch(
-  () => minimumTextGenerationCount.value,
-  count => {
-    if (Number(textGenerationForm.maxCandidates) < count) {
-      textGenerationForm.maxCandidates = count
+  () => [minimumTextGenerationCount.value, maximumTextGenerationCount.value],
+  ([minimumCount, maximumCount]) => {
+    const current = Number(textGenerationForm.maxCandidates)
+    if (!Number.isFinite(current) || current < minimumCount) {
+      textGenerationForm.maxCandidates = minimumCount
+    } else if (current > maximumCount) {
+      textGenerationForm.maxCandidates = maximumCount
     }
   },
   { immediate: true },
@@ -2304,6 +2313,7 @@ onMounted(loadWorkbench)
 .prepare-metrics b{display:block;margin-top:3px;color:#303133;font-size:16px;line-height:1}
 .text-generation-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .mode-description{color:#606266;font-size:12px;line-height:1.4}
+.question-count-label{color:#606266;font-size:12px;line-height:1.4}
 .generation-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;color:#606266;font-size:12px;line-height:1.4}
 .candidate-filter-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .candidate-selection-bar{display:flex;align-items:center;gap:8px;min-height:40px;border:1px solid #d9ecff;border-radius:6px;background:#ecf5ff;padding:6px 10px}

@@ -83,6 +83,45 @@ def question_count_for_block(block: DocumentKnowledgeBlock) -> int:
     return max(1, min(3, len(clauses)))
 
 
+def build_generation_plan(
+    blocks: list[DocumentKnowledgeBlock],
+    usable_counts: dict[str, int],
+    max_candidates: int,
+) -> list[tuple[DocumentKnowledgeBlock, int]]:
+    """Allocate a user-selected question count while covering each uncovered block."""
+    capacities = {
+        block.id: max(0, question_count_for_block(block) - usable_counts.get(block.id, 0))
+        for block in blocks
+    }
+    targets = {block.id: 0 for block in blocks}
+    mandatory_blocks = [
+        block for block in blocks
+        if usable_counts.get(block.id, 0) < 1 and capacities.get(block.id, 0) > 0
+    ]
+    minimum_count = len(mandatory_blocks)
+    if max_candidates < minimum_count:
+        raise HTTPException(
+            status_code=422,
+            detail=f"当前选择包含 {minimum_count} 个未覆盖知识块，生成题数至少应为 {minimum_count}",
+        )
+    for block in mandatory_blocks:
+        targets[block.id] = 1
+    remaining = max_candidates - sum(targets.values())
+    while remaining > 0:
+        progressed = False
+        for block in blocks:
+            if remaining <= 0:
+                break
+            if targets[block.id] >= capacities[block.id]:
+                continue
+            targets[block.id] += 1
+            remaining -= 1
+            progressed = True
+        if not progressed:
+            break
+    return [(block, targets[block.id]) for block in blocks if targets[block.id] > 0]
+
+
 class WeakQuestionValidator:
     blocked_terms = (
         "允许断线",
@@ -436,11 +475,7 @@ class KnowledgeBlockCandidateGenerationService:
             existing_candidates,
             generation_mode=mode_spec.generation_mode if mode_spec.persist_generation_mode else None,
         )
-        generation_plan = [
-            (block, max(0, question_count_for_block(block) - usable_counts.get(block.id, 0)))
-            for block in blocks
-        ]
-        generation_plan = [(block, count) for block, count in generation_plan if count]
+        generation_plan = build_generation_plan(blocks, usable_counts, max_candidates)
         created: list[GeneratedQuestionCandidate] = []
         if not generation_plan:
             await self._recalculate_counts(db, task)
@@ -452,13 +487,6 @@ class KnowledgeBlockCandidateGenerationService:
         task.stage = "knowledge_block_candidate_generation"
         task.error_message = None
         await db.flush()
-
-        planned_count = sum(count for _, count in generation_plan)
-        if planned_count > max_candidates:
-            raise HTTPException(
-                status_code=422,
-                detail=f"当前知识块按内容需要生成 {planned_count} 道题，max_candidates 至少应为 {planned_count}",
-            )
 
         block_by_id = {block.id: block for block, _ in generation_plan}
         targets = {block.id: count for block, count in generation_plan}

@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
@@ -9,6 +10,7 @@ from app.models.question import GeneratedQuestionCandidate, Question
 from app.services.knowledge_block_candidate_generation_service import (
     KnowledgeBlockCandidateGenerationService,
     KnowledgeBlockCandidateValidationService,
+    build_generation_plan,
     question_count_for_block,
 )
 from tests.test_pdf_visual_parse_v2 import _create_task, _upload_pdf
@@ -116,7 +118,7 @@ async def test_generate_from_knowledge_block_uses_dynamic_one_to_three_question_
 
 
 @pytest.mark.asyncio
-async def test_generate_from_knowledge_block_rejects_insufficient_request_limit(auth_client):
+async def test_generate_from_knowledge_block_allows_user_selected_count_below_content_target(auth_client):
     task_id, _, block_id = await _confirmed_block(auth_client)
     async with async_session_factory() as session:
         block = await session.get(DocumentKnowledgeBlock, block_id)
@@ -133,8 +135,10 @@ async def test_generate_from_knowledge_block_rejects_insufficient_request_limit(
             "max_candidates": 1,
         },
     )
-    assert response.status_code == 422
-    assert "至少应为 3" in response.json()["detail"]
+    assert response.status_code == 200, response.text
+    created = response.json()["data"]["created"]
+    assert len(created) == 1
+    assert created[0]["source_evidence"][0]["knowledgeBlockId"] == block_id
 
 
 def test_text_coverage_ignores_image_candidates_and_counts_only_usable_text_candidates():
@@ -161,6 +165,27 @@ def test_question_count_for_block_is_capped_between_one_and_three():
     assert question_count_for_block(
         SimpleNamespace(standard="要求一；要求二；要求三；要求四", acceptance_criteria=None, source_text="")
     ) == 3
+
+
+def test_generation_plan_requires_one_question_per_uncovered_block():
+    blocks = [
+        SimpleNamespace(id="kb-1", standard="要求一", acceptance_criteria=None, source_text=""),
+        SimpleNamespace(id="kb-2", standard="要求二", acceptance_criteria=None, source_text=""),
+        SimpleNamespace(id="kb-3", standard="要求三", acceptance_criteria=None, source_text=""),
+    ]
+    with pytest.raises(HTTPException) as exc_info:
+        build_generation_plan(blocks, {}, 2)
+    assert getattr(exc_info.value, "status_code", None) == 422
+    assert "至少应为 3" in exc_info.value.detail
+
+
+def test_generation_plan_spreads_extra_questions_below_content_cap():
+    blocks = [
+        SimpleNamespace(id="kb-1", standard="要求一；要求二；要求三", acceptance_criteria=None, source_text=""),
+        SimpleNamespace(id="kb-2", standard="要求四；要求五；要求六", acceptance_criteria=None, source_text=""),
+    ]
+    plan = build_generation_plan(blocks, {}, 3)
+    assert [(block.id, count) for block, count in plan] == [("kb-1", 2), ("kb-2", 1)]
 
 
 @pytest.mark.asyncio
