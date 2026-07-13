@@ -12,7 +12,7 @@
 | IMG-BINARY-06 | `IMAGE_FOUR_CHOOSE_TWO` 进入当前 V2 图片候选题链路并保存 multiple_choice / 4 / 2 / required 2 | PASS | `test_generate_image_four_choose_two_from_confirmed_bindings_writes_mode_fields` |
 | IMG-BINARY-07 | 图片四选二可批准并发布为正式题，正式题保留 4 个选项、2 个正确项和 `required_selection_count=2` | PASS | `test_image_four_choose_two_candidate_publish_preserves_multiple_choice_answers` |
 | IMG-BINARY-08 | 管理端 V2 工作台显式选择图片二选一/四选二，并提交图片题生成数量 | PASS | `cd apps/admin; npm run build` PASS |
-| IMG-BINARY-09 | 未入库图片候选题删除按钮/API 可用，已入库候选题继续禁止删除 | PASS | `test_delete_unpublished_image_candidate_soft_deletes_and_hides_from_list`; published delete guard in text mode regression |
+| IMG-BINARY-09 | 未组卷候选题删除按钮/API 可用；已入库但未组卷可同步移出题库；已组卷或有作答结果拒绝删除 | PASS | `test_delete_unpublished_image_candidate_soft_deletes_and_hides_from_list`; `test_candidate_delete_soft_deletes_published_candidate_before_paper`; `test_candidate_delete_rejects_published_candidate_in_paper` |
 | IMG-BINARY-10 | 文本二选一/四选二回归不受影响 | PASS | `pytest tests/test_text_generation_modes_phase1.py tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase3_mvp.py -q`: 54 passed |
 | IMG-BINARY-11 | 后端全量回归通过 | PASS | `cd apps/api; pytest -q`: 282 passed, 4 skipped |
 

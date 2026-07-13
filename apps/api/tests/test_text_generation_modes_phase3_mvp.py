@@ -12,7 +12,8 @@ from app.models.document_knowledge import (
     DocumentRegion,
     SourceDocument,
 )
-from app.models.operations import PaperQuestion
+from app.models.operations import PaperQuestion, PaperVersion
+from app.models.paper import Paper
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionGenerationTask, QuestionVersion
 from app.models.question_detail import QuestionOption
 from app.services.candidate_review_publish_service import compute_candidate_content_hash
@@ -233,17 +234,78 @@ async def test_candidate_delete_soft_deletes_unpublished_candidate(auth_client):
 
 
 @pytest.mark.asyncio
-async def test_candidate_delete_rejects_published_candidate(auth_client):
+async def test_candidate_delete_soft_deletes_published_candidate_before_paper(auth_client):
     task, _, candidate = await _generate_text_candidate(
         auth_client,
         "TEXT_BINARY_SINGLE",
         standard="zipper opens smoothly",
     )
-    await _publish_candidate(auth_client, task["id"], candidate["id"])
+    question_id, question_version_id = await _publish_candidate(auth_client, task["id"], candidate["id"])
+
+    deleted = await auth_client.delete(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"]["deleted"] is True
+    assert deleted.json()["data"]["deletedQuestion"] is True
+
+    listed = await auth_client.get(f"/api/question-generation-tasks/{task['id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    assert all(item["id"] != candidate["id"] for item in listed.json()["data"]["items"])
+
+    async with async_session_factory() as session:
+        row = await session.get(GeneratedQuestionCandidate, candidate["id"])
+        question = await session.get(Question, question_id)
+        version = await session.get(QuestionVersion, question_version_id)
+        options = (await session.scalars(select(QuestionOption).where(QuestionOption.question_id == question_id))).all()
+        assert row.deleted_at is not None
+        assert question.deleted_at is not None
+        assert version.deleted_at is not None
+        assert options and all(option.deleted_at is not None for option in options)
+
+
+@pytest.mark.asyncio
+async def test_candidate_delete_rejects_published_candidate_in_paper(auth_client):
+    task, _, candidate = await _generate_text_candidate(
+        auth_client,
+        "TEXT_BINARY_SINGLE",
+        standard="zipper opens smoothly",
+    )
+    question_id, question_version_id = await _publish_candidate(auth_client, task["id"], candidate["id"])
+    async with async_session_factory() as session:
+        question = await session.get(Question, question_id)
+        paper = Paper(
+            tenant_id=question.tenant_id,
+            workshop_id=question.workshop_id,
+            name="delete guard paper",
+            created_by="test-admin-id",
+        )
+        session.add(paper)
+        await session.flush()
+        version = PaperVersion(
+            tenant_id=question.tenant_id,
+            paper_id=paper.id,
+            workshop_id=question.workshop_id,
+            version_number=1,
+            status="DRAFT",
+            created_by="test-admin-id",
+        )
+        session.add(version)
+        await session.flush()
+        session.add(
+            PaperQuestion(
+                tenant_id=question.tenant_id,
+                paper_version_id=version.id,
+                question_id=question_id,
+                question_version_id=question_version_id,
+                sort_order=1,
+                question_snapshot="{}",
+                created_by="test-admin-id",
+            )
+        )
+        await session.commit()
 
     deleted = await auth_client.delete(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}")
     assert deleted.status_code == 409
-    assert "不能删除" in deleted.json()["detail"]
+    assert "已进入试卷" in deleted.json()["detail"]
 
 
 @pytest.mark.asyncio

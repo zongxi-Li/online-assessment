@@ -39,6 +39,7 @@ from app.models.question import (
     StyleProfile,
     StyleProfileVersion,
 )
+from app.models.question_detail import QuestionOption
 from app.schemas.business import (
     GeneratedQuestionCandidateCreate,
     QuestionCreate,
@@ -264,6 +265,96 @@ async def get_scoped_generation_task_candidate(
     if candidate is None:
         raise HTTPException(status_code=404, detail="候选题不存在")
     return candidate
+
+
+async def ensure_published_candidate_not_in_paper_or_results(
+    db: AsyncSession,
+    candidate: GeneratedQuestionCandidate,
+    *,
+    tenant_id: str,
+) -> None:
+    question_id = candidate.published_question_id
+    if not question_id:
+        return
+    paper_ref = await db.scalar(
+        select(PaperQuestion.id).where(
+            PaperQuestion.tenant_id == tenant_id,
+            PaperQuestion.question_id == question_id,
+            PaperQuestion.deleted_at.is_(None),
+        )
+    )
+    if paper_ref:
+        raise HTTPException(status_code=409, detail="候选题已进入试卷，不能删除")
+    result_ref = await db.scalar(
+        select(QuestionResult.id).where(
+            QuestionResult.tenant_id == tenant_id,
+            QuestionResult.question_id == question_id,
+            QuestionResult.deleted_at.is_(None),
+        )
+    )
+    if result_ref:
+        raise HTTPException(status_code=409, detail="候选题已有作答结果，不能删除")
+
+
+async def soft_delete_candidate_and_unreferenced_question(
+    db: AsyncSession,
+    candidate: GeneratedQuestionCandidate,
+    *,
+    user_id: str,
+    tenant_id: str,
+    now: datetime,
+) -> dict:
+    await ensure_published_candidate_not_in_paper_or_results(db, candidate, tenant_id=tenant_id)
+    question_id = candidate.published_question_id
+    question_version_id = candidate.published_question_version_id
+    candidate.deleted_at = now
+    candidate.updated_at = now
+    candidate.updated_by = user_id
+    deleted_question = False
+    if question_id:
+        question = await db.scalar(
+            select(Question).where(
+                Question.id == question_id,
+                Question.tenant_id == tenant_id,
+                Question.deleted_at.is_(None),
+            )
+        )
+        if question:
+            question.deleted_at = now
+            question.updated_at = now
+            question.updated_by = user_id
+            deleted_question = True
+        for version in (
+            await db.scalars(
+                select(QuestionVersion).where(
+                    QuestionVersion.tenant_id == tenant_id,
+                    QuestionVersion.question_id == question_id,
+                    QuestionVersion.deleted_at.is_(None),
+                )
+            )
+        ).all():
+            version.deleted_at = now
+            version.updated_at = now
+            version.updated_by = user_id
+        for option in (
+            await db.scalars(
+                select(QuestionOption).where(
+                    QuestionOption.tenant_id == tenant_id,
+                    QuestionOption.question_id == question_id,
+                    QuestionOption.deleted_at.is_(None),
+                )
+            )
+        ).all():
+            option.deleted_at = now
+            option.updated_at = now
+            option.updated_by = user_id
+    return {
+        "candidateId": candidate.id,
+        "deleted": True,
+        "questionId": question_id,
+        "questionVersionId": question_version_id,
+        "deletedQuestion": deleted_question,
+    }
 
 
 # ===== 题库 =====
@@ -1236,16 +1327,18 @@ async def delete_generation_task_candidate(
 ):
     task = await get_scoped_generation_task(db, user, task_id)
     candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
-    if candidate.status == "PUBLISHED" or candidate.published_question_id:
-        raise HTTPException(status_code=409, detail="已入库候选题不能删除")
     now = datetime.now(timezone.utc)
-    candidate.deleted_at = now
-    candidate.updated_at = now
-    candidate.updated_by = user.id
+    result = await soft_delete_candidate_and_unreferenced_question(
+        db,
+        candidate,
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        now=now,
+    )
     await recalculate_generation_task_counts(db, task.id)
     add_audit_log(db, user, "delete_candidate", "generated_question_candidate", candidate.id)
     await db.flush()
-    return success({"candidateId": candidate.id, "deleted": True})
+    return success(result)
 
 
 @router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/regenerate")
@@ -1348,13 +1441,15 @@ async def batch_delete_generation_task_candidates(
 
     async def handle(candidate_id: str):
         candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
-        if candidate.status == "PUBLISHED" or candidate.published_question_id:
-            raise HTTPException(status_code=409, detail="已入库候选题不能删除")
-        candidate.deleted_at = now
-        candidate.updated_at = now
-        candidate.updated_by = user.id
+        result = await soft_delete_candidate_and_unreferenced_question(
+            db,
+            candidate,
+            user_id=user.id,
+            tenant_id=user.tenant_id,
+            now=now,
+        )
         await db.flush()
-        return {"candidateId": candidate.id, "deleted": True}
+        return result
 
     result = await batch_result(payload.candidateIds, handle)
     await recalculate_generation_task_counts(db, task.id)

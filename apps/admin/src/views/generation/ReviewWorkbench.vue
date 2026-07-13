@@ -547,7 +547,7 @@
                       link
                       type="danger"
                       :disabled="!isDeletableCandidate(row)"
-                      :title="isDeletableCandidate(row) ? '删除候选题' : '已入库候选题不能删除'"
+                      :title="isDeletableCandidate(row) ? '删除候选题；已入库但未组卷的题会同步移出题库' : '当前候选题不能删除'"
                       @click="deleteCandidate(row)"
                     >删除</el-button>
                   </template>
@@ -1381,7 +1381,7 @@ function isImageToTextCandidate(row) {
 }
 
 function isDeletableCandidate(row) {
-  return row?.status !== 'PUBLISHED' && !(row?.published_question_id || row?.publishedQuestionId)
+  return Boolean(row?.id)
 }
 
 function candidateIdentityKey(row) {
@@ -2208,7 +2208,7 @@ async function publishCandidate(row) {
 
 async function deleteCandidate(row) {
   if (!isDeletableCandidate(row)) return
-  await ElMessageBox.confirm('确认删除这道候选题？删除后不会进入正式题库，已入库候选题不会被删除。', '删除候选题', { type: 'warning' })
+  await ElMessageBox.confirm('确认删除这道候选题？如果已入库但尚未组卷，会同步移出正式题库；已经组卷或已有作答结果的题目不能删除。', '删除候选题', { type: 'warning' })
   await deleteQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
   ElMessage.success('候选题已删除')
   await loadCandidates()
@@ -2245,7 +2245,7 @@ async function publishSelectedCandidates() {
 }
 
 async function deleteSelectedCandidates() {
-  await ElMessageBox.confirm(`确认删除 ${selectedDeletableCandidates.value.length} 道所选候选题？已入库候选题不会被删除。`, '删除所选候选题', { type: 'warning' })
+  await ElMessageBox.confirm(`确认删除 ${selectedDeletableCandidates.value.length} 道所选候选题？已入库但尚未组卷的题会同步移出题库；已经组卷或已有作答结果的题目不能删除。`, '删除所选候选题', { type: 'warning' })
   const res = await batchDeleteQuestionGenerationTaskCandidates(selectedTask.value.id, {
     candidateIds: selectedDeletableCandidates.value.map(item => item.id),
   })
@@ -2255,7 +2255,7 @@ async function deleteSelectedCandidates() {
 
 async function deleteAllFilteredCandidates() {
   await ElMessageBox.confirm(
-    `确认删除当前筛选下 ${deletableFilteredCandidateRows.value.length} 道候选题？建议先用题型/状态筛选限定范围；已入库候选题不会被删除。`,
+    `确认删除当前筛选下 ${deletableFilteredCandidateRows.value.length} 道候选题？建议先用题型/状态筛选限定范围；已入库但尚未组卷的题会同步移出题库，已组卷或已有作答结果的题会被后端拒绝。`,
     '全部删除当前筛选候选题',
     { type: 'warning' },
   )

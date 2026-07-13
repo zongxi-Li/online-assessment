@@ -13,14 +13,15 @@
   - 管理端 V2 审核工作台新增“图片二选一 / 图片四选二”模式选择与图片题生成数量输入；生成请求显式携带 `generation_mode`、`option_count` 与 `max_candidates`。
   - 候选题标签、编辑、批准和入库前校验按图片 mode 显示并校验“2 选 1”或“4 选 2”；同一图片绑定的不同图片 mode 分开覆盖和去重。
   - 发布链路继续复用 `CandidatePublishService`；图片二选一发布为正式 `single_choice`，图片四选二发布为正式 `multiple_choice`，正式题保存全部 `question_options.is_correct`、`answer.selected_keys` 和 `required_selection_count`，图片来源证据保留。
-  - 删除按钮保持已入库候选题不可删除保护；未入库图片候选题单删和列表隐藏已补回归，管理端删除按钮增加禁用原因提示。
+  - 删除边界改为“未进入正式组卷且无作答结果即可删除”；已入库但未组卷的候选题会同步软删除正式题、版本和选项，已组卷或已有作答结果继续由后端 409 拦截。
 - Verification:
   - `python -m compileall apps/api/app apps/api/tests`: PASS.
   - `cd apps/api; pytest tests/test_generate_image_candidates_from_assets.py tests/test_publish_image_candidate.py -q`: PASS, 21 passed.
   - `cd apps/api; pytest tests/test_text_generation_modes_phase1.py tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase3_mvp.py -q`: PASS, 54 passed.
+  - `cd apps/api; pytest tests/test_text_generation_modes_phase3_mvp.py tests/test_generate_image_candidates_from_assets.py tests/test_publish_image_candidate.py -q`: PASS, 31 passed.
   - `cd apps/api; ruff check app tests alembic`: PASS.
   - `cd apps/admin; npm run build`: PASS, existing Rollup PURE annotation and chunk size warnings only.
-  - `cd apps/api; pytest -q`: PASS, 282 passed, 4 skipped.
+  - `cd apps/api; pytest -q`: PASS, 283 passed, 4 skipped.
 - Known issues: no new open issue.
 
 ## 2026-07-13 文本二选一 / 四选二生成 Phase 3-MVP
