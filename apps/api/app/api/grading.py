@@ -1,166 +1,78 @@
-"""Grading 路由 - 阅卷、复核、申诉"""
+"""Tombstone endpoints for the removed legacy grading workflow."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Body, Depends, Query
 
-from app.core.deps import CurrentUser, require_permission
-from app.database import get_db
-from app.models.grading import Appeal, GradingTask, Submission
-from app.schemas.business import AppealCreate, GradingTaskOut, ReviewGrade
-from app.schemas.common import paginate, success
+from app.core.deps import CurrentUser, require_permission, require_roles
+from app.core.errors import business_error
 
-router = APIRouter(tags=["阅卷与成绩"])
+router = APIRouter(tags=["旧阅卷链路"], deprecated=True)
 
 
-@router.get("/grading-tasks")
+def _legacy_grading_disabled():
+    raise business_error(
+        "LEGACY_GRADING_FEATURE_DISABLED",
+        "旧阅卷任务、提交记录和申诉链路已停用，请使用考试下发、考试快照提交和即时判分流程。",
+        410,
+    )
+
+
+@router.get("/grading-tasks", deprecated=True)
 async def list_grading_tasks(
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    _: CurrentUser,
+    __: Annotated[CurrentUser, Depends(require_permission("grading.read"))],
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     status: str | None = None,
-    _: Annotated[CurrentUser, Depends(require_permission("grading.read"))] = None,
 ):
-    query = select(GradingTask).where(GradingTask.tenant_id == user.tenant_id)
-    if status:
-        query = query.where(GradingTask.status == status)
-    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
-    total = total_result.scalar()
-    result = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
-    tasks = result.scalars().all()
-    return success(paginate([GradingTaskOut.model_validate(t).model_dump() for t in tasks], total, page, page_size))
+    _ = (page, page_size, status)
+    _legacy_grading_disabled()
 
 
-@router.post("/grading-tasks/{task_id}/run-ai")
+@router.post("/grading-tasks/{task_id}/run-ai", deprecated=True)
 async def run_ai_grading(
     task_id: str,
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[CurrentUser, Depends(require_permission("grading.ai"))],
+    _: CurrentUser,
+    __: Annotated[CurrentUser, Depends(require_permission("grading.ai"))],
 ):
-    result = await db.execute(select(GradingTask).where(GradingTask.id == task_id))
-    task = result.scalar_one_or_none()
-    if task is None:
-        raise HTTPException(status_code=404, detail="阅卷任务不存在")
-    from app.services.grading_service import run_ai_grade_sync
-
-    await run_ai_grade_sync(db, task_id, user.tenant_id)
-    return success(GradingTaskOut.model_validate(task).model_dump())
+    _ = task_id
+    _legacy_grading_disabled()
 
 
-@router.post("/grading-results/{task_id}/review")
+@router.post("/grading-results/{task_id}/review", deprecated=True)
 async def review_grade(
     task_id: str,
-    data: ReviewGrade,
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[CurrentUser, Depends(require_permission("grading.review"))],
+    _: CurrentUser,
+    __: Annotated[CurrentUser, Depends(require_permission("grading.review"))],
+    data: Annotated[dict[str, Any] | None, Body()] = None,
 ):
-    result = await db.execute(select(GradingTask).where(GradingTask.id == task_id))
-    task = result.scalar_one_or_none()
-    if task is None:
-        raise HTTPException(status_code=404, detail="阅卷任务不存在")
-    task.original_score = task.score
-    task.score = data.score
-    task.grade_source = "corrected"
-    task.reviewer_id = user.id
-    task.review_comment = data.comment
-    task.status = "completed"
-    from datetime import datetime, timezone
-
-    task.reviewed_at = datetime.now(timezone.utc)
-    await db.flush()
-    # 更新提交总分
-    submission_result = await db.execute(select(Submission).where(Submission.attempt_id == task.attempt_id))
-    submission = submission_result.scalar_one_or_none()
-    if submission:
-        # 重新计算总分
-        all_tasks = await db.execute(select(GradingTask).where(GradingTask.attempt_id == task.attempt_id))
-        all_t = all_tasks.scalars().all()
-        total = sum(t.score or 0 for t in all_t)
-        submission.total_score = total
-        submission.status = "corrected"
-    return success(GradingTaskOut.model_validate(task).model_dump())
+    _ = (task_id, data)
+    _legacy_grading_disabled()
 
 
-@router.post("/submissions/{submission_id}/publish-grade")
+@router.post("/submissions/{submission_id}/publish-grade", deprecated=True)
 async def publish_grade(
     submission_id: str,
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    _: Annotated[CurrentUser, Depends(require_permission("grading.publish"))],
+    _: CurrentUser,
+    __: Annotated[CurrentUser, Depends(require_permission("grading.publish"))],
 ):
-    result = await db.execute(select(Submission).where(Submission.id == submission_id))
-    submission = result.scalar_one_or_none()
-    if submission is None:
-        raise HTTPException(status_code=404, detail="提交记录不存在")
-    from datetime import datetime, timezone
-
-    submission.status = "published"
-    submission.published_at = datetime.now(timezone.utc)
-    if submission.total_score is not None:
-        submission.is_passed = submission.total_score >= 60.0
-    await db.flush()
-    return success(
-        {
-            "id": submission.id,
-            "status": submission.status,
-            "total_score": submission.total_score,
-            "is_passed": submission.is_passed,
-        }
-    )
+    _ = submission_id
+    _legacy_grading_disabled()
 
 
-@router.post("/submissions/{submission_id}/appeals")
+@router.post("/submissions/{submission_id}/appeals", deprecated=True)
 async def create_appeal(
     submission_id: str,
-    data: AppealCreate,
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("WORKER"))],
+    data: Annotated[dict[str, Any] | None, Body()] = None,
 ):
-    result = await db.execute(select(Submission).where(Submission.id == submission_id))
-    submission = result.scalar_one_or_none()
-    if submission is None:
-        raise HTTPException(status_code=404, detail="提交记录不存在")
-    if submission.user_id != user.id:
-        raise HTTPException(status_code=403, detail="无权操作")
-    appeal = Appeal(
-        tenant_id=user.tenant_id,
-        submission_id=submission_id,
-        user_id=user.id,
-        reason=data.reason,
-        status="pending",
-        score_before=submission.total_score,
-    )
-    db.add(appeal)
-    await db.flush()
-    return success({"id": appeal.id, "status": appeal.status})
+    _ = (submission_id, data)
+    _legacy_grading_disabled()
 
 
-@router.get("/me/submissions")
+@router.get("/me/submissions", deprecated=True)
 async def my_submissions(
-    user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("WORKER"))],
 ):
-    result = await db.execute(
-        select(Submission).where(Submission.user_id == user.id).order_by(Submission.created_at.desc())
-    )
-    submissions = result.scalars().all()
-    return success(
-        [
-            {
-                "id": s.id,
-                "exam_id": s.exam_id,
-                "attempt_id": s.attempt_id,
-                "status": s.status,
-                "total_score": s.total_score,
-                "max_score": s.max_score,
-                "is_passed": s.is_passed,
-                "published_at": s.published_at.isoformat() if s.published_at else None,
-            }
-            for s in submissions
-        ]
-    )
+    _legacy_grading_disabled()
