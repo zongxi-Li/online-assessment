@@ -957,13 +957,15 @@ const coveredTextCandidateBlockIds = computed(() => {
 })
 const candidateSourceBlocks = computed(() => {
   const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
-  const source = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
-  return source.filter(item => !coveredTextCandidateBlockIds.value.has(String(item.id)))
+  return selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
 })
 const candidateSourceQuestionCount = computed(() => candidateSourceBlocks.value.reduce((total, block) => (
   total + Math.max(0, textQuestionTargetForBlock(block) - (coveredTextCandidateCounts.value.get(String(block.id)) || 0))
 ), 0))
 const candidateSourceBlockCount = computed(() => candidateSourceBlocks.value.length)
+const uncoveredTextSourceBlockCount = computed(() => candidateSourceBlocks.value.filter(item => (
+  !coveredTextCandidateBlockIds.value.has(String(item.id))
+)).length)
 const selectedTextGenerationSpec = computed(() =>
   textGenerationModeSpecs[textGenerationForm.generationMode] || textGenerationModeSpecs.TEXT_BINARY_SINGLE,
 )
@@ -974,11 +976,8 @@ const textGenerationTargetCount = computed(() => {
   const count = Number(textGenerationForm.maxCandidates) || minimumTextGenerationCount.value
   return Math.max(minimumTextGenerationCount.value, Math.min(maximumTextGenerationCount.value, count))
 })
-const minimumTextGenerationCount = computed(() => Math.max(1, Math.min(100, candidateSourceBlockCount.value || 1)))
-const maximumTextGenerationCount = computed(() => Math.max(
-  minimumTextGenerationCount.value,
-  Math.min(100, candidateSourceQuestionCount.value || minimumTextGenerationCount.value),
-))
+const minimumTextGenerationCount = computed(() => Math.max(1, Math.min(100, uncoveredTextSourceBlockCount.value || 1)))
+const maximumTextGenerationCount = computed(() => Math.max(minimumTextGenerationCount.value, 100))
 watch(
   () => [minimumTextGenerationCount.value, maximumTextGenerationCount.value],
   ([minimumCount, maximumCount]) => {

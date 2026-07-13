@@ -144,7 +144,7 @@ async def _generate_text_candidate(auth_client, mode: str, *, standard: str) -> 
     task, block_id = await _create_confirmed_block(auth_client, standard=standard)
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-from-knowledge-blocks",
-        json={"knowledge_block_ids": [block_id], "generation_mode": mode, "max_candidates": 10},
+        json={"knowledge_block_ids": [block_id], "generation_mode": mode, "max_candidates": 1},
     )
     assert response.status_code == 200, response.text
     data = response.json()["data"]
@@ -465,12 +465,12 @@ async def test_legacy_four_choice_publish_unaffected(auth_client):
     task, block_id = await _create_confirmed_block(auth_client, standard="zipper opens smoothly")
     generated = await auth_client.post(
         f"/api/question-generation-tasks/{task['id']}/generate-from-knowledge-blocks",
-        json={
-            "knowledge_block_ids": [block_id],
-            "question_types": ["single_choice"],
-            "option_count": 4,
-            "max_candidates": 10,
-        },
+            json={
+                "knowledge_block_ids": [block_id],
+                "question_types": ["single_choice"],
+                "option_count": 4,
+                "max_candidates": 1,
+            },
     )
     assert generated.status_code == 200, generated.text
     candidate = generated.json()["data"]["created"][0]

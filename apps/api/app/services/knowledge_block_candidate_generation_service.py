@@ -88,7 +88,11 @@ def build_generation_plan(
     usable_counts: dict[str, int],
     max_candidates: int,
 ) -> list[tuple[DocumentKnowledgeBlock, int]]:
-    """Allocate a user-selected question count while covering each uncovered block."""
+    """Allocate a user-selected question count.
+
+    Uncovered blocks still get priority, but extra requested questions are allowed
+    after the coverage target is met so admins can intentionally generate variants.
+    """
     capacities = {
         block.id: max(0, question_count_for_block(block) - usable_counts.get(block.id, 0))
         for block in blocks
@@ -107,6 +111,8 @@ def build_generation_plan(
     for block in mandatory_blocks:
         targets[block.id] = 1
     remaining = max_candidates - sum(targets.values())
+
+    # First fill the content-derived coverage target for each block.
     while remaining > 0:
         progressed = False
         for block in blocks:
@@ -119,6 +125,14 @@ def build_generation_plan(
             progressed = True
         if not progressed:
             break
+    # Then allow intentional over-generation, spread evenly across the selected
+    # confirmed blocks. Duplicate checks and human review still guard quality.
+    while remaining > 0 and blocks:
+        for block in blocks:
+            if remaining <= 0:
+                break
+            targets[block.id] += 1
+            remaining -= 1
     return [(block, targets[block.id]) for block in blocks if targets[block.id] > 0]
 
 

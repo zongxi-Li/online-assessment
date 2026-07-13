@@ -51,7 +51,7 @@ async def test_generate_from_knowledge_blocks_writes_only_candidates(auth_client
             "knowledge_block_ids": [block_id],
             "question_types": ["single_choice"],
             "option_count": 4,
-            "max_candidates": 20,
+            "max_candidates": 1,
         },
     )
     assert response.status_code == 200, response.text
@@ -71,7 +71,7 @@ async def test_generate_from_knowledge_blocks_writes_only_candidates(auth_client
     assert after_candidates == before_candidates + 1
     assert after_questions == before_questions
 
-    duplicate = await auth_client.post(
+    appended = await auth_client.post(
         f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
         json={
             "knowledge_block_ids": [block_id],
@@ -80,8 +80,8 @@ async def test_generate_from_knowledge_blocks_writes_only_candidates(auth_client
             "max_candidates": 20,
         },
     )
-    assert duplicate.status_code == 200, duplicate.text
-    assert duplicate.json()["data"]["created"] == []
+    assert appended.status_code == 200, appended.text
+    assert len(appended.json()["data"]["created"]) == 20
     async with async_session_factory() as session:
         active_count = await session.scalar(
             select(func.count()).select_from(GeneratedQuestionCandidate).where(
@@ -89,7 +89,9 @@ async def test_generate_from_knowledge_blocks_writes_only_candidates(auth_client
                 GeneratedQuestionCandidate.deleted_at.is_(None),
             )
         )
-    assert active_count == 1
+        final_questions = await session.scalar(select(func.count()).select_from(Question))
+    assert active_count == 21
+    assert final_questions == before_questions
 
 
 @pytest.mark.asyncio
@@ -186,6 +188,15 @@ def test_generation_plan_spreads_extra_questions_below_content_cap():
     ]
     plan = build_generation_plan(blocks, {}, 3)
     assert [(block.id, count) for block, count in plan] == [("kb-1", 2), ("kb-2", 1)]
+
+
+def test_generation_plan_allows_extra_questions_after_coverage_cap():
+    blocks = [
+        SimpleNamespace(id="kb-1", standard="requirement one", acceptance_criteria=None, source_text=""),
+        SimpleNamespace(id="kb-2", standard="requirement two", acceptance_criteria=None, source_text=""),
+    ]
+    plan = build_generation_plan(blocks, {"kb-1": 1, "kb-2": 1}, 5)
+    assert [(block.id, count) for block, count in plan] == [("kb-1", 3), ("kb-2", 2)]
 
 
 @pytest.mark.asyncio
