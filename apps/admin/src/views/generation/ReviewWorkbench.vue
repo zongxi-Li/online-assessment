@@ -313,7 +313,7 @@
                       <el-input-number
                         v-model="textGenerationForm.maxCandidates"
                         size="small"
-                        :min="1"
+                        :min="minimumTextGenerationCount"
                         :max="100"
                         controls-position="right"
                       />
@@ -897,8 +897,10 @@ function textQuestionTargetForBlock(block) {
 
 const coveredTextCandidateCounts = computed(() => {
   const counts = new Map()
+  const generationMode = String(textGenerationForm.generationMode || '')
   for (const row of effectiveCandidateRows.value) {
     if (!isImageToTextCandidate(row) && isUsableCandidate(row)) {
+      if (generationMode && row.generation_mode !== generationMode) continue
       candidateKnowledgeBlockIds(row).forEach(id => counts.set(id, (counts.get(id) || 0) + 1))
     }
   }
@@ -924,8 +926,18 @@ const selectedTextGenerationSpec = computed(() =>
 )
 const textGenerationTargetCount = computed(() => {
   const count = Number(textGenerationForm.maxCandidates) || candidateSourceQuestionCount.value || 1
-  return Math.max(1, Math.min(100, count))
+  return Math.max(minimumTextGenerationCount.value, Math.min(100, count))
 })
+const minimumTextGenerationCount = computed(() => Math.max(1, Math.min(100, candidateSourceQuestionCount.value || 1)))
+watch(
+  () => minimumTextGenerationCount.value,
+  count => {
+    if (Number(textGenerationForm.maxCandidates) < count) {
+      textGenerationForm.maxCandidates = count
+    }
+  },
+  { immediate: true },
+)
 const editingCandidateSpec = computed(() => {
   const modeSpec = candidateModeSpec(editingCandidate.value)
   if (modeSpec) return modeSpec
@@ -1844,11 +1856,15 @@ async function generateCandidatesFromBlocks() {
   if (!candidateSourceBlocks.value.length) return
   const spec = selectedTextGenerationSpec.value
   const targetCount = textGenerationTargetCount.value
-  await ElMessageBox.confirm(
-    `将使用 ${candidateSourceBlocks.value.length} 个已确认知识块，按 ${spec.label} 生成最多 ${targetCount} 道候选题。生成结果只进入候选题审核，不会直接入正式题库。`,
-    '生成候选题',
-    { type: 'info' },
-  )
+  try {
+    await ElMessageBox.confirm(
+      `将使用 ${candidateSourceBlocks.value.length} 个已确认知识块，按 ${spec.label} 生成最多 ${targetCount} 道候选题。生成结果只进入候选题审核，不会直接入正式题库。`,
+      '生成候选题',
+      { type: 'info' },
+    )
+  } catch {
+    return
+  }
   if (candidateGenerationBusy.value) return
   generatingTextCandidates.value = true
   try {
@@ -1886,6 +1902,20 @@ async function generateCandidatesFromBlocks() {
     await loadCandidates()
     candidateKindFilter.value = 'text'
     candidateStatusFilter.value = 'all'
+  } catch (error) {
+    const detail = error?.response?.data?.detail
+    const message = typeof detail === 'string'
+      ? detail
+      : detail ? JSON.stringify(detail) : error?.message || '生成文本候选题失败'
+    if (!error?.response) ElMessage.error(message)
+    lastTextGenerationSummary.value = {
+      generationMode: spec.value,
+      generatedCount: 0,
+      skippedCount: 0,
+      failedCount: 1,
+      targetReached: false,
+      skipReasonText: message,
+    }
   } finally {
     generatingTextCandidates.value = false
   }
