@@ -1,4 +1,4 @@
-﻿# AI 图片题系统已知问题
+# AI 图片题系统已知问题
 
 ## 使用规则
 
@@ -18,6 +18,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-13 文本二选一 / 四选二生成 Phase 2：未新增开放问题。显式二选一与四选二已接入 Knowledge Block 文本候选题生成、Provider DTO、Prompt schema、硬校验、skip reason 统计和有界 repair；本阶段未调用真实模型，未修改管理端、小程序、判分、组卷或导出。
 - 2026-07-13 文本二选一 / 四选二生成 Phase 1：未新增开放问题。领域字段、迁移、Schema 与兼容规则已落地；显式新模式暂不调用模型生成，后续 Phase 2 接 Prompt 与 JSON Schema。
 - 2026-07-13 数据库模型、Alembic Head 与生产代码访问一致性修复：未新增开放问题。旧 learning/grading/exam/paper 入口已收口为 410；SQLAlchemy metadata 不再注册本批次确认删除的旧表；正式考试快照判分、全量后端测试、空库迁移、管理端构建、小程序 JS 检查和 Docker 重建均通过。
 - 2026-07-12 工号即工人登录账号邀请注册改造：未新增开放问题。迁移会明确阻断空工号、LEGACY-*、规范化重复、账号占用、异常绑定和无档案 WORKER User；兼容期继续保留 users.employee_no、phone、workshop_id、team_id、position_id。

@@ -123,14 +123,14 @@ async def test_knowledge_block_generation_endpoint_returns_422_for_invalid_mode_
 
 
 @pytest.mark.asyncio
-async def test_explicit_text_binary_mode_reaches_service_boundary_without_prompt_generation(auth_client):
+async def test_explicit_text_binary_mode_no_longer_returns_phase2_placeholder(auth_client):
     task_id = await _create_task(auth_client)
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
         json={"knowledge_block_ids": ["kb-1"], "generation_mode": "TEXT_BINARY_SINGLE"},
     )
-    assert response.status_code == 501, response.text
-    assert "TEXT_BINARY_SINGLE" in response.text
+    assert response.status_code == 422, response.text
+    assert "Phase 2" not in response.text
 
 
 @pytest.mark.asyncio

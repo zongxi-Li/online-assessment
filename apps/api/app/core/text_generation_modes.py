@@ -11,6 +11,9 @@ class TextGenerationMode(str, Enum):
     TEXT_FOUR_CHOOSE_TWO = "TEXT_FOUR_CHOOSE_TWO"
 
 
+LEGACY_TEXT_SINGLE_FOUR = "LEGACY_TEXT_SINGLE_FOUR"
+
+
 @dataclass(frozen=True)
 class TextGenerationModeSpec:
     generation_mode: str
@@ -19,6 +22,11 @@ class TextGenerationModeSpec:
     correct_answer_count: int
     required_selection_count: int
     multiple_choice_scoring: str = "ALL_OR_NOTHING"
+    persist_generation_mode: bool = True
+
+    @property
+    def scoring_mode(self) -> str:
+        return self.multiple_choice_scoring
 
 
 TEXT_GENERATION_MODE_SPECS: dict[str, TextGenerationModeSpec] = {
@@ -40,6 +48,17 @@ TEXT_GENERATION_MODE_SPECS: dict[str, TextGenerationModeSpec] = {
 }
 
 
+LEGACY_TEXT_SINGLE_FOUR_SPEC = TextGenerationModeSpec(
+    generation_mode=LEGACY_TEXT_SINGLE_FOUR,
+    question_type="single_choice",
+    option_count=4,
+    correct_answer_count=1,
+    required_selection_count=1,
+    multiple_choice_scoring="ALL_OR_NOTHING",
+    persist_generation_mode=False,
+)
+
+
 def normalize_text_generation_mode(mode: str | TextGenerationMode | None) -> str | None:
     if mode is None:
         return None
@@ -50,8 +69,12 @@ def normalize_text_generation_mode(mode: str | TextGenerationMode | None) -> str
 def get_text_generation_mode_spec(mode: str | TextGenerationMode) -> TextGenerationModeSpec:
     normalized = normalize_text_generation_mode(mode)
     if normalized not in TEXT_GENERATION_MODE_SPECS:
-        raise ValueError(f"非法 generation_mode: {mode}")
+        raise ValueError(f"invalid generation_mode: {mode}")
     return TEXT_GENERATION_MODE_SPECS[normalized]
+
+
+def get_legacy_text_single_four_spec() -> TextGenerationModeSpec:
+    return LEGACY_TEXT_SINGLE_FOUR_SPEC
 
 
 def resolve_required_selection_count(question_type: str | None, stored_value: int | None) -> int | None:

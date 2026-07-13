@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.core.text_generation_modes import TextGenerationModeSpec
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage
 
 
@@ -80,6 +81,9 @@ class GeneratedQuestionDraft:
     source_knowledge_block_ids: list[str]
     quality_score: float | None = None
     risk_flags: list[str] = field(default_factory=list)
+    correct_option_keys: list[str] = field(default_factory=list)
+    status: str = "GENERATED"
+    skip_reason: str | None = None
 
 
 @dataclass(slots=True)
@@ -121,7 +125,7 @@ class QuestionGenerationProvider(Protocol):
         self,
         blocks: list[DocumentKnowledgeBlock],
         *,
-        option_count: int,
+        mode_spec: TextGenerationModeSpec,
         max_candidates: int,
     ) -> QuestionGenerationResult:
         """Generate isolated candidate questions from confirmed knowledge blocks."""

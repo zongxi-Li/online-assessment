@@ -1,5 +1,24 @@
-﻿# AI 图片题系统任务进度
+# AI 图片题系统任务进度
 
+## 2026-07-13 文本二选一 / 四选二生成 Phase 2
+- Status: COMPLETED
+- Migration: none; 复用 Phase 1 `0030_text_generation_modes.py` 字段。
+- Scope:
+  - Knowledge Block 文本候选题生成服务接入显式 `generation_mode`，`TEXT_BINARY_SINGLE` 与 `TEXT_FOUR_CHOOSE_TWO` 不再返回 Phase 2 占位 501。
+  - Provider DTO 支持 `correct_option_keys` 数组与 `SKIPPED` 状态；旧四选一兼容路径继续接受 `correct_option_key` 单值。
+  - DeepSeek prompt 根据统一 `TextGenerationModeSpec` 输出二选一、四选二或旧四选一结构化 schema，并声明稳定 skip reasons。
+  - 新增文本模式硬校验器：校验题型、选项数、正确答案数、必选数、选项 key、答案 key、来源证据、二选一低质量反向题、四选二聚合选项和独立事实数量。
+  - 候选题生成只写 `generated_question_candidates`；通过 `options[].correct`、`correct_answers`、`generation_mode`、`required_selection_count` 和 metadata 保存模式信息，不写正式题表。
+  - 失败候选题显式写入 FAILED；Provider `SKIPPED` 不创建候选题但写入响应统计；repair 最多按既有限制调用 provider 重试，不静默修正答案数量。
+  - 本阶段未修改管理端、小程序、判分、组卷或导出，未恢复旧二选一服务、旧图片题接口或 `ChoiceQuestionPipelineService`。
+- Verification:
+  - `cd apps/api; python -m compileall app tests`: PASS.
+  - `cd apps/api; ruff check app tests alembic`: PASS.
+  - `pytest tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase1.py tests/test_generate_from_knowledge_blocks.py -q`: PASS, 53 passed.
+  - Old image API / publish regression: PASS, 5 passed.
+  - `cd apps/api; pytest -q`: PASS, 264 passed, 4 skipped.
+  - No real model provider was called; Phase 2 tests use mock provider / JSON parser fixtures.
+- Known issues: no new open issue.
 ## 2026-07-13 文本二选一 / 四选二生成 Phase 1
 - Status: COMPLETED
 - Migration: `apps/api/alembic/versions/0030_text_generation_modes.py`.

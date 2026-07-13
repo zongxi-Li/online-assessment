@@ -8,8 +8,13 @@ import time
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from app.core.text_generation_modes import (
+    LEGACY_TEXT_SINGLE_FOUR,
+    TextGenerationModeSpec,
+    get_legacy_text_single_four_spec,
+)
 from app.models.document_knowledge import DocumentKnowledgeBlock
 from app.services.model_providers.base import (
     GeneratedQuestionDraft,
@@ -19,6 +24,14 @@ from app.services.model_providers.base import (
 )
 
 QUESTION_PROMPT_VERSION = "knowledge-block-question-json-v2"
+SUPPORTED_SKIP_REASONS = {
+    "INSUFFICIENT_CONTRAST": "skipped_insufficient_contrast",
+    "TRIVIAL_NEGATION": "skipped_trivial_negation",
+    "INSUFFICIENT_POSITIVE_FACTS": "skipped_insufficient_positive_facts",
+    "INSUFFICIENT_DISTRACTORS": "skipped_insufficient_distractors",
+    "AMBIGUOUS_SOURCE": "skipped_ambiguous_source",
+    "UNSUPPORTED_CONTENT": "skipped_unsupported_content",
+}
 
 
 def _json_loads(raw: str) -> dict[str, Any]:
@@ -35,11 +48,26 @@ def _text(value: str | None) -> str:
     return " ".join(str(value or "").split())
 
 
+def _normalize_question_type(value: str | None) -> str:
+    text = str(value or "").strip().lower()
+    aliases = {"single_choice": "single_choice", "single": "single_choice", "multiple_choice": "multiple_choice"}
+    return aliases.get(text, text)
+
+
+def expected_option_keys(option_count: int) -> list[str]:
+    return ["A", "B"] if option_count == 2 else ["A", "B", "C", "D"][:option_count]
+
+
+def normalize_skip_reason(reason: str | None) -> str:
+    normalized = str(reason or "").strip().upper()
+    return SUPPORTED_SKIP_REASONS.get(normalized, "skipped_other")
+
+
 class QuestionOptionPayload(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
     key: str
-    text: str
+    text: str = Field(validation_alias=AliasChoices("text", "content"))
 
     @field_validator("key")
     @classmethod
@@ -59,43 +87,85 @@ class QuestionOptionPayload(BaseModel):
 
 
 class GeneratedQuestionPayload(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
 
-    question_text: str
-    question_type: str = "single_choice"
-    option_count: int = 4
-    options: list[QuestionOptionPayload]
-    correct_option_key: str
-    explanation: str = ""
-    source_knowledge_block_ids: list[str]
+    status: str = "GENERATED"
+    skip_reason: str | None = Field(default=None, validation_alias=AliasChoices("skip_reason", "skipReason"))
+    question_text: str | None = Field(default=None, validation_alias=AliasChoices("question_text", "stem"))
+    question_type: str | None = Field(default=None, validation_alias=AliasChoices("question_type", "questionType"))
+    option_count: int | None = Field(default=None, validation_alias=AliasChoices("option_count", "optionCount"))
+    options: list[QuestionOptionPayload] = Field(default_factory=list)
+    correct_option_key: str | None = Field(default=None, validation_alias=AliasChoices("correct_option_key", "correctOptionKey"))
+    correct_option_keys: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("correct_option_keys", "correctOptionKeys"),
+    )
+    explanation: str = Field(default="", validation_alias=AliasChoices("explanation", "analysis"))
+    source_knowledge_block_ids: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("source_knowledge_block_ids", "sourceKnowledgeBlockIds"),
+    )
     quality_score: float | None = None
     risk_flags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_question(self) -> "GeneratedQuestionPayload":
+        self.status = str(self.status or "GENERATED").strip().upper()
+        if self.status == "SKIPPED":
+            if not self.skip_reason:
+                raise ValueError("skip_reason is required when status is SKIPPED")
+            return self
+        if self.status != "GENERATED":
+            raise ValueError("status must be GENERATED or SKIPPED")
         if not _text(self.question_text):
             raise ValueError("question_text must not be empty")
-        if self.option_count != 4:
-            raise ValueError("option_count must be 4")
-        if [option.key for option in self.options] != ["A", "B", "C", "D"]:
-            raise ValueError("options must contain A/B/C/D in order")
-        if str(self.correct_option_key or "").upper() not in {"A", "B", "C", "D"}:
-            raise ValueError("correct_option_key must be A/B/C/D")
         if not self.source_knowledge_block_ids:
             raise ValueError("source_knowledge_block_ids must not be empty")
         return self
 
-    def to_result(self) -> GeneratedQuestionDraft:
+    def to_result(self, mode_spec: TextGenerationModeSpec) -> GeneratedQuestionDraft:
+        if self.status == "SKIPPED":
+            reason = normalize_skip_reason(self.skip_reason)
+            return GeneratedQuestionDraft(
+                question_text="",
+                question_type=mode_spec.question_type,
+                option_count=mode_spec.option_count,
+                options=[],
+                correct_option_key="",
+                correct_option_keys=[],
+                explanation="",
+                source_knowledge_block_ids=[str(item) for item in self.source_knowledge_block_ids],
+                status="SKIPPED",
+                skip_reason=reason,
+            )
+        correct_keys = [str(item).upper() for item in self.correct_option_keys]
+        if not correct_keys and self.correct_option_key and mode_spec.generation_mode == LEGACY_TEXT_SINGLE_FOUR:
+            correct_keys = [str(self.correct_option_key).upper()]
+        if not correct_keys and self.correct_option_key:
+            raise ValueError("correct_option_keys is required for explicit text generation modes")
+        expected_keys = expected_option_keys(mode_spec.option_count)
+        option_keys = [option.key for option in self.options]
+        if self.question_type and _normalize_question_type(self.question_type) != mode_spec.question_type:
+            raise ValueError("question_type does not match generation mode")
+        if self.option_count is not None and self.option_count != mode_spec.option_count:
+            raise ValueError("option_count does not match generation mode")
+        if option_keys != expected_keys:
+            raise ValueError("options must contain the expected keys in order")
+        if len(correct_keys) != mode_spec.correct_answer_count:
+            raise ValueError("correct_option_keys count does not match generation mode")
+        if any(key not in set(expected_keys) for key in correct_keys):
+            raise ValueError("correct_option_keys must exist in options")
         return GeneratedQuestionDraft(
             question_text=_text(self.question_text),
-            question_type=self.question_type,
-            option_count=self.option_count,
+            question_type=mode_spec.question_type,
+            option_count=mode_spec.option_count,
             options=[option.model_dump() for option in self.options],
-            correct_option_key=str(self.correct_option_key).upper(),
+            correct_option_key=correct_keys[0],
             explanation=_text(self.explanation),
             source_knowledge_block_ids=[str(item) for item in self.source_knowledge_block_ids],
             quality_score=self.quality_score,
             risk_flags=[str(item) for item in self.risk_flags],
+            correct_option_keys=correct_keys,
         )
 
 
@@ -103,6 +173,15 @@ class QuestionGenerationPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     questions: list[GeneratedQuestionPayload]
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_root(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "questions" not in data and "results" in data:
+            data = {**data, "questions": data.get("results")}
+        if isinstance(data, dict) and data.get("status") == "SKIPPED":
+            data = {"questions": [data]}
+        return data
 
     @model_validator(mode="after")
     def validate_questions(self) -> "QuestionGenerationPayload":
@@ -120,11 +199,9 @@ class MockQuestionGenerationProvider:
         self,
         blocks: list[DocumentKnowledgeBlock],
         *,
-        option_count: int,
+        mode_spec: TextGenerationModeSpec,
         max_candidates: int,
     ) -> QuestionGenerationResult:
-        if option_count != 4:
-            raise ProviderResponseError("mock question provider only supports option_count=4")
         questions: list[GeneratedQuestionDraft] = []
         for index in range(max_candidates):
             block = blocks[index % len(blocks)]
@@ -136,20 +213,52 @@ class MockQuestionGenerationProvider:
                 {"key": "C", "text": "表面保持洁净平整"},
                 {"key": "D", "text": "位置保持正确稳定"},
             ]
+            if mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO" and len(clauses) < 2:
+                questions.append(
+                    GeneratedQuestionDraft(
+                        question_text="",
+                        question_type=mode_spec.question_type,
+                        option_count=mode_spec.option_count,
+                        options=[],
+                        correct_option_key="",
+                        explanation="",
+                        source_knowledge_block_ids=[block.id],
+                        correct_option_keys=[],
+                        status="SKIPPED",
+                        skip_reason="skipped_insufficient_positive_facts",
+                    )
+                )
+                continue
+            correct_keys = ["A"]
+            if mode_spec.option_count == 2:
+                options = [
+                    {"key": "A", "text": correct},
+                    {"key": "B", "text": f"{_compact(block.inspection_object, 'the item')} is released without recheck"},
+                ]
+            elif mode_spec.correct_answer_count == 2:
+                second_correct = _answer_label(clauses[(index + 1) % len(clauses)])
+                options = [
+                    {"key": "A", "text": correct},
+                    {"key": "B", "text": "release abnormal items without recording"},
+                    {"key": "C", "text": second_correct},
+                    {"key": "D", "text": "inspect by experience when the standard is unclear"},
+                ]
+                correct_keys = ["A", "C"]
             questions.append(
                 GeneratedQuestionDraft(
                     question_text=(
                         f"{_compact(block.inspection_object, '该检验对象')}在执行"
                         f"{_compact(block.inspection_action, '检验')}时，第 {index + 1} 项要求中下列哪项正确？"
                     ),
-                    question_type="single_choice",
-                    option_count=4,
+                    question_type=mode_spec.question_type,
+                    option_count=mode_spec.option_count,
                     options=options,
-                    correct_option_key="A",
+                    correct_option_key=correct_keys[0],
                     explanation=f"依据检验标准：{block.standard or block.source_text}",
                     source_knowledge_block_ids=[block.id],
                     quality_score=0.82,
                     risk_flags=[],
+                    correct_option_keys=correct_keys,
                 )
             )
         return QuestionGenerationResult(
@@ -158,7 +267,7 @@ class MockQuestionGenerationProvider:
                 provider=self.provider_name,
                 model_name=self.model_name,
                 prompt_version=self.prompt_version,
-                raw_response={"questions": len(questions)},
+                raw_response={"questions": len(questions), "generationMode": mode_spec.generation_mode},
             ),
         )
 
@@ -194,12 +303,10 @@ class DeepSeekQuestionGenerationProvider:
         self,
         blocks: list[DocumentKnowledgeBlock],
         *,
-        option_count: int,
+        mode_spec: TextGenerationModeSpec,
         max_candidates: int,
     ) -> QuestionGenerationResult:
-        if option_count != 4:
-            raise ProviderResponseError("deepseek question provider only supports option_count=4")
-        prompt = self._build_prompt(blocks[:max_candidates], option_count=option_count, expected_count=max_candidates)
+        prompt = self._build_prompt(blocks[:max_candidates], mode_spec=mode_spec, expected_count=max_candidates)
         request_payload = {
             "model": self.model_name,
             "messages": [
@@ -232,15 +339,31 @@ class DeepSeekQuestionGenerationProvider:
                     raw_request=request_payload,
                     raw_response=raw_response,
                 )
-                return parse_question_generation_json(content, provider=self.provider_name, model_name=self.model_name, metadata=metadata)
+                return parse_question_generation_json(
+                    content,
+                    provider=self.provider_name,
+                    model_name=self.model_name,
+                    mode_spec=mode_spec,
+                    metadata=metadata,
+                )
             except Exception as exc:  # noqa: BLE001 - retry boundary
                 last_error = exc
         raise ProviderResponseError(f"deepseek question provider failed: {last_error}") from last_error
 
-    def parse_model_output(self, raw_output: str) -> QuestionGenerationResult:
-        return parse_question_generation_json(raw_output, provider=self.provider_name, model_name=self.model_name)
+    def parse_model_output(
+        self,
+        raw_output: str,
+        *,
+        mode_spec: TextGenerationModeSpec | None = None,
+    ) -> QuestionGenerationResult:
+        return parse_question_generation_json(
+            raw_output,
+            provider=self.provider_name,
+            model_name=self.model_name,
+            mode_spec=mode_spec or get_legacy_text_single_four_spec(),
+        )
 
-    def _build_prompt(self, blocks: list[DocumentKnowledgeBlock], *, option_count: int, expected_count: int) -> str:
+    def _build_prompt(self, blocks: list[DocumentKnowledgeBlock], *, mode_spec: TextGenerationModeSpec, expected_count: int) -> str:
         target_counts: dict[str, int] = {}
         unique_blocks: list[DocumentKnowledgeBlock] = []
         for block in blocks:
@@ -258,8 +381,21 @@ class DeepSeekQuestionGenerationProvider:
             }
             for block in unique_blocks
         ]
+        option_count = mode_spec.option_count
+        mode_prefix = (
+            f"Generation mode: {mode_spec.generation_mode}. question_type={mode_spec.question_type}; "
+            f"option_count={mode_spec.option_count}; correct_answer_count={mode_spec.correct_answer_count}; "
+            f"required_selection_count={mode_spec.required_selection_count}; scoring_mode={mode_spec.scoring_mode}.\n"
+            f"{prompt_rules_for_mode(mode_spec)}\n"
+            "Use correct_option_keys as an array for all explicit text generation modes. "
+            "Only legacy four-option single-choice compatibility may use correct_option_key.\n"
+            "If the block is unsuitable, return status SKIPPED with skip_reason one of: "
+            "INSUFFICIENT_CONTRAST, TRIVIAL_NEGATION, INSUFFICIENT_POSITIVE_FACTS, "
+            "INSUFFICIENT_DISTRACTORS, AMBIGUOUS_SOURCE, UNSUPPORTED_CONTENT.\n"
+        )
         return (
-            "Generate four-option single-choice candidate questions from CONFIRMED knowledge blocks only.\n"
+            mode_prefix
+            + "Generate text candidate questions from CONFIRMED knowledge blocks only.\n"
             "Do not read or infer from the original PDF. Use only the provided knowledge block JSON.\n"
             "Write every question as a standalone exam question. Never mention knowledge blocks, source materials, "
             "provided information, or phrases such as '根据知识块' in question_text.\n"
@@ -267,15 +403,60 @@ class DeepSeekQuestionGenerationProvider:
             f"Required question count per knowledge block ID: {json.dumps(target_counts, ensure_ascii=False)}. Satisfy every count exactly.\n"
             "When one knowledge block needs multiple questions, test different independent requirements and do not repeat the same stem or answer.\n"
             f"option_count must be {option_count}. Output JSON only using this schema:\n"
-            "{\"questions\":[{\"question_text\":\"A28产品剪口部位成品检视时，下列哪项符合检验要求？\","
-            "\"question_type\":\"single_choice\",\"option_count\":4,"
-            "\"options\":[{\"key\":\"A\",\"text\":\"剪口无散口，边位平整\"},{\"key\":\"B\",\"text\":\"剪口边位保持线迹完整\"},"
-            "{\"key\":\"C\",\"text\":\"剪口表面保持洁净\"},{\"key\":\"D\",\"text\":\"剪口位置保持正确\"}],"
-            "\"correct_option_key\":\"A\",\"explanation\":\"依据检验标准，剪口部位成品检视时应无散口，边位平整。\","
-            "\"source_knowledge_block_ids\":[\"kb_001\"],\"quality_score\":0.86,\"risk_flags\":[]}]}\n"
+            f"{json.dumps(prompt_json_schema_for_mode(mode_spec), ensure_ascii=False)}\n"
             "Avoid weak reverse distractors such as allowing loose thread, broken thread, scatter opening, or ignoring checks.\n"
             f"Knowledge blocks:\n{json.dumps(items, ensure_ascii=False)}"
         )
+
+
+def prompt_rules_for_mode(mode_spec: TextGenerationModeSpec) -> str:
+    if mode_spec.generation_mode == "TEXT_BINARY_SINGLE":
+        return (
+            "TEXT_BINARY_SINGLE rules: generate exactly two options and exactly one correct answer. "
+            "Both options must be on the same judgment dimension. The distractor must be a realistic wrong operation, "
+            "wrong condition, wrong standard, or common misunderstanding. Do not create a trivial negation pair, "
+            "do not make one option absurd, do not make the stem copy the correct answer phrase, and skip with "
+            "INSUFFICIENT_CONTRAST or TRIVIAL_NEGATION when the source cannot support a non-trivial contrast."
+        )
+    if mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO":
+        return (
+            "TEXT_FOUR_CHOOSE_TWO rules: generate exactly four options and exactly two correct answers. "
+            "Each option must express one independently judgeable conclusion on the same semantic dimension. "
+            "The two correct options must be two different facts, not synonym rewrites or split wording of one fact. "
+            "The two distractors must be realistic. Never use aggregate options such as all of the above or none of the above. "
+            "Skip with INSUFFICIENT_POSITIVE_FACTS or INSUFFICIENT_DISTRACTORS if the source does not support two "
+            "independent correct facts and two plausible wrong options."
+        )
+    return (
+        "LEGACY_TEXT_SINGLE_FOUR rules: keep the existing four-option single-choice behavior. "
+        "Generate exactly four options and exactly one correct answer."
+    )
+
+
+def prompt_json_schema_for_mode(mode_spec: TextGenerationModeSpec) -> dict[str, Any]:
+    option_keys = expected_option_keys(mode_spec.option_count)
+    question: dict[str, Any] = {
+        "status": "GENERATED",
+        "question_text": "Standalone exam stem.",
+        "question_type": mode_spec.question_type,
+        "option_count": mode_spec.option_count,
+        "options": [{"key": key, "text": f"Option {key} text"} for key in option_keys],
+        "explanation": "Short explanation grounded in the source knowledge block.",
+        "source_knowledge_block_ids": ["kb_001"],
+        "quality_score": 0.86,
+        "risk_flags": [],
+    }
+    correct_keys = option_keys[: mode_spec.correct_answer_count]
+    if mode_spec.persist_generation_mode:
+        question["correct_option_keys"] = correct_keys
+    else:
+        question["correct_option_key"] = correct_keys[0]
+    skipped = {
+        "status": "SKIPPED",
+        "skip_reason": "INSUFFICIENT_POSITIVE_FACTS",
+        "source_knowledge_block_ids": ["kb_001"],
+    }
+    return {"questions": [question, skipped]}
 
 
 def parse_question_generation_json(
@@ -283,12 +464,17 @@ def parse_question_generation_json(
     *,
     provider: str,
     model_name: str,
+    mode_spec: TextGenerationModeSpec | None = None,
     metadata: ProviderCallMetadata | None = None,
 ) -> QuestionGenerationResult:
+    spec = mode_spec or get_legacy_text_single_four_spec()
     data = _json_loads(raw_output)
     try:
         payload = QuestionGenerationPayload.model_validate(data)
+        questions = [item.to_result(spec) for item in payload.questions]
     except ValidationError as exc:
+        raise ProviderResponseError("question provider JSON schema is invalid") from exc
+    except ValueError as exc:
         raise ProviderResponseError("question provider JSON schema is invalid") from exc
     meta = metadata or ProviderCallMetadata(
         provider=provider,
@@ -296,7 +482,7 @@ def parse_question_generation_json(
         prompt_version=QUESTION_PROMPT_VERSION,
         raw_response=data,
     )
-    return QuestionGenerationResult(questions=[item.to_result() for item in payload.questions], metadata=meta)
+    return QuestionGenerationResult(questions=questions, metadata=meta)
 
 
 def _compact(value: str | None, fallback: str) -> str:

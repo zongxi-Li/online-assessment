@@ -824,7 +824,8 @@ async def generate_generation_task_candidates_from_knowledge_blocks(
         after=payload.model_dump(),
     )
     before_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
-    created = await KnowledgeBlockCandidateGenerationService().generate_for_task(
+    generation_service = KnowledgeBlockCandidateGenerationService()
+    created = await generation_service.generate_for_task(
         db,
         task,
         user.id,
@@ -842,7 +843,13 @@ async def generate_generation_task_candidates_from_knowledge_blocks(
         await QuestionDuplicateDetectionService().check(db, row)
     await db.flush()
     await db.refresh(task)
-    return success({"task": generation_task_to_out(task), "created": [await candidate_out_with_media(db, row) for row in created]})
+    return success(
+        {
+            "task": generation_task_to_out(task),
+            "created": [await candidate_out_with_media(db, row) for row in created],
+            **generation_service.last_stats,
+        }
+    )
 
 
 @router.post("/question-generation-tasks/{task_id}/generate-image-candidates-from-assets")

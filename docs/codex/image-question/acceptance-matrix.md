@@ -1,5 +1,22 @@
-﻿# AI 图片题系统验收矩阵
+# AI 图片题系统验收矩阵
 
+## 2026-07-13 文本二选一 / 四选二生成 Phase 2
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| TXT-MODE-P2-01 | `TEXT_BINARY_SINGLE` 进入 Knowledge Block 文本候选题生成链路，不再返回 501 | PASS | `test_text_binary_single_generates_and_persists_candidate_only`; target pytest 53 passed |
+| TXT-MODE-P2-02 | `TEXT_FOUR_CHOOSE_TWO` 进入候选题生成链路并保存 multiple_choice / 4 / 2 / required 2 | PASS | `test_text_four_choose_two_generates_and_persists_candidate_only` |
+| TXT-MODE-P2-03 | Provider DTO 使用 `correct_option_keys` 数组，旧 `correct_option_key` 仅保留 legacy 四选一兼容 | PASS | `test_provider_dto_accepts_binary_two_options_one_answer`; `test_provider_dto_keeps_legacy_correct_option_key_compatibility` |
+| TXT-MODE-P2-04 | Provider JSON schema 拒绝选项数、题型、正确答案数和 key 不匹配 | PASS | provider DTO rejection tests in `test_text_generation_modes_phase2.py` |
+| TXT-MODE-P2-05 | 二选一硬校验拦截低质量反向题、重复选项和题干泄露答案 | PASS | `test_binary_hard_validator_rejects_low_quality_patterns` |
+| TXT-MODE-P2-06 | 四选二硬校验拦截答案数量错误、正确项过近、聚合选项和事实不足 | PASS | `test_four_choose_two_hard_validator_rejects_invalid_candidates` |
+| TXT-MODE-P2-07 | Provider `SKIPPED` 不创建候选题但返回稳定 skip reason 统计 | PASS | `test_four_choose_two_skip_reason_is_reported_without_candidate` |
+| TXT-MODE-P2-08 | 单个知识块跳过不阻断其他知识块生成 | PASS | `test_one_skipped_block_does_not_block_valid_block` |
+| TXT-MODE-P2-09 | Repair 有界重试，修复成功写入 history，到达尝试上限后不继续调用 | PASS | `test_text_candidate_repair_success_and_attempt_limit` |
+| TXT-MODE-P2-10 | 候选题生成只写 `generated_question_candidates`，不写正式题表 | PASS | `Question` count assertion in candidate generation tests |
+| TXT-MODE-P2-11 | 旧四选一请求继续兼容；无 mode 的二选一/多选仍拒绝 | PASS | Phase 1 compatibility tests + target pytest 53 passed |
+| TXT-MODE-P2-12 | 旧图片题接口仍保持删除/404 状态 | PASS | old image API regression 5 passed |
+| TXT-MODE-P2-13 | 后端全量回归通过且未调用真实模型 | PASS | `pytest -q`: 264 passed, 4 skipped; mock provider / parser fixtures only |
 ## 2026-07-13 文本二选一 / 四选二生成 Phase 1
 
 | ID | Acceptance item | Result | Evidence |
