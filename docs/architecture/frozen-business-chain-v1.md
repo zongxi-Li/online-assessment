@@ -1,65 +1,108 @@
-# 微信做题系统正式业务链路冻结 V1
+# WeChat Question System Frozen Business Chain V1
 
-本文档冻结第一批实际修改后的正式主链路和禁止旁路。代码事实优先于历史设计文档；后续删除旧代码、收口 Celery、清理数据库对象时，以本文档作为回归和验收依据之一。
+This document records the frozen production chain after the second removal batch.
+Code facts take precedence over older design notes.
 
-## 正式出题链路
+## Formal Question Generation Chain
 
 ```text
 SourceDocument
 -> PDF Visual Parse V2
 -> Visual Block
 -> Knowledge Block
--> 清洗与人工确认
--> 候选题生成
--> 自动校验
--> 人工审核
--> 发布正式题
--> 使用已发布正式题组卷
--> 发布试卷
--> 考试快照
--> 作答与判分
+-> cleaning and manual confirmation
+-> generated_question_candidates
+-> automatic validation
+-> manual review
+-> CandidatePublishService
+-> questions / question_versions
+-> published Question
+-> PaperQuestion
+-> published paper
+-> exam snapshot
+-> answer and grading
 ```
 
-冻结规则：
+Rules:
 
-- 文档出题必须先形成 `SourceDocument`、视觉解析结果和知识块。
-- 候选题必须经过自动校验和人工审核后，才能由发布服务写入 `questions` / `question_versions`。
-- 新增进入 `paper_questions` 的题目必须是 `Question.status == "published"`。
-- 已发布试卷和考试继续依赖快照；本阶段不回写历史 `paper_questions`。
+- Document-based AI question generation must go through Visual Parse V2, Knowledge Blocks, candidates, validation, manual review, and publish.
+- New questions added to `paper_questions` must have `Question.status == "published"`.
+- Published papers and exams continue to rely on snapshots. This stage does not rewrite historical `paper_questions`.
+- The only formal AI write path is `CandidatePublishService`.
 
-## 明确禁止的旁路
+## Prohibited Bypasses
 
-- 旧文档直接生成正式题和试卷。
-- 从 `DocumentChunk` 直接重新生成正式题。
-- 未发布题进入试卷。
-- 候选题绕过人工审核发布。
-- 二选一题重新进入系统。
-- 旧图片候选 API 恢复注册。
+- Legacy document direct generation of formal questions and papers.
+- Direct regeneration of formal questions from `DocumentChunk`.
+- Adding unpublished questions to papers.
+- Publishing candidates without manual review.
+- Reintroducing binary two-option generation.
+- Re-registering legacy image candidate APIs.
 
-当前第一批修改已经让以下旧 URL 保留但返回 410：
+## Tombstone URLs
+
+These legacy URLs remain registered only for compatibility and must return HTTP 410:
 
 - `POST /api/ai/questions/generate-from-documents`
+  - code: `LEGACY_DOCUMENT_GENERATION_DISABLED`
+  - implementation status: tombstone only
+  - service status: `generate_document_paper` removed
+
 - `POST /api/paper-versions/{version_id}/questions/{paper_question_id}/regenerate`
+  - code: `LEGACY_PAPER_REGENERATION_DISABLED`
+  - implementation status: tombstone only
+  - service status: legacy regenerate service removed
+
 - `POST /api/paper-versions/{version_id}/question-types/{question_type}/regenerate`
+  - code: `LEGACY_PAPER_REGENERATION_DISABLED`
+  - implementation status: tombstone only
+  - service status: legacy regenerate service removed
+
 - `POST /api/paper-versions/{version_id}/regenerate`
+  - code: `LEGACY_PAPER_REGENERATION_DISABLED`
+  - implementation status: tombstone only
+  - service status: legacy regenerate service removed
 
-## 身份冻结规则
+The tombstone routes still enforce existing authentication and role dependencies. Authorized old callers receive 410. Unauthorized callers continue to follow the existing auth behavior.
 
-- 工人档案创建时预创建 `User`。
-- `User` 初始状态为 `PENDING_ACTIVATION`。
-- 工人账号满足 `username == employee_no`。
-- `WorkerProfile.user_id` 在档案创建时已经绑定待激活账号。
-- 工人邀请注册只激活既有 `User`，设置密码并激活 `WorkerProfile`。
-- 工人邀请注册过程不得新增第二个 `User`。
+## Formal Question Write Points
 
-## 本阶段暂不处理
+- Manual formal question creation:
+  - API: `/api/questions`
+  - allowed action: creates formal question drafts through the normal question management workflow.
+  - paper rule: the question must be published before it can be added to a paper.
 
-- 数据库旧表删除。
-- learning/grading 旧 ORM。
-- UNKNOWN Celery Task。
-- Redis 历史消息。
-- Docker Worker 收口。
-- Mock Provider 收口。
-- `Document` / `DocumentChunk` 数据迁移。
+- `CandidatePublishService`:
+  - allowed action: publishes reviewed candidates into `questions` and `question_versions`.
+  - AI rule: this is the only AI path allowed to create formal questions.
 
-这些对象需要后续批次继续审计和迁移；不得在第一批删除中顺手清理。
+- Question editing and version management:
+  - API: existing question edit/review/publish endpoints.
+  - allowed action: edits existing formal questions and creates versions according to review rules.
+  - paper rule: existing exam snapshots are not rewritten by current question edits.
+
+## Identity Freeze Rules
+
+- Worker profile creation pre-creates a `User`.
+- Initial user status is `PENDING_ACTIVATION`.
+- Worker account identity satisfies `username == employee_no`.
+- `WorkerProfile.user_id` is assigned when the profile is created.
+- Invitation registration activates the existing `User` and `WorkerProfile`.
+- Invitation registration must not create a second `User`.
+
+## Retained Shared Objects
+
+- `Document`, `DocumentVersion`, and `DocumentChunk` remain because training document upload, existing document views, V2 compatibility, and tests still use them.
+- Shared model provider infrastructure remains because candidate generation, review, visual parsing, and other active AI capabilities still use it.
+- Snapshot helpers remain because paper creation, paper export, exam dispatch, and historical reads depend on paper question snapshots.
+
+## Not Handled In This Stage
+
+- Database old table and field deletion.
+- Historical Alembic cleanup.
+- learning/grading ORM drift.
+- UNKNOWN Celery Tasks.
+- Redis historical messages.
+- Docker Worker consolidation.
+- Mock Provider consolidation.
+- `Document` / `DocumentChunk` data migration.
