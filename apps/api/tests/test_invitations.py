@@ -72,6 +72,9 @@ async def test_create_worker_profile_uses_account_and_allows_chinese_name(auth_c
         assert account.username == account.employee_no == profile["employee_no"]
         assert account.status == "PENDING_ACTIVATION"
         assert account.hashed_password is None
+        stored_profile = await db.get(WorkerProfile, profile["id"])
+        assert stored_profile.user_id == account.id
+        assert stored_profile.activation_status == "PENDING_ACTIVATION"
     pending_login = await auth_client.post(
         "/api/auth/login", json={"username": "WORKER_ZHANGSAN", "password": "WorkerPass123!"}
     )
@@ -229,7 +232,8 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
         users_after = await db.scalar(select(func.count()).select_from(User))
         assert users_after == users_before
         assert account.status == "ACTIVE"
-        assert account.username == stored.employee_no
+        assert account.username == account.employee_no == stored.employee_no
+        assert account.hashed_password is not None
         assert invitation_row.status == "USED"
         assert invitation_row.used_at is not None
     token = await login(auth_client, f"  {profile['employee_no'].lower()}  ", "WorkerPass123!")
@@ -248,6 +252,38 @@ async def test_worker_registration_is_bound_to_profile_and_rejects_injection(aut
     reused = await auth_client.post("/api/auth/invitation-register", json=base_payload)
     assert reused.status_code == 409
     assert reused.json()["detail"]["code"] == "INVITATION_USED"
+
+
+@pytest.mark.asyncio
+async def test_worker_invitation_rejects_mismatched_pending_account(auth_client):
+    workshop = await create_workshop(auth_client, "WORKER-MISMATCH")
+    profile = await create_profile(auth_client, workshop, "208")
+    invitation = await auth_client.post(f"/api/admin/workers/{profile['id']}/invitation", json={})
+    invitation_data = invitation.json()["data"]
+    async with async_session_factory() as db:
+        stored = await db.get(WorkerProfile, profile["id"])
+        account = await db.get(User, stored.user_id)
+        account.username = "EMP-MISMATCH"
+        await db.commit()
+        users_before = await db.scalar(select(func.count()).select_from(User))
+
+    rejected = await auth_client.post("/api/auth/invitation-register", json={
+        "invitationCode": invitation_data["invitation_code"],
+        "password": "WorkerPass123!",
+        "confirmPassword": "WorkerPass123!",
+    })
+
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "WORKER_ACCOUNT_MISMATCH"
+    async with async_session_factory() as db:
+        users_after = await db.scalar(select(func.count()).select_from(User))
+        stored = await db.get(WorkerProfile, profile["id"])
+        account = await db.get(User, stored.user_id)
+        invitation_row = await db.get(Invitation, invitation_data["id"])
+        assert users_after == users_before
+        assert account.status == "PENDING_ACTIVATION"
+        assert stored.activation_status == "PENDING_ACTIVATION"
+        assert invitation_row.status == "UNUSED"
 
 
 @pytest.mark.asyncio
