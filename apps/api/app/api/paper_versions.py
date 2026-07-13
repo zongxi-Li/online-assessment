@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import CurrentUser, apply_workshop_scope, ensure_workshop_access, require_permission, require_roles
+from app.core.errors import business_error
 from app.database import get_db
 from app.models.content import Document
 from app.models.exam import Exam
@@ -39,6 +40,14 @@ from app.services.storage_service import get_object
 
 router = APIRouter(tags=["试卷版本"])
 logger = logging.getLogger(__name__)
+
+
+def _legacy_paper_regeneration_disabled():
+    raise business_error(
+        "LEGACY_PAPER_REGENERATION_DISABLED",
+        "旧试卷重新生成链路已停用。题目重新生成必须进入候选题生成、审核和发布流程。",
+        410,
+    )
 
 
 async def _get_version(db: AsyncSession, user: User, version_id: str) -> PaperVersion:
@@ -902,6 +911,7 @@ async def regenerate_single_question(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
+    _legacy_paper_regeneration_disabled()
     return success(
         await _regenerate(
             db, user, await _get_version(db, user, version_id), data, paper_question_id=paper_question_id
@@ -918,6 +928,7 @@ async def regenerate_question_type(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
+    _legacy_paper_regeneration_disabled()
     return success(
         await _regenerate(
             db, user, await _get_version(db, user, version_id), data, question_type=question_type
@@ -933,4 +944,5 @@ async def regenerate_whole_paper(
     db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
 ):
+    _legacy_paper_regeneration_disabled()
     return success(await _regenerate(db, user, await _get_version(db, user, version_id), data))
