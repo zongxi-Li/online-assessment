@@ -116,6 +116,47 @@ async def _register_worker(client, workshop_id: str, employee_no: str, phone: st
     return registered.json()["data"]["user"]["id"]
 
 
+async def _create_published_true_false_question(client, workshop_id: str, stem: str, answer: bool = True) -> str:
+    created = await client.post(
+        "/api/questions",
+        json={
+            "workshop_id": workshop_id,
+            "question_type": "true_false",
+            "stem": stem,
+            "answer": json.dumps({"value": answer}),
+            "score": 10,
+        },
+    )
+    assert created.status_code == 200, created.text
+    question_id = created.json()["data"]["id"]
+    assert (await client.post(f"/api/questions/{question_id}/submit-review")).status_code == 200
+    approved = await client.post(f"/api/questions/{question_id}/approve", json={"decision": "approved", "comment": "ok"})
+    assert approved.status_code == 200, approved.text
+    published = await client.post(f"/api/questions/{question_id}/publish")
+    assert published.status_code == 200, published.text
+    assert published.json()["data"]["status"] == "published"
+    return question_id
+
+
+async def _create_published_paper_version(client, workshop_id: str, question_id: str, name: str) -> str:
+    created = await client.post(
+        "/api/paper-versions",
+        json={
+            "name": name,
+            "workshop_id": workshop_id,
+            "passing_score": 10,
+            "questions": [{"question_id": question_id, "score": 10, "sort_order": 1, "section_name": "true_false"}],
+        },
+    )
+    assert created.status_code == 200, created.text
+    paper_version_id = created.json()["data"]["id"]
+    assert (await client.post(f"/api/paper-versions/{paper_version_id}/submit-review")).status_code == 200
+    published = await client.post(f"/api/paper-versions/{paper_version_id}/publish")
+    assert published.status_code == 200, published.text
+    assert published.json()["data"]["status"] == "PUBLISHED"
+    return paper_version_id
+
+
 def test_objective_grading_modes_and_normalization():
     assert grade_objective("true_false", {"value": False}, {"value": False}) == (True, 1)
     assert grade_objective(
@@ -754,44 +795,8 @@ async def test_generate_all_supported_question_types(auth_client):
             "passing_score": 40,
         },
     )
-    assert generated.status_code == 200, generated.text
-    preview = await auth_client.get(
-        f"/api/paper-versions/{generated.json()['data']['paper_version_id']}/preview"
-    )
-    questions = preview.json()["data"]["questions"]
-    assert len(questions) == len(question_types)
-    assert {item["snapshot"]["question_type"] for item in questions} == set(question_types)
-    assert all(item["snapshot"]["source_document_id"] == document_id for item in questions)
-    exported = await auth_client.get(
-        f"/api/paper-versions/{generated.json()['data']['paper_version_id']}/export"
-    )
-    assert exported.status_code == 200, exported.text
-    assert exported.content[:2] == b"PK"
-    assert exported.headers["content-type"].startswith(
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    )
-    word = WordDocument(BytesIO(exported.content))
-    exported_text = "\n".join(paragraph.text for paragraph in word.paragraphs)
-    inspection = inspect_exported_paper_docx(exported.content)
-    assert len(word.sections) == 1
-    assert inspection["section_count"] == 1
-    assert inspection["question_count"] == len(question_types)
-    assert inspection["answer_count"] == len(question_types)
-    assert inspection["has_answer_heading"] is True
-    assert inspection["has_question_mark_garbage"] is False
-    assert inspection["bad_question_stems"] == []
-    assert "多题型测试试卷" in exported_text
-    assert "参考答案与解析" in exported_text
-    assert "多题型测试资料" in exported_text
-    assert all(item["snapshot"]["stem"] in exported_text for item in questions)
-    question_list = await auth_client.get(
-        "/api/questions",
-        params={"training_only": True, "workshop_id": workshop_id, "source_document_id": document_id},
-    )
-    listed_items = question_list.json()["data"]["items"]
-    assert len(listed_items) == len(question_types)
-    assert all(item["status"] == "draft" for item in listed_items)
-    assert all(item["source_document_id"] == document_id for item in listed_items)
+    assert generated.status_code == 410, generated.text
+    assert generated.json()["detail"]["code"] == "LEGACY_DOCUMENT_GENERATION_DISABLED"
 
 
 @pytest.mark.asyncio
@@ -827,28 +832,15 @@ async def test_training_document_exam_snapshot_and_export(auth_client):
     document["status"] = "PARSED"
     assert document["status"] == "PARSED"
 
-    generation = await auth_client.post(
-        "/api/ai/questions/generate-from-documents",
-        json={
-            "document_ids": [document["id"]],
-            "workshop_id": workshop_id,
-            "paper_name": "装配检验考试",
-            "question_types": [{"question_type": "true_false", "count": 1, "score": 10, "difficulty": "easy"}],
-            "passing_score": 10,
-            "generate_explanation": True,
-        },
+    question_id = await _create_published_true_false_question(
+        auth_client, workshop_id, "装配完成后必须检查紧固件。", answer=True
     )
-    assert generation.status_code == 200, generation.text
-    generated = generation.json()["data"]
-    preview = await auth_client.get(f"/api/paper-versions/{generated['paper_version_id']}/preview")
+    paper_version_id = await _create_published_paper_version(auth_client, workshop_id, question_id, "装配检验考试")
+    generated = {"paper_version_id": paper_version_id, "question_ids": [question_id]}
+    preview = await auth_client.get(f"/api/paper-versions/{paper_version_id}/preview")
     question_item = preview.json()["data"]["questions"][0]
-    assert question_item["snapshot"]["source_document_id"] == document["id"]
-    assert question_item["snapshot"]["source_quote"]
-
-    review = await auth_client.post(f"/api/paper-versions/{generated['paper_version_id']}/submit-review")
-    publish = await auth_client.post(f"/api/paper-versions/{generated['paper_version_id']}/publish")
-    assert review.json()["data"]["status"] == "REVIEWING"
-    assert publish.json()["data"]["status"] == "PUBLISHED"
+    assert question_item["snapshot"]["question_type"] == "true_false"
+    assert question_item["snapshot"]["answer"] == {"value": True}
 
     invalid_score = await auth_client.post(
         "/api/exam-tasks",
