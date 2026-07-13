@@ -164,7 +164,7 @@ const CHUNK_RELOAD_KEY = 'admin-route-chunk-reload'
 
 function isStaleChunkError(error) {
   const message = String(error?.message || error || '')
-  return /dynamically imported module|loading chunk|module script failed|importing a module script/i.test(message)
+  return /dynamically imported module|failed to fetch dynamically imported module|loading chunk|module script failed|importing a module script|chunk load failed|css chunk load failed/i.test(message)
 }
 
 router.onError((error, to) => {

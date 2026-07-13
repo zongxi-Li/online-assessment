@@ -80,7 +80,19 @@
       <el-main class="main-content">
         <router-view v-slot="{ Component }">
           <transition name="fade" mode="out-in">
-            <component :is="Component" />
+            <div v-if="routeRenderError" :key="`error-${route.fullPath}`" class="route-state">
+              <el-empty description="页面加载失败">
+                <el-button type="primary" @click="retryCurrentRoute">重新加载</el-button>
+              </el-empty>
+            </div>
+            <Suspense v-else :key="`${route.fullPath}:${routeReloadKey}`">
+              <component :is="Component" />
+              <template #fallback>
+                <div class="route-state">
+                  <el-skeleton :rows="8" animated />
+                </div>
+              </template>
+            </Suspense>
           </transition>
         </router-view>
       </el-main>
@@ -89,7 +101,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, onErrorCaptured } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { ElMessageBox, ElMessage } from 'element-plus'
@@ -100,6 +112,8 @@ const userStore = useUserStore()
 const isCollapse = ref(false)
 const isMobile = ref(false)
 const mobileMenuVisible = ref(false)
+const routeRenderError = ref(null)
+const routeReloadKey = ref(0)
 const roleLabel = computed(() => userStore.normalizedRole === 'ADMIN' ? '系统管理员' : '车间负责人')
 
 const menuItems = computed(() => {
@@ -137,6 +151,11 @@ function handleMenuSelect(index) {
   }
 }
 
+function retryCurrentRoute() {
+  routeRenderError.value = null
+  routeReloadKey.value += 1
+}
+
 async function handleCommand(command) {
   if (command === 'profile') {
     router.push('/profile')
@@ -153,13 +172,19 @@ async function handleCommand(command) {
 }
 
 watch(
-  () => route.path,
+  () => route.fullPath,
   () => {
+    routeRenderError.value = null
     if (isMobile.value) {
       mobileMenuVisible.value = false
     }
   },
 )
+
+onErrorCaptured((error) => {
+  routeRenderError.value = error
+  return false
+})
 
 onMounted(() => {
   syncViewportState()
@@ -263,6 +288,10 @@ onBeforeUnmount(() => {
   padding: 0;
   overflow-y: auto;
   overflow-x: hidden;
+}
+
+.route-state {
+  padding: 24px;
 }
 
 :global(.mobile-nav-drawer) {
