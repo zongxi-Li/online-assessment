@@ -1,17 +1,20 @@
 # AI 图片题系统验收矩阵
 
-## 2026-07-13 图片二选一候选题生成增量
+## 2026-07-13 图片二选一 / 四选二候选题生成增量
 
 | ID | Acceptance item | Result | Evidence |
 |---|---|---|---|
 | IMG-BINARY-01 | `IMAGE_BINARY_SINGLE` 进入当前 V2 `generate-image-candidates-from-assets` 图片候选题链路 | PASS | `test_generate_image_binary_single_from_confirmed_binding_writes_mode_fields` |
-| IMG-BINARY-02 | 图片二选一候选题保存 single_choice / 2 / 1 / required 1 与 `generation_mode=IMAGE_BINARY_SINGLE` | PASS | 候选题响应和 DB 字段断言；target pytest 18 passed |
+| IMG-BINARY-02 | 图片二选一候选题保存 single_choice / 2 / 1 / required 1 与 `generation_mode=IMAGE_BINARY_SINGLE` | PASS | 候选题响应和 DB 字段断言；target pytest 21 passed |
 | IMG-BINARY-03 | 无显式 mode 的 `option_count=2` 仍返回 422，显式 mode 与 option_count 冲突仍返回 422 | PASS | `test_generate_image_candidates_requires_explicit_binary_mode_and_old_image_api_stays_removed` |
 | IMG-BINARY-04 | 旧图片题接口仍保持删除/404 状态 | PASS | old image API assertion in image generation and publish regression tests |
 | IMG-BINARY-05 | 图片二选一可批准并发布为正式题，正式题保留 2 个选项、1 个正确项和 `required_selection_count=1` | PASS | `test_image_binary_single_candidate_publish_preserves_two_options_and_required_selection_count` |
-| IMG-BINARY-06 | 管理端 V2 工作台显式提交图片二选一 mode，并按 mode 显示/编辑/批准候选题 | PASS | `cd apps/admin; npm run build` PASS |
-| IMG-BINARY-07 | 文本二选一/四选二回归不受影响 | PASS | `pytest tests/test_text_generation_modes_phase1.py tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase3_mvp.py -q`: 54 passed |
-| IMG-BINARY-08 | 后端全量回归通过 | PASS | `cd apps/api; pytest -q`: 279 passed, 4 skipped |
+| IMG-BINARY-06 | `IMAGE_FOUR_CHOOSE_TWO` 进入当前 V2 图片候选题链路并保存 multiple_choice / 4 / 2 / required 2 | PASS | `test_generate_image_four_choose_two_from_confirmed_bindings_writes_mode_fields` |
+| IMG-BINARY-07 | 图片四选二可批准并发布为正式题，正式题保留 4 个选项、2 个正确项和 `required_selection_count=2` | PASS | `test_image_four_choose_two_candidate_publish_preserves_multiple_choice_answers` |
+| IMG-BINARY-08 | 管理端 V2 工作台显式选择图片二选一/四选二，并提交图片题生成数量 | PASS | `cd apps/admin; npm run build` PASS |
+| IMG-BINARY-09 | 未入库图片候选题删除按钮/API 可用，已入库候选题继续禁止删除 | PASS | `test_delete_unpublished_image_candidate_soft_deletes_and_hides_from_list`; published delete guard in text mode regression |
+| IMG-BINARY-10 | 文本二选一/四选二回归不受影响 | PASS | `pytest tests/test_text_generation_modes_phase1.py tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase3_mvp.py -q`: 54 passed |
+| IMG-BINARY-11 | 后端全量回归通过 | PASS | `cd apps/api; pytest -q`: 282 passed, 4 skipped |
 
 ## 2026-07-13 文本二选一 / 四选二生成 Phase 2
 

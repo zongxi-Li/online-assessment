@@ -149,6 +149,15 @@ export const imageGenerationModeSpecs = {
     requiredSelectionCount: 1,
     description: '2 个选项，选择 1 项',
   },
+  IMAGE_FOUR_CHOOSE_TWO: {
+    value: 'IMAGE_FOUR_CHOOSE_TWO',
+    label: '图片四选二',
+    questionType: 'multiple_choice',
+    optionCount: 4,
+    correctAnswerCount: 2,
+    requiredSelectionCount: 2,
+    description: '4 个选项，必须选择 2 项',
+  },
 }
 
 export const candidateGenerationModeSpecs = {

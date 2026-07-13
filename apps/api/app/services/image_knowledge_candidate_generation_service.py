@@ -129,7 +129,7 @@ class ImageKnowledgeCandidateValidationService:
         if payload.get("optionCount") != spec.option_count:
             issues.append(issue("OPTION_COUNT_INVALID", "optionCount", f"图片候选题必须是 {spec.option_count} 个选项"))
         if payload.get("questionType") != spec.question_type:
-            issues.append(issue("QUESTION_TYPE_INVALID", "questionType", "图片候选题必须沿用 single_choice"))
+            issues.append(issue("QUESTION_TYPE_INVALID", "questionType", "图片候选题题型与生成模式不一致"))
         if payload.get("requiredSelectionCount") not in {None, spec.required_selection_count}:
             issues.append(issue("REQUIRED_SELECTION_COUNT_INVALID", "requiredSelectionCount", "必选数量与生成模式不一致"))
         if metadata.get("imageQuestionMode") != IMAGE_QUESTION_MODE:
@@ -177,7 +177,7 @@ class ImageKnowledgeCandidateValidationService:
             if self._is_weak_distractor(text):
                 issues.append(issue("WEAK_DISTRACTOR", field, "选项疑似粗暴反向或无效干扰表达，建议人工复核", severity="warning"))
             option_block_id = str(options[index].get("knowledgeBlockId") or "")
-            if option_block_id and option_block_id != focus_bundle.block.id:
+            if option_block_id and option_block_id not in scope.block_ids:
                 issues.append(
                     issue(
                         "OPTION_OUTSIDE_IMAGE_KNOWLEDGE",
@@ -185,15 +185,15 @@ class ImageKnowledgeCandidateValidationService:
                         "选项引用了当前图片题知识块之外的内容",
                     )
                 )
-        if len(correct_answers) != spec.correct_answer_count:
+        if len(correct_answers) != spec.correct_answer_count or len(set(correct_answers)) != len(correct_answers):
             issues.append(issue("ANSWER_COUNT_INVALID", "correctAnswers", f"正确答案必须为 {spec.correct_answer_count} 个"))
-        elif correct_answers[0] not in keys:
+        elif any(key not in keys for key in correct_answers):
             issues.append(issue("ANSWER_KEY_INVALID", "correctAnswers", "正确答案 key 必须存在于选项中"))
         else:
-            correct_index = keys.index(correct_answers[0])
-            correct_text = option_texts[correct_index]
+            correct_indexes = {keys.index(key) for key in correct_answers}
+            correct_texts = [option_texts[index] for index in correct_indexes]
             for index, text in enumerate(option_texts):
-                if index == correct_index or self._is_same_topic(correct_text, text):
+                if index in correct_indexes or any(self._is_same_topic(correct_text, text) for correct_text in correct_texts):
                     continue
                 issues.append(
                     issue(
@@ -498,6 +498,9 @@ class ImageKnowledgeCandidateGenerationService:
             seen_focuses.add(focus_key)
             eligible.append(bundle)
 
+        if spec.correct_answer_count == 2:
+            return self._four_choose_two_scope_payloads(scope, eligible, spec)
+
         payloads: list[dict[str, Any]] = []
         for bundle in eligible[:3]:
             correct_text = self._answer_text(bundle.block)
@@ -521,6 +524,65 @@ class ImageKnowledgeCandidateGenerationService:
                 )
             )
         return payloads
+
+    def _four_choose_two_scope_payloads(
+        self,
+        scope: ImageQuestionScope,
+        eligible: list[ImageReferenceBundle],
+        spec: ImageGenerationModeSpec,
+    ) -> list[dict[str, Any]]:
+        if len(eligible) < spec.correct_answer_count:
+            return []
+        payloads: list[dict[str, Any]] = []
+        used_pairs: set[str] = set()
+        for first_index, first in enumerate(eligible):
+            for second in eligible[first_index + 1 :]:
+                first_text = self._answer_text(first.block)
+                second_text = self._answer_text(second.block)
+                pair_key = "|".join(sorted([normalize_text(first_text), normalize_text(second_text)]))
+                if not pair_key or pair_key in used_pairs or normalize_text(first_text) == normalize_text(second_text):
+                    continue
+                distractors = self._paired_distractors(first, first_text, second, second_text)
+                if len(distractors) < spec.option_count - spec.correct_answer_count:
+                    continue
+                focuses = list(dict.fromkeys([self._question_focus(first.block), self._question_focus(second.block)]))
+                focus_text = "、".join(item for item in focuses if item) or "图片所示部位"
+                stem = f"观察图片中的“{focus_text}”，下列哪两项符合检验要求？"
+                payloads.append(
+                    self._multi_answer_payload(
+                        scope,
+                        [first, second],
+                        spec,
+                        [first_text, second_text],
+                        distractors[: spec.option_count - spec.correct_answer_count],
+                        variant="knowledge_focus",
+                        stem=stem,
+                    )
+                )
+                used_pairs.add(pair_key)
+                if len(payloads) >= 3:
+                    return payloads
+        return payloads
+
+    def _paired_distractors(
+        self,
+        first: ImageReferenceBundle,
+        first_text: str,
+        second: ImageReferenceBundle,
+        second_text: str,
+    ) -> list[dict[str, str | None]]:
+        used = {normalize_text(first_text), normalize_text(second_text)}
+        distractors: list[dict[str, str | None]] = []
+        for bundle, correct_text in ((first, first_text), (second, second_text)):
+            for item in self._focused_distractors(bundle.block, correct_text):
+                norm = normalize_text(str(item["content"]))
+                if not norm or norm in used:
+                    continue
+                used.add(norm)
+                distractors.append(item)
+                if len(distractors) >= 2:
+                    return distractors
+        return distractors
 
     def _focused_distractors(
         self,
@@ -663,6 +725,107 @@ class ImageKnowledgeCandidateGenerationService:
             evidence["generationMode"] = spec.generation_mode
             evidence["requiredSelectionCount"] = spec.required_selection_count
         return payload
+
+    def _multi_answer_payload(
+        self,
+        scope: ImageQuestionScope,
+        correct_bundles: list[ImageReferenceBundle],
+        spec: ImageGenerationModeSpec,
+        correct_texts: list[str],
+        distractors: list[dict[str, str | None]],
+        *,
+        variant: str,
+        stem: str,
+    ) -> dict[str, Any]:
+        options = [
+            {"content": text, "correct": True, "knowledgeBlockId": bundle.block.id}
+            for bundle, text in zip(correct_bundles, correct_texts, strict=True)
+        ]
+        options.extend(
+            {"content": item["content"], "correct": False, "knowledgeBlockId": item["knowledgeBlockId"]}
+            for item in distractors
+        )
+        primary = correct_bundles[0]
+        rng = random.Random(f"{spec.generation_mode}:{':'.join(bundle.reference.id for bundle in correct_bundles)}")
+        rng.shuffle(options)
+        keyed_options = [
+            {
+                "key": chr(65 + index),
+                "content": option["content"],
+                "correct": option["correct"],
+                "knowledgeBlockId": option["knowledgeBlockId"],
+            }
+            for index, option in enumerate(options)
+        ]
+        correct_keys = [option["key"] for option in keyed_options if option["correct"]]
+        evidence_items = [self._source_evidence(bundle) for bundle in correct_bundles]
+        option_source_ids = [option["knowledgeBlockId"] for option in keyed_options if option.get("knowledgeBlockId")]
+        metadata = {
+            "source": "source_document_image_references",
+            "imageQuestionMode": IMAGE_QUESTION_MODE,
+            "optionCount": spec.option_count,
+            "requiredSelectionCount": spec.required_selection_count,
+            "sourceDocumentId": primary.reference.source_document_id,
+            "sourceImageReferenceId": primary.reference.id,
+            "sourceImageAssetId": primary.asset.id,
+            "sourceImageOccurrenceId": primary.occurrence.id,
+            "sourceKnowledgeBlockId": primary.block.id,
+            "sourceKnowledgeBlockIds": [bundle.block.id for bundle in correct_bundles],
+            "imageQuestionVariant": variant,
+            "imageQuestionUnitKey": f"{primary.occurrence.id}:{':'.join(bundle.block.id for bundle in correct_bundles)}",
+            "knowledgeBlockIds": [bundle.block.id for bundle in correct_bundles],
+            "imageReferenceIds": [bundle.reference.id for bundle in correct_bundles],
+            "imageScopeKnowledgeBlockIds": sorted(scope.block_ids),
+            "imageScopeReferenceIds": sorted(scope.reference_ids),
+            "imageAssetIds": list(dict.fromkeys(bundle.asset.id for bundle in correct_bundles)),
+            "imageOccurrenceIds": list(dict.fromkeys(bundle.occurrence.id for bundle in correct_bundles)),
+            "optionSourceKnowledgeBlockIds": option_source_ids,
+            "provider": "rule_based",
+            "prompt_version": PROMPT_VERSION,
+        }
+        payload = {
+            "questionType": spec.question_type,
+            "stem": stem,
+            "optionCount": spec.option_count,
+            "requiredSelectionCount": spec.required_selection_count,
+            "options": keyed_options,
+            "correctAnswers": correct_keys,
+            "sourceEvidence": evidence_items,
+            "modelMetadata": metadata,
+        }
+        if spec.persist_generation_mode:
+            payload["generationMode"] = spec.generation_mode
+            metadata["generationMode"] = spec.generation_mode
+            for evidence in evidence_items:
+                evidence["generationMode"] = spec.generation_mode
+                evidence["requiredSelectionCount"] = spec.required_selection_count
+        return payload
+
+    def _source_evidence(self, bundle: ImageReferenceBundle) -> dict[str, Any]:
+        bbox_norm = json_loads(bundle.occurrence.bbox_norm_json, [])
+        return {
+            "imageQuestionMode": IMAGE_QUESTION_MODE,
+            "knowledgeBlockId": bundle.block.id,
+            "sourceKnowledgeBlockId": bundle.block.id,
+            "sourceDocumentId": bundle.reference.source_document_id,
+            "sourceImageReferenceId": bundle.reference.id,
+            "sourceImageAssetId": bundle.asset.id,
+            "sourceImageOccurrenceId": bundle.occurrence.id,
+            "imageStorageKey": bundle.asset.storage_key,
+            "imageMimeType": bundle.asset.mime_type,
+            "pageNumber": bundle.occurrence.page_number,
+            "sourcePage": bundle.occurrence.page_number,
+            "bboxNorm": bbox_norm,
+            "sourceText": bundle.block.source_text,
+            "inspectionObject": bundle.block.inspection_object,
+            "inspectionAction": bundle.block.inspection_action,
+            "standard": bundle.block.standard,
+            "acceptanceCriteria": bundle.block.acceptance_criteria,
+            "bindingConfidence": bundle.reference.confidence,
+            "bindingReason": bundle.reference.reason,
+            "relationType": bundle.reference.relation_type,
+            "sourceBlockIds": json_loads(bundle.block.source_block_ids_json, []),
+        }
 
     def _variant_key(self, payload: dict[str, Any]) -> str:
         metadata = payload.get("modelMetadata") or {}

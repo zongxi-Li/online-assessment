@@ -8,6 +8,7 @@ from enum import Enum
 
 class ImageGenerationMode(str, Enum):
     IMAGE_BINARY_SINGLE = "IMAGE_BINARY_SINGLE"
+    IMAGE_FOUR_CHOOSE_TWO = "IMAGE_FOUR_CHOOSE_TWO"
 
 
 LEGACY_IMAGE_SINGLE_FOUR = "LEGACY_IMAGE_SINGLE_FOUR"
@@ -32,6 +33,14 @@ IMAGE_GENERATION_MODE_SPECS: dict[str, ImageGenerationModeSpec] = {
         option_count=2,
         correct_answer_count=1,
         required_selection_count=1,
+    ),
+    ImageGenerationMode.IMAGE_FOUR_CHOOSE_TWO.value: ImageGenerationModeSpec(
+        generation_mode=ImageGenerationMode.IMAGE_FOUR_CHOOSE_TWO.value,
+        image_question_mode="IMAGE_TO_TEXT",
+        question_type="multiple_choice",
+        option_count=4,
+        correct_answer_count=2,
+        required_selection_count=2,
     ),
 }
 

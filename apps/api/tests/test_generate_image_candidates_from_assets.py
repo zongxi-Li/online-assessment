@@ -312,6 +312,62 @@ async def test_generate_image_binary_single_from_confirmed_binding_writes_mode_f
 
 
 @pytest.mark.asyncio
+async def test_generate_image_four_choose_two_from_confirmed_bindings_writes_mode_fields(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client, distractor_count=4, bind_related_blocks=True)
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={
+            "document_id": fixture["document_id"],
+            "image_reference_ids": fixture["reference_ids"],
+            "generation_mode": "IMAGE_FOUR_CHOOSE_TWO",
+            "option_count": 4,
+            "max_candidates": 3,
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["generatedCount"] >= 1
+    assert data["generationMode"] == "IMAGE_FOUR_CHOOSE_TWO"
+    assert data["optionCount"] == 4
+    assert data["requiredSelectionCount"] == 2
+
+    listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    candidate = next(item for item in listed.json()["data"]["items"] if item["id"] == data["candidateIds"][0])
+    assert candidate["question_type"] == "multiple_choice"
+    assert candidate["generation_mode"] == "IMAGE_FOUR_CHOOSE_TWO"
+    assert candidate["required_selection_count"] == 2
+    assert candidate["model_metadata"]["generationMode"] == "IMAGE_FOUR_CHOOSE_TWO"
+    assert len(candidate["options"]) == 4
+    assert len(candidate["correct_answers"]) == 2
+    assert sum(1 for option in candidate["options"] if option.get("correct")) == 2
+    assert len(candidate["source_evidence"]) == 2
+    assert {item["sourceImageOccurrenceId"] for item in candidate["source_evidence"]} == {fixture["occurrence_id"]}
+
+
+@pytest.mark.asyncio
+async def test_delete_unpublished_image_candidate_soft_deletes_and_hides_from_list(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client)
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={"image_reference_ids": [fixture["reference_id"]], "generation_mode": "IMAGE_BINARY_SINGLE", "option_count": 2, "max_candidates": 1},
+    )
+    assert generated.status_code == 200, generated.text
+    candidate_id = generated.json()["data"]["candidateIds"][0]
+
+    deleted = await auth_client.delete(f"/api/question-generation-tasks/{fixture['task_id']}/candidates/{candidate_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"]["deleted"] is True
+
+    listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    assert all(item["id"] != candidate_id for item in listed.json()["data"]["items"])
+    async with async_session_factory() as session:
+        row = await session.get(GeneratedQuestionCandidate, candidate_id)
+        assert row.deleted_at is not None
+
+
+@pytest.mark.asyncio
 async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_block(auth_client):
     fixture = await _seed_image_candidate_fixture(auth_client)
 

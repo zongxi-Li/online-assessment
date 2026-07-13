@@ -359,6 +359,14 @@
                         </el-radio-button>
                       </el-radio-group>
                       <span class="mode-description">{{ selectedImageGenerationSpec.description }}</span>
+                      <span class="question-count-label">生成题数</span>
+                      <el-input-number
+                        v-model="imageGenerationForm.maxCandidates"
+                        size="small"
+                        :min="minimumImageGenerationCount"
+                        :max="maximumImageGenerationCount"
+                        controls-position="right"
+                      />
                     </div>
                     <el-button
                       type="success"
@@ -535,7 +543,13 @@
                     <el-button link type="primary" :disabled="row.validation_status !== 'FAILED'" @click="repairCandidate(row)">修复</el-button>
                     <el-button link type="success" :disabled="row.status !== 'PENDING_REVIEW' || row.validation_status !== 'PASSED'" @click="approveCandidate(row)">批准</el-button>
                     <el-button link type="primary" :disabled="row.status !== 'APPROVED'" @click="publishCandidate(row)">入库</el-button>
-                    <el-button link type="danger" :disabled="!isDeletableCandidate(row)" @click="deleteCandidate(row)">删除</el-button>
+                    <el-button
+                      link
+                      type="danger"
+                      :disabled="!isDeletableCandidate(row)"
+                      :title="isDeletableCandidate(row) ? '删除候选题' : '已入库候选题不能删除'"
+                      @click="deleteCandidate(row)"
+                    >删除</el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -840,9 +854,11 @@ const textGenerationForm = reactive({
 })
 const imageGenerationModes = [
   imageGenerationModeSpecs.IMAGE_BINARY_SINGLE,
+  imageGenerationModeSpecs.IMAGE_FOUR_CHOOSE_TWO,
 ]
 const imageGenerationForm = reactive({
   generationMode: 'IMAGE_BINARY_SINGLE',
+  maxCandidates: 10,
 })
 const lastTextGenerationSummary = ref(null)
 const editCandidateVisible = ref(false)
@@ -1044,6 +1060,27 @@ const imageCandidateScopeCount = computed(() => new Set(
     item.imageOccurrenceId || item.image_occurrence_id || item.imageAssetId || item.image_asset_id || item.referenceId,
   )),
 ).size)
+const imageGenerationTargetCount = computed(() => {
+  const count = Number(imageGenerationForm.maxCandidates) || minimumImageGenerationCount.value
+  return Math.max(minimumImageGenerationCount.value, Math.min(maximumImageGenerationCount.value, count))
+})
+const minimumImageGenerationCount = computed(() => Math.max(1, Math.min(100, imageCandidateScopeCount.value || 1)))
+const maximumImageGenerationCount = computed(() => Math.max(
+  minimumImageGenerationCount.value,
+  Math.min(100, (imageCandidateScopeCount.value || 1) * 3),
+))
+watch(
+  () => [minimumImageGenerationCount.value, maximumImageGenerationCount.value],
+  ([minimumCount, maximumCount]) => {
+    const current = Number(imageGenerationForm.maxCandidates)
+    if (!Number.isFinite(current) || current < minimumCount) {
+      imageGenerationForm.maxCandidates = minimumCount
+    } else if (current > maximumCount) {
+      imageGenerationForm.maxCandidates = maximumCount
+    }
+  },
+  { immediate: true },
+)
 const approvedCount = computed(() => effectiveCandidateRows.value.filter(item => item.status === 'APPROVED').length)
 const imageCandidateCount = computed(() => effectiveCandidateRows.value.filter(isImageToTextCandidate).length)
 const textCandidateCount = computed(() => effectiveCandidateRows.value.filter(item => !isImageToTextCandidate(item)).length)
@@ -2005,7 +2042,7 @@ async function generateImageCandidatesFromBindings() {
     return
   }
   await ElMessageBox.confirm(
-    `将基于 ${imageCandidateScopeCount.value} 张图片及其已确认知识块生成${spec.label}候选题。每张图片按有效内容生成 1–3 道，每道题只使用对应图片和当前知识块。生成结果只进入候选题审核，不会直接入正式题库。`,
+    `将基于 ${imageCandidateScopeCount.value} 张图片及其已确认知识块生成最多 ${imageGenerationTargetCount.value} 道${spec.label}候选题。每张图片按有效内容生成 1–3 道，每道题只使用对应图片和当前知识块。生成结果只进入候选题审核，不会直接入正式题库。`,
     `生成${spec.label}候选题`,
     { type: 'info' },
   )
@@ -2018,7 +2055,7 @@ async function generateImageCandidatesFromBindings() {
       image_reference_ids: imageCandidateGenerationReferences.value.map(item => item.referenceId),
       generation_mode: spec.value,
       option_count: spec.optionCount,
-      max_candidates: imageCandidateScopeCount.value * 3,
+      max_candidates: imageGenerationTargetCount.value,
     })
     const data = res.data || {}
     const generatedCount = data.generatedCount ?? data.generated_count ?? 0
