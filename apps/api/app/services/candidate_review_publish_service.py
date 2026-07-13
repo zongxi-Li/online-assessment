@@ -319,10 +319,18 @@ class QuestionDuplicateDetectionService:
         evidence = question_image_evidence_service.extract_candidate_image_evidence(candidate)
         if not evidence:
             return None
+        metadata = json_loads(candidate.model_metadata, {})
+        unit_key = metadata.get("imageQuestionUnitKey") or metadata.get("image_question_unit_key")
         reference_id = evidence.get("sourceImageReferenceId")
         knowledge_block_id = evidence.get("sourceKnowledgeBlockId")
         occurrence_id = evidence.get("sourceImageOccurrenceId")
         asset_id = evidence.get("sourceImageAssetId")
+        if unit_key and reference_id:
+            return f"reference-unit:{reference_id}:{unit_key}"
+        if unit_key and occurrence_id:
+            return f"occurrence-unit:{occurrence_id}:{unit_key}"
+        if unit_key and asset_id:
+            return f"asset-unit:{asset_id}:{unit_key}"
         if reference_id:
             return f"reference:{reference_id}"
         if asset_id and knowledge_block_id:

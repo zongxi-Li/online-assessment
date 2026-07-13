@@ -1026,17 +1026,6 @@ const allImageReferences = computed(() => {
 const pendingImageReferences = computed(() => allImageReferences.value.filter(
   image => (image.reviewStatus || image.review_status) === 'PENDING_REVIEW',
 ))
-const coveredImageReferenceIds = computed(() => {
-  const ids = new Set()
-  const generationMode = selectedImageGenerationSpec.value?.value || ''
-  for (const row of effectiveCandidateRows.value) {
-    if (!isImageToTextCandidate(row) || !isUsableCandidate(row)) continue
-    if (generationMode && candidateGenerationMode(row) !== generationMode) continue
-    const referenceId = imageEvidenceValue(row, 'sourceImageReferenceId') || candidateMetadata(row).sourceImageReferenceId
-    if (referenceId) ids.add(String(referenceId))
-  }
-  return ids
-})
 const imageCandidateReferences = computed(() => {
   const selectedConfirmed = selectedKnowledgeRows.value.filter(item => item.status === 'CONFIRMED')
   const blocks = selectedConfirmed.length ? selectedConfirmed : confirmedBlockRows.value
@@ -1052,9 +1041,7 @@ const imageCandidateReferences = computed(() => {
   }
   return [...references.values()]
 })
-const imageCandidateGenerationReferences = computed(() =>
-  imageCandidateReferences.value.filter(item => !coveredImageReferenceIds.value.has(String(item.referenceId))),
-)
+const imageCandidateGenerationReferences = computed(() => imageCandidateReferences.value)
 const imageCandidateScopeCount = computed(() => new Set(
   imageCandidateGenerationReferences.value.map(item => String(
     item.imageOccurrenceId || item.image_occurrence_id || item.imageAssetId || item.image_asset_id || item.referenceId,

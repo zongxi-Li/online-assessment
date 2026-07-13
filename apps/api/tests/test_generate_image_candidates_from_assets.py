@@ -490,6 +490,36 @@ async def test_generate_image_candidates_uses_content_density_and_skips_duplicat
 
 
 @pytest.mark.asyncio
+async def test_generate_image_candidates_can_continue_after_partial_generation(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client, distractor_count=4, bind_related_blocks=True)
+    first = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={"image_reference_ids": fixture["reference_ids"], "option_count": 4, "max_candidates": 1},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["data"]["generatedCount"] == 1
+
+    second = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={"image_reference_ids": fixture["reference_ids"], "option_count": 4, "max_candidates": 3},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["data"]["generatedCount"] == 2
+    assert second.json()["data"]["skippedDuplicate"] == 1
+
+    async with async_session_factory() as session:
+        candidate_count = await session.scalar(
+            select(func.count())
+            .select_from(GeneratedQuestionCandidate)
+            .where(
+                GeneratedQuestionCandidate.generation_task_id == fixture["task_id"],
+                GeneratedQuestionCandidate.deleted_at.is_(None),
+            )
+        )
+    assert candidate_count == 3
+
+
+@pytest.mark.asyncio
 async def test_generate_image_candidates_cross_task_reference_is_not_used(auth_client):
     fixture_a = await _seed_image_candidate_fixture(auth_client)
     fixture_b = await _seed_image_candidate_fixture(auth_client)

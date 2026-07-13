@@ -476,8 +476,14 @@ class ImageKnowledgeCandidateGenerationService:
             reference_id = metadata.get("sourceImageReferenceId") or metadata.get("source_image_reference_id")
             variant = metadata.get("imageQuestionVariant") or metadata.get("image_question_variant") or "standard_requirement"
             mode = row.generation_mode or metadata.get("generationMode") or metadata.get("generation_mode") or LEGACY_IMAGE_SINGLE_FOUR
-            if reference_id:
-                variant_keys.add(f"{mode}:{reference_id}:{variant}")
+            unit_key = metadata.get("imageQuestionUnitKey") or metadata.get("image_question_unit_key")
+            if not unit_key:
+                source_block_ids = metadata.get("sourceKnowledgeBlockIds") or metadata.get("knowledgeBlockIds") or []
+                if not source_block_ids and metadata.get("sourceKnowledgeBlockId"):
+                    source_block_ids = [metadata["sourceKnowledgeBlockId"]]
+                unit_key = ":".join(sorted(str(item) for item in source_block_ids if item)) or reference_id
+            if reference_id and unit_key:
+                variant_keys.add(f"{mode}:{reference_id}:{variant}:{unit_key}")
         return variant_keys
 
     def _group_image_scopes(self, bundles: list[ImageReferenceBundle]) -> list[ImageQuestionScope]:
@@ -830,7 +836,16 @@ class ImageKnowledgeCandidateGenerationService:
     def _variant_key(self, payload: dict[str, Any]) -> str:
         metadata = payload.get("modelMetadata") or {}
         mode = payload.get("generationMode") or metadata.get("generationMode") or metadata.get("generation_mode") or LEGACY_IMAGE_SINGLE_FOUR
-        return f"{mode}:{metadata.get('sourceImageReferenceId')}:{metadata.get('imageQuestionVariant') or 'standard_requirement'}"
+        unit_key = metadata.get("imageQuestionUnitKey") or metadata.get("image_question_unit_key")
+        if not unit_key:
+            source_block_ids = metadata.get("sourceKnowledgeBlockIds") or metadata.get("knowledgeBlockIds") or []
+            if not source_block_ids and metadata.get("sourceKnowledgeBlockId"):
+                source_block_ids = [metadata["sourceKnowledgeBlockId"]]
+            unit_key = ":".join(sorted(str(item) for item in source_block_ids if item))
+        return (
+            f"{mode}:{metadata.get('sourceImageReferenceId')}:"
+            f"{metadata.get('imageQuestionVariant') or 'standard_requirement'}:{unit_key}"
+        )
 
     def _answer_text(self, block: DocumentKnowledgeBlock) -> str:
         raw = block.standard or block.acceptance_criteria or block.source_text or ""
