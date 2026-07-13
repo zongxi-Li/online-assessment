@@ -4,7 +4,9 @@ import json
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.core.text_generation_modes import get_text_generation_mode_spec, normalize_text_generation_mode
 
 
 def _parse_json_field(v: Any, default: Any = None) -> Any:
@@ -36,6 +38,7 @@ class QuestionCreate(BaseModel):
     difficulty: float = 0.5
     cognitive_level: str | None = None
     score: float = 1.0
+    required_selection_count: int | None = Field(default=None, ge=1)
     knowledge_point_ids: list[str] = []
     tags: list[str] = []
 
@@ -49,6 +52,7 @@ class QuestionUpdate(BaseModel):
     difficulty: float | None = None
     cognitive_level: str | None = None
     score: float | None = None
+    required_selection_count: int | None = Field(default=None, ge=1)
     knowledge_point_ids: list[str] | None = None
     tags: list[str] | None = None
 
@@ -80,6 +84,7 @@ class QuestionOut(BaseModel):
     generation_time: datetime | None = None
     is_ai_generated: bool = False
     manually_modified: bool = False
+    required_selection_count: int | None = None
     knowledge_point_ids: list[str] = []
     tags: list[str] = []
     quality_score: float | None = None
@@ -174,6 +179,8 @@ class GeneratedQuestionCandidateCreate(BaseModel):
     stem: str
     options: list[dict[str, Any]] = Field(default_factory=list)
     correct_answers: list[Any] = Field(default_factory=list)
+    generation_mode: str | None = None
+    required_selection_count: int | None = Field(default=None, ge=1)
     status: str = "DRAFT"
     validation_status: str = "PENDING"
     validation_result: dict[str, Any] = Field(default_factory=dict)
@@ -197,6 +204,24 @@ class GeneratedQuestionCandidateCreate(BaseModel):
             raise ValueError("候选题校验状态非法")
         return normalized
 
+    @model_validator(mode="after")
+    def validate_generation_mode_spec(self):
+        normalized = normalize_text_generation_mode(self.generation_mode)
+        if normalized is None:
+            return self
+        spec = get_text_generation_mode_spec(normalized)
+        if self.question_type != spec.question_type:
+            raise ValueError("question_type 与 generation_mode 不一致")
+        if self.options and len(self.options) != spec.option_count:
+            raise ValueError("options 数量与 generation_mode 不一致")
+        if self.correct_answers and len(self.correct_answers) != spec.correct_answer_count:
+            raise ValueError("correct_answers 数量与 generation_mode 不一致")
+        if self.required_selection_count is not None and self.required_selection_count != spec.required_selection_count:
+            raise ValueError("required_selection_count 与 generation_mode 不一致")
+        self.generation_mode = spec.generation_mode
+        self.required_selection_count = spec.required_selection_count
+        return self
+
 
 class GeneratedQuestionCandidateOut(BaseModel):
     id: str
@@ -206,6 +231,9 @@ class GeneratedQuestionCandidateOut(BaseModel):
     stem: str
     options: list[dict[str, Any]] = Field(default_factory=list)
     correct_answers: list[Any] = Field(default_factory=list)
+    generation_mode: str | None = None
+    option_count: int | None = None
+    required_selection_count: int | None = None
     status: str
     validation_status: str
     validation_result: dict[str, Any] = Field(default_factory=dict)
@@ -235,4 +263,3 @@ class GeneratedQuestionCandidateOut(BaseModel):
 class ReviewRequest(BaseModel):
     decision: str  # approved / rejected / changes_requested
     comment: str | None = None
-

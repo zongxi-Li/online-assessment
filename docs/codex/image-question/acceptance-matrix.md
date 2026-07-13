@@ -1,5 +1,20 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-13 文本二选一 / 四选二生成 Phase 1
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| TXT-MODE-P1-01 | 数据库可保存候选题 `generation_mode` 与 `required_selection_count` | PASS | `0030_text_generation_modes.py`; `alembic upgrade head` PASS to `0030` |
+| TXT-MODE-P1-02 | 历史候选题两个新字段允许为空且可读取 | PASS | `test_candidate_mode_fields_are_nullable_and_response_includes_option_count` |
+| TXT-MODE-P1-03 | `TEXT_BINARY_SINGLE` 领域映射固定为 single_choice / 2 / 1 / required 1 | PASS | `test_text_generation_mode_specs_are_explicit` |
+| TXT-MODE-P1-04 | `TEXT_FOUR_CHOOSE_TWO` 领域映射固定为 multiple_choice / 4 / 2 / required 2 / all-or-nothing | PASS | `test_text_generation_mode_specs_are_explicit` |
+| TXT-MODE-P1-05 | 非法、冲突或无 mode 的二选一/多选请求返回 422 | PASS | `test_knowledge_block_generation_endpoint_returns_422_for_invalid_mode_requests` |
+| TXT-MODE-P1-06 | 无 `generation_mode` 的旧四选一请求继续兼容 | PASS | `test_generate_from_knowledge_blocks_writes_only_candidates`; full pytest PASS |
+| TXT-MODE-P1-07 | 不新增 `correct_option_keys` 或单值 `correct_answer` | PASS | `test_no_duplicate_answer_fields_are_added` |
+| TXT-MODE-P1-08 | 正式题权威结构具备 `required_selection_count` 承载能力 | PASS | `questions` 与 `question_versions` columns; `test_formal_questions_store_and_resolve_required_selection_count` |
+| TXT-MODE-P1-09 | 旧图片题接口保持删除/404 状态 | PASS | `test_old_image_question_api_remains_removed`; old API regression 14 passed |
+| TXT-MODE-P1-10 | 后端相关和全量回归通过 | PASS | `pytest -q`: 241 passed, 4 skipped; Ruff and compileall PASS |
+
 ## 2026-07-13 数据库模型、Alembic Head 与生产代码访问一致性修复
 
 | ID | Acceptance item | Result | Evidence |

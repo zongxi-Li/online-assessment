@@ -85,6 +85,12 @@ def _candidate_content_hash(payload: dict[str, Any]) -> str:
         "knowledge_point_ids": [str(item) for item in payload.get("knowledgePointIds") or payload.get("knowledge_point_ids") or []],
         "source_evidence": payload.get("sourceEvidence") or payload.get("source_evidence") or [],
     }
+    generation_mode = payload.get("generationMode") or payload.get("generation_mode")
+    required_selection_count = payload.get("requiredSelectionCount") or payload.get("required_selection_count")
+    if generation_mode is not None:
+        canonical["generation_mode"] = generation_mode
+    if required_selection_count is not None:
+        canonical["required_selection_count"] = required_selection_count
     text = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -1690,6 +1696,8 @@ def candidate_to_payload(candidate: GeneratedQuestionCandidate) -> dict[str, Any
         "stem": candidate.stem,
         "options": _json_loads(candidate.options, []),
         "correct_answers": _json_loads(candidate.correct_answers, []),
+        "generation_mode": candidate.generation_mode,
+        "required_selection_count": candidate.required_selection_count,
         "knowledge_point_ids": _json_loads(candidate.knowledge_point_ids, []),
         "source_evidence": _json_loads(candidate.source_evidence, []),
     }

@@ -75,7 +75,7 @@ def canonical_candidate_payload(candidate_or_payload: GeneratedQuestionCandidate
         payload = candidate_to_payload(candidate_or_payload)
     else:
         payload = dict(candidate_or_payload)
-    return {
+    canonical = {
         "question_type": payload.get("question_type") or payload.get("questionType"),
         "stem": str(payload.get("stem") or "").strip(),
         "options": [
@@ -91,6 +91,13 @@ def canonical_candidate_payload(candidate_or_payload: GeneratedQuestionCandidate
         "knowledge_point_ids": [str(item) for item in payload.get("knowledge_point_ids") or payload.get("knowledgePointIds") or []],
         "source_evidence": payload.get("source_evidence") or payload.get("sourceEvidence") or [],
     }
+    generation_mode = payload.get("generation_mode") or payload.get("generationMode")
+    required_selection_count = payload.get("required_selection_count") or payload.get("requiredSelectionCount")
+    if generation_mode is not None:
+        canonical["generation_mode"] = generation_mode
+    if required_selection_count is not None:
+        canonical["required_selection_count"] = required_selection_count
+    return canonical
 
 
 def compute_candidate_content_hash(candidate_or_payload: GeneratedQuestionCandidate | dict[str, Any]) -> str:
@@ -108,14 +115,18 @@ def ensure_candidate_hash(candidate: GeneratedQuestionCandidate) -> str:
 
 def candidate_out(candidate: GeneratedQuestionCandidate) -> dict[str, Any]:
     data = candidate.__dict__
+    options = json_loads(candidate.options, [])
     return {
         "id": candidate.id,
         "generation_task_id": candidate.generation_task_id,
         "source_document_id": candidate.source_document_id,
         "question_type": candidate.question_type,
         "stem": candidate.stem,
-        "options": json_loads(candidate.options, []),
+        "options": options,
         "correct_answers": json_loads(candidate.correct_answers, []),
+        "generation_mode": candidate.generation_mode,
+        "option_count": len(options),
+        "required_selection_count": candidate.required_selection_count,
         "status": candidate.status,
         "validation_status": candidate.validation_status,
         "validation_result": json_loads(candidate.validation_result, {}),
@@ -608,6 +619,10 @@ class CandidateReviewService:
             candidate.options = json_dumps(data["options"])
         if "correct_answers" in data:
             candidate.correct_answers = json_dumps(data["correct_answers"])
+        if "generation_mode" in data:
+            candidate.generation_mode = data["generation_mode"]
+        if "required_selection_count" in data:
+            candidate.required_selection_count = data["required_selection_count"]
         if "knowledge_point_ids" in data:
             await self._ensure_points(db, task, data["knowledge_point_ids"])
             candidate.knowledge_point_ids = json_dumps(data["knowledge_point_ids"])
@@ -894,6 +909,7 @@ class CandidatePublishService:
                 analysis=None,
                 difficulty=(task.difficulty_min + task.difficulty_max) / 2 if task else 0.5,
                 score=1.0,
+                required_selection_count=candidate.required_selection_count,
                 status="published",
                 source="DOCUMENT_AI",
                 source_task_id=task.id,
@@ -921,6 +937,7 @@ class CandidatePublishService:
                 analysis=None,
                 difficulty=question.difficulty,
                 score=question.score,
+                required_selection_count=candidate.required_selection_count,
                 created_by_model="document-ai",
                 prompt_version=candidate.generation_prompt_version,
                 source_quote=question.source_quote,

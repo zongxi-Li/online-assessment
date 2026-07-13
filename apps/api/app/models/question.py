@@ -48,6 +48,7 @@ class Question(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
     generation_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_ai_generated: Mapped[bool] = mapped_column(Boolean, default=False)
     manually_modified: Mapped[bool] = mapped_column(Boolean, default=False)
+    required_selection_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     knowledge_point_ids: Mapped[str] = mapped_column(Text, default="[]")  # JSON
     tags: Mapped[str] = mapped_column(Text, default="[]")  # JSON
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -73,6 +74,7 @@ class QuestionVersion(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, 
     difficulty: Mapped[float] = mapped_column(Float, default=0.5)
     cognitive_level: Mapped[str | None] = mapped_column(String(50), nullable=True)
     score: Mapped[float] = mapped_column(Float, default=1.0)
+    required_selection_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     change_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     prompt_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -155,6 +157,8 @@ class GeneratedQuestionCandidate(TimestampMixin, TenantMixin, AuditMixin, SoftDe
     stem: Mapped[str] = mapped_column(Text, nullable=False)
     options: Mapped[str] = mapped_column(Text, default="[]")
     correct_answers: Mapped[str] = mapped_column(Text, default="[]")
+    generation_mode: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    required_selection_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="DRAFT")
     # DRAFT / VALIDATING / PENDING_REVIEW / APPROVED / REJECTED / FAILED / PUBLISHED
     validation_status: Mapped[str] = mapped_column(String(30), default="PENDING")

@@ -1,5 +1,24 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-13 文本二选一 / 四选二生成 Phase 1
+- Status: COMPLETED
+- Migration: `apps/api/alembic/versions/0030_text_generation_modes.py`.
+- Scope:
+  - 新增文本生成模式领域枚举与唯一映射：`TEXT_BINARY_SINGLE` 和 `TEXT_FOUR_CHOOSE_TWO`。
+  - `generated_question_candidates` 增加 nullable `generation_mode` 与 `required_selection_count`，历史候选题不回填、不按 `option_count` 猜测模式。
+  - `questions` 与 `question_versions` 增加 nullable `required_selection_count`，为正式题版本快照承载四选二规则做准备。
+  - 候选题生成请求新增 `generation_mode`；显式 mode 与 `question_types` / `option_count` 冲突时返回 422；无 mode 仅兼容旧四选一。
+  - 候选题响应增加 `generation_mode`、`option_count`、`required_selection_count`；继续复用 `correct_answers`、`options[].correct`、`answer.selected_keys` 与 `question_options.is_correct`。
+  - Phase 1 不修改 Prompt、管理端、小程序、判分或导出；显式新模式到达服务层后返回 Phase 2 接入提示，不调用模型生成。
+- Verification:
+  - `python -m compileall apps/api/app apps/api/tests`: PASS.
+  - `cd apps/api; ruff check app tests/test_text_generation_modes_phase1.py tests/test_generate_from_knowledge_blocks.py`: PASS.
+  - `pytest tests/test_text_generation_modes_phase1.py tests/test_generate_from_knowledge_blocks.py::test_generate_from_knowledge_blocks_writes_only_candidates tests/test_generate_from_knowledge_blocks.py::test_generate_from_knowledge_blocks_requires_confirmed_and_four_options -q`: PASS, 22 passed.
+  - Related publish/old API regression: PASS, 14 passed.
+  - `alembic heads; alembic current; alembic upgrade head; alembic current`: PASS, `0029 -> 0030`.
+  - `cd apps/api; pytest -q`: PASS, 241 passed, 4 skipped.
+- Known issues: no new open issue.
+
 ## 2026-07-13 数据库模型、Alembic Head 与生产代码访问一致性修复
 - Status: COMPLETED
 - Migration: none; 未修改历史 Alembic，未新增 drop 迁移。

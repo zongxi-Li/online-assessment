@@ -708,6 +708,7 @@ async def edit_paper_question(
         analysis=question.analysis,
         difficulty=question.difficulty,
         score=question.score,
+        required_selection_count=question.required_selection_count,
         change_note="试卷编辑器手工修改",
         source_document_id=question.source_document_id,
         source_document_version_id=question.source_document_version_id,

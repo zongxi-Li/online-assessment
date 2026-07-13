@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.text_generation_modes import resolve_required_selection_count
 from app.models.question import Question, QuestionVersion
 
 
@@ -29,6 +30,9 @@ def question_snapshot(question: Question, version: QuestionVersion, options: lis
         "analysis": question.analysis,
         "difficulty": question.difficulty,
         "score": question.score,
+        "required_selection_count": resolve_required_selection_count(
+            question.question_type, question.required_selection_count
+        ),
         "source_document_id": question.source_document_id,
         "source_document_version_id": question.source_document_version_id,
         "source_page": question.source_page,

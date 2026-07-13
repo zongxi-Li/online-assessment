@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.gateway import gateway
+from app.core.text_generation_modes import resolve_required_selection_count
 from app.models.content import KnowledgePoint
 from app.models.question import Question, QuestionGenerationTask, QuestionVersion
 
@@ -50,6 +51,9 @@ async def build_question_snapshot(db: AsyncSession, question: Question) -> dict[
         "answer": question.answer,
         "analysis": question.analysis,
         "difficulty": question.difficulty,
+        "required_selection_count": resolve_required_selection_count(
+            question.question_type, question.required_selection_count
+        ),
     }
 
 

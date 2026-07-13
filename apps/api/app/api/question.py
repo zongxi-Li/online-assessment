@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,11 @@ from app.core.deps import (
     ensure_workshop_access,
     require_admin_role,
     require_permission,
+)
+from app.core.text_generation_modes import (
+    get_text_generation_mode_spec,
+    normalize_text_generation_mode,
+    resolve_required_selection_count,
 )
 from app.database import get_db
 from app.models.document_knowledge import DocumentKnowledgePoint, SourceDocument
@@ -104,21 +109,43 @@ class KnowledgeBlockCandidateGenerationRequest(BaseModel):
     knowledge_block_ids: list[str] = Field(min_length=1)
     question_types: list[str] = Field(default_factory=lambda: ["single_choice"])
     option_count: int = 4
+    generation_mode: str | None = None
     max_candidates: int = Field(default=20, ge=1, le=100)
 
     @field_validator("option_count")
     @classmethod
     def validate_option_count(cls, value: int) -> int:
-        if value != 4:
-            raise ValueError("旧二选一生成链路已清理，option_count 仅支持 4")
+        if value not in {2, 4}:
+            raise ValueError("option_count 仅支持 2 或 4，且 2 必须显式使用 TEXT_BINARY_SINGLE")
         return value
 
     @field_validator("question_types")
     @classmethod
     def validate_question_types(cls, value: list[str]) -> list[str]:
-        if not value or any(item != "single_choice" for item in value):
-            raise ValueError("知识块候选题当前仅支持 single_choice")
+        if not value or any(item not in {"single_choice", "multiple_choice"} for item in value):
+            raise ValueError("知识块候选题当前仅支持 single_choice 或 multiple_choice")
         return value
+
+
+    @model_validator(mode="after")
+    def validate_generation_mode_compatibility(self):
+        normalized = normalize_text_generation_mode(self.generation_mode)
+        fields_set = self.model_fields_set
+        if normalized is not None:
+            spec = get_text_generation_mode_spec(normalized)
+            if "option_count" in fields_set and self.option_count != spec.option_count:
+                raise ValueError("option_count 与 generation_mode 不一致")
+            if "question_types" in fields_set and self.question_types != [spec.question_type]:
+                raise ValueError("question_types 与 generation_mode 不一致")
+            self.generation_mode = spec.generation_mode
+            self.question_types = [spec.question_type]
+            self.option_count = spec.option_count
+            return self
+        if self.option_count != 4:
+            raise ValueError("旧二选一生成链路已清理，option_count=2 必须显式使用 TEXT_BINARY_SINGLE")
+        if self.question_types != ["single_choice"]:
+            raise ValueError("generation_mode 缺失时仅兼容 single_choice 四选一请求")
+        return self
 
 
 class ImageKnowledgeCandidateGenerationRequest(BaseModel):
@@ -141,6 +168,8 @@ class CandidateEditRequest(BaseModel):
     stem: str | None = None
     options: list[dict] | None = None
     correct_answers: list[str] | None = None
+    generation_mode: str | None = None
+    required_selection_count: int | None = Field(default=None, ge=1)
     knowledge_point_ids: list[str] | None = None
     source_evidence: list[dict] | None = None
 
@@ -174,6 +203,7 @@ class BatchRejectRequest(BaseModel):
 async def question_to_out(db: AsyncSession, q: Question) -> dict:
     d = QuestionOut.model_validate(q).model_dump()
     d["status"] = q.status.lower()
+    d["required_selection_count"] = resolve_required_selection_count(q.question_type, q.required_selection_count)
     d["knowledge_point_ids"] = parse_json_value(q.knowledge_point_ids, [])
     d["tags"] = parse_json_value(q.tags, [])
     d["options"] = await get_question_options(db, q)
@@ -290,6 +320,7 @@ async def create_question(
         difficulty=data.difficulty,
         cognitive_level=data.cognitive_level,
         score=data.score,
+        required_selection_count=data.required_selection_count,
         knowledge_point_ids=json.dumps(data.knowledge_point_ids),
         tags=json.dumps(data.tags),
         source="MANUAL",
@@ -311,6 +342,7 @@ async def create_question(
         difficulty=data.difficulty,
         cognitive_level=data.cognitive_level,
         score=data.score,
+        required_selection_count=data.required_selection_count,
     )
     db.add(version)
     await db.flush()
@@ -368,6 +400,9 @@ async def update_question(
         difficulty=data.difficulty if data.difficulty is not None else q.difficulty,
         cognitive_level=data.cognitive_level or q.cognitive_level,
         score=data.score if data.score is not None else q.score,
+        required_selection_count=(
+            data.required_selection_count if data.required_selection_count is not None else q.required_selection_count
+        ),
     )
     db.add(new_version)
     # 更新题目
@@ -385,6 +420,8 @@ async def update_question(
         q.cognitive_level = data.cognitive_level
     if data.score is not None:
         q.score = data.score
+    if data.required_selection_count is not None:
+        q.required_selection_count = data.required_selection_count
     if data.knowledge_point_ids is not None:
         q.knowledge_point_ids = json.dumps(data.knowledge_point_ids)
     if data.tags is not None:
@@ -794,6 +831,7 @@ async def generate_generation_task_candidates_from_knowledge_blocks(
         knowledge_block_ids=payload.knowledge_block_ids,
         question_types=payload.question_types,
         option_count=payload.option_count,
+        generation_mode=payload.generation_mode,
         max_candidates=payload.max_candidates,
     )
     after_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
@@ -908,6 +946,8 @@ async def create_generation_task_candidate(
         stem=data.stem,
         options=json.dumps(data.options, ensure_ascii=False),
         correct_answers=json.dumps(data.correct_answers, ensure_ascii=False),
+        generation_mode=data.generation_mode,
+        required_selection_count=data.required_selection_count,
         status="DRAFT",
         validation_status="PENDING",
         validation_result=json.dumps(

@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.text_generation_modes import get_text_generation_mode_spec
 from app.models.document_knowledge import DocumentKnowledgeBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
 from app.services.model_providers.base import GeneratedQuestionDraft, ProviderResponseError
@@ -292,7 +293,15 @@ class KnowledgeBlockCandidateGenerationService:
         question_types: list[str],
         option_count: int,
         max_candidates: int,
+        generation_mode: str | None = None,
     ) -> list[GeneratedQuestionCandidate]:
+        if generation_mode is not None:
+            spec = get_text_generation_mode_spec(generation_mode)
+            if option_count != spec.option_count:
+                raise HTTPException(status_code=422, detail="option_count 与 generation_mode 不一致")
+            if question_types != [spec.question_type]:
+                raise HTTPException(status_code=422, detail="question_types 与 generation_mode 不一致")
+            raise HTTPException(status_code=501, detail=f"{spec.generation_mode} 生成将在 Phase 2 接入模型生成")
         if option_count != 4:
             raise HTTPException(status_code=422, detail="旧二选一生成链路已清理，option_count 仅支持 4")
         if any(item != "single_choice" for item in question_types):
