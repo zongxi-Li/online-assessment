@@ -157,7 +157,6 @@ export const uploadTrainingDocument = (data) => request.post('/training-document
   headers: { 'Content-Type': 'multipart/form-data' },
   timeout: 120000,
 })
-export const generateFromDocuments = (data) => request.post('/ai/questions/generate-from-documents', data, { timeout: 180000 })
 export const getDocumentPagePreview = (id, pageNumber) => request.get(`/admin/documents/${id}/pages/${pageNumber}/preview`)
 
 // 试卷版本
@@ -173,9 +172,6 @@ export const deletePaperQuestion = (versionId, itemId) => request.delete(`/paper
 export const submitPaperReview = (id) => request.post(`/paper-versions/${id}/submit-review`)
 export const publishPaperVersion = (id) => request.post(`/paper-versions/${id}/publish`)
 export const copyPaperVersion = (id, data = {}) => request.post(`/paper-versions/${id}/copy`, data)
-export const regeneratePaperQuestion = (versionId, itemId, data) => request.post(`/paper-versions/${versionId}/questions/${itemId}/regenerate`, data, { timeout: 120000 })
-export const regeneratePaperType = (versionId, type, data) => request.post(`/paper-versions/${versionId}/question-types/${type}/regenerate`, data, { timeout: 180000 })
-export const regeneratePaper = (versionId, data) => request.post(`/paper-versions/${versionId}/regenerate`, data, { timeout: 180000 })
 
 // 考试任务与统计
 export const listExamTasks = () => request.get('/exam-tasks')

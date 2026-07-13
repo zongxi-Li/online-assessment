@@ -10,12 +10,6 @@
         <el-button v-if="userStore.hasPermission('paper.export')" :icon="Download" :loading="exporting" @click="exportWord">
           导出完整试卷
         </el-button>
-        <el-button v-if="editable && userStore.hasPermission('question.generate')" :icon="Refresh" @click="regenerateType">
-          重新生成本题型
-        </el-button>
-        <el-button v-if="editable && userStore.hasPermission('question.generate')" :icon="RefreshRight" @click="regenerateAll">
-          重新生成整卷
-        </el-button>
         <el-button v-if="editable" :icon="Plus" @click="openAddQuestionsDialog">
           从题库添加
         </el-button>
@@ -102,7 +96,6 @@
         </el-form>
         <div v-if="editable" class="danger-actions">
           <el-button type="danger" plain :icon="Delete" @click="remove">从试卷删除</el-button>
-          <el-button v-if="userStore.hasPermission('question.generate')" :icon="Refresh" @click="regenerateOne">重新生成本题</el-button>
         </div>
       </section>
 
@@ -188,7 +181,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ArrowLeft, Check, Delete, Download, Plus, Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
+import { ArrowLeft, Check, Delete, Download, Plus, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import { useUserStore } from '@/stores/user'
@@ -199,9 +192,6 @@ import {
   addPaperQuestions,
   listQuestions,
   listTrainingDocuments,
-  regeneratePaper,
-  regeneratePaperQuestion,
-  regeneratePaperType,
   updatePaperQuestion,
   updatePaperVersion,
 } from '@/api'
@@ -401,29 +391,6 @@ async function remove() {
   await deletePaperQuestion(paper.id, selected.value.id)
   ElMessage.success('已删除')
   await load()
-}
-
-async function regenerateOne() {
-  const overwrite = selected.value.manually_modified
-    ? await ElMessageBox.confirm('此题有手工修改，重新生成将覆盖当前内容。', '覆盖确认', { type: 'warning' }).then(() => true)
-    : false
-  await regeneratePaperQuestion(paper.id, selected.value.id, { preserve_manual_changes: !overwrite })
-  ElMessage.success('单题已重新生成')
-  await load(selected.value.id)
-}
-
-async function regenerateType() {
-  const sectionKey = selected.value.section_name || selected.value.snapshot.question_type
-  await regeneratePaperType(paper.id, sectionKey, { preserve_manual_changes: true })
-  ElMessage.success('该题型已重新生成，手工修改题已跳过')
-  await load(selected.value.id)
-}
-
-async function regenerateAll() {
-  await ElMessageBox.confirm('整卷重新生成将跳过手工修改题，是否继续？', '整卷重生', { type: 'warning' })
-  await regeneratePaper(paper.id, { preserve_manual_changes: true })
-  ElMessage.success('整卷重新生成完成')
-  await load(selected.value.id)
 }
 
 async function exportWord() {
