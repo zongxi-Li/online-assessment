@@ -898,7 +898,7 @@ function textQuestionTargetForBlock(block) {
 const coveredTextCandidateCounts = computed(() => {
   const counts = new Map()
   const generationMode = String(textGenerationForm.generationMode || '')
-  for (const row of effectiveCandidateRows.value) {
+  for (const row of candidates.value) {
     if (!isImageToTextCandidate(row) && isUsableCandidate(row)) {
       if (generationMode && row.generation_mode !== generationMode) continue
       candidateKnowledgeBlockIds(row).forEach(id => counts.set(id, (counts.get(id) || 0) + 1))
@@ -1311,7 +1311,7 @@ function candidateIdentityKey(row) {
     const variant = metadata.imageQuestionVariant || metadata.image_question_variant
     return 'image:' + (unitKey || (referenceId || 'unknown') + ':' + (variant || blockKey || row.id))
   }
-  return `text:${blockKey || row.id}`
+  return `text:${row.id || row.content_hash || row.contentHash || blockKey}`
 }
 
 function candidateImagePreview(row) {
