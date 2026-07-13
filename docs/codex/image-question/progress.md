@@ -1,5 +1,22 @@
 # AI 图片题系统任务进度
 
+## 2026-07-13 V2 审核工作台四步骤视觉与交互重构
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 将顶部四张等权统计卡收拢为“建议下一步 + 任务资料/知识块/候选题”任务概览带，减少重复信息并突出当前决策。
+  - 将机器解析、人工确认、题目审核、试卷预览重构为可点击的四步骤流程轨道，补充步骤说明、完成态、当前态和关键数量；内部继续复用同一个 `activeStage` 与 `el-tabs` 状态容器，仅隐藏重复页签头。
+  - 四个阶段分别增加标题、职责说明和当前数量，工具栏、生成面板、表格和表单扩大间距与字号，候选题题干/选项支持更易读的多行展示。
+  - 任务资料与 PDF 原图改为可折叠资源栏；仅新增本地 UI 状态 `resourcePanelCollapsed`，上传、关联、提取、解析、确认、生成、审核、入库和组卷事件处理函数均未修改。
+  - 桌面端维持双栏审核效率；移动端使用可横向浏览的步骤轨道，机器解析预览与结果表格改为上下排列，资料栏折叠后仍保留重新展开入口。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS, 1823 modules transformed；仅保留既有 Rollup PURE annotation 与 chunk size warnings。
+  - `docker compose build admin-web`; `docker compose up -d --no-deps admin-web`: PASS.
+  - Headless Edge browser smoke against `http://localhost:5173/generation-review`: PASS；四步骤依次激活为机器解析/人工确认/题目审核/试卷预览，active step 始终为 1，重复 tab header 为 0，资料栏折叠成功。
+  - 1920x1080 与 390x844 浏览器检查：PASS；两种视口 `documentWidth == viewportWidth`，无页面级横向溢出；移动端流程轨道使用内部横向滚动；运行时错误为空。
+  - Backend tests: not rerun；本次未修改 API、数据模型、业务状态、请求参数或后端代码。
+- Known issues: no new open issue.
+
 ## 2026-07-13 图片二选一 / 四选二候选题生成增量
 - Status: COMPLETED
 - Migration: none; 复用 `0030_text_generation_modes.py` 已增加的 `generated_question_candidates.generation_mode`、`required_selection_count`，正式题继续复用 `questions.required_selection_count` 与 `question_versions.required_selection_count`。

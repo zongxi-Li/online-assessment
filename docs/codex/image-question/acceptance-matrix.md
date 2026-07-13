@@ -1,5 +1,17 @@
 # AI 图片题系统验收矩阵
 
+## 2026-07-13 V2 审核工作台四步骤视觉与交互重构
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| WB-REDESIGN-01 | 顶部概览突出建议下一步，资料/知识块/候选题统计不再以四张等权卡片挤占空间 | PASS | `ReviewWorkbench.vue` 使用 `overview-band`；1920x1080 Edge 截图复核通过 |
+| WB-REDESIGN-02 | 四步骤具备清晰的序号、说明、数量、完成态、当前态和键盘焦点反馈 | PASS | Headless Edge 依次点击四步，激活结果为机器解析/人工确认/题目审核/试卷预览，任意时刻 active step=1 |
+| WB-REDESIGN-03 | 原有页签状态和业务事件保持复用，不新增平行业务链路 | PASS | 外部步骤继续写入原 `activeStage`；`el-tabs` 仅隐藏 header；上传、解析、确认、生成、审核、入库和组卷函数未修改 |
+| WB-REDESIGN-04 | 资料栏可折叠且可恢复，主操作区获得更多宽度 | PASS | Edge smoke `resource-collapsed=true`；折叠按钮保留 title 与键盘按钮语义 |
+| WB-REDESIGN-05 | 四个阶段的信息层级、工具栏、表格和生成面板可读性提升 | PASS | 阶段独立标题/说明/数量；工具栏 64px 最小高度；主表格行高 62px；候选题内容最多两行展示 |
+| WB-REDESIGN-06 | 桌面和移动端无页面级横向溢出 | PASS | 1920x1080: documentWidth=1920；390x844: documentWidth=390；移动端流程轨道内部 scrollWidth=880/clientWidth=364 |
+| WB-REDESIGN-07 | 构建、容器和真实浏览器检查通过 | PASS | admin build PASS；admin-web 重建 PASS；API healthy；浏览器运行时错误为空 |
+
 ## 2026-07-13 图片二选一 / 四选二候选题生成增量
 
 | ID | Acceptance item | Result | Evidence |
