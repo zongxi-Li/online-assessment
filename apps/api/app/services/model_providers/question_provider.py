@@ -233,15 +233,15 @@ class MockQuestionGenerationProvider:
             if mode_spec.option_count == 2:
                 options = [
                     {"key": "A", "text": correct},
-                    {"key": "B", "text": f"{_compact(block.inspection_object, 'the item')} is released without recheck"},
+                    {"key": "B", "text": f"{_compact(block.inspection_object, '检验对象')}未复检即可放行"},
                 ]
             elif mode_spec.correct_answer_count == 2:
                 second_correct = _answer_label(clauses[(index + 1) % len(clauses)])
                 options = [
                     {"key": "A", "text": correct},
-                    {"key": "B", "text": "release abnormal items without recording"},
+                    {"key": "B", "text": "异常项目无需记录即可放行"},
                     {"key": "C", "text": second_correct},
-                    {"key": "D", "text": "inspect by experience when the standard is unclear"},
+                    {"key": "D", "text": "标准不清时可凭经验检验"},
                 ]
                 correct_keys = ["A", "C"]
             questions.append(
@@ -397,6 +397,8 @@ class DeepSeekQuestionGenerationProvider:
             mode_prefix
             + "Generate text candidate questions from CONFIRMED knowledge blocks only.\n"
             "Do not read or infer from the original PDF. Use only the provided knowledge block JSON.\n"
+            "Output question_text, options, and explanation in Simplified Chinese. Keep brand names, model codes, "
+            "units, and technical abbreviations unchanged when needed, but do not translate the whole question into English.\n"
             "Write every question as a standalone exam question. Never mention knowledge blocks, source materials, "
             "provided information, or phrases such as '根据知识块' in question_text.\n"
             f"Return exactly {expected_count} questions. Every question must use exactly one of the provided knowledge block IDs.\n"

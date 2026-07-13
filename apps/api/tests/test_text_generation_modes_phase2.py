@@ -226,6 +226,49 @@ def test_four_choose_two_hard_validator_accepts_valid_candidate():
     assert result["passed"] is True
 
 
+def test_hard_validator_rejects_english_output_for_chinese_source():
+    block = SimpleNamespace(
+        id="kb-1",
+        status="CONFIRMED",
+        standard="拉链开关顺畅；拉头方向正确",
+        source_text="拉链开关顺畅；拉头方向正确",
+    )
+    payload = _candidate_payload(
+        question_type="multiple_choice",
+        option_count=4,
+        correct_keys=["A", "C"],
+        evidence_text=block.source_text,
+    )
+    result = validate_text_candidate(payload, get_text_generation_mode_spec("TEXT_FOUR_CHOOSE_TWO"), [block])
+    assert result["passed"] is False
+    assert "LANGUAGE_MISMATCH" in {item["code"] for item in result["issues"]}
+
+
+def test_hard_validator_allows_chinese_output_with_latin_abbreviations():
+    block = SimpleNamespace(
+        id="kb-1",
+        status="CONFIRMED",
+        standard="QC岗位视力≥1.0；冷白荧灯光照度800-1200Lux；LOGO不脱落",
+        source_text="QC岗位视力≥1.0；冷白荧灯光照度800-1200Lux；LOGO不脱落",
+    )
+    payload = _candidate_payload(
+        question_type="multiple_choice",
+        option_count=4,
+        correct_keys=["A", "C"],
+        evidence_text=block.source_text,
+    )
+    payload["stem"] = "以下哪些符合QC岗位和LOGO检验要求？"
+    payload["options"] = [
+        {"key": "A", "content": "QC岗位视力应≥1.0", "correct": True, "knowledgeBlockId": "kb-1"},
+        {"key": "B", "content": "异常项目无需记录即可放行", "correct": False, "knowledgeBlockId": "kb-1"},
+        {"key": "C", "content": "LOGO应不脱落", "correct": True, "knowledgeBlockId": "kb-1"},
+        {"key": "D", "content": "标准不清时可凭经验检验", "correct": False, "knowledgeBlockId": "kb-1"},
+    ]
+    result = validate_text_candidate(payload, get_text_generation_mode_spec("TEXT_FOUR_CHOOSE_TWO"), [block])
+    assert result["passed"] is True
+    assert "LANGUAGE_MISMATCH" not in {item["code"] for item in result["issues"]}
+
+
 @pytest.mark.parametrize(
     "mutator, expected_code",
     [

@@ -45,6 +45,8 @@ NEGATION_TOKENS = (
     "mustnot",
 )
 AUXILIARY_TOKENS = ("does", "do", "is", "are", "be")
+CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+LATIN_RE = re.compile(r"[A-Za-z]")
 
 
 def issue(code: str, field: str, reason: str, *, severity: str = "error", repairable: bool = True) -> dict[str, Any]:
@@ -101,6 +103,7 @@ class TextCandidateHardValidator:
         required_selection_count = payload.get("requiredSelectionCount") or payload.get("required_selection_count")
         if required_selection_count is not None and int(required_selection_count) != self.mode_spec.required_selection_count:
             issues.append(issue("REQUIRED_SELECTION_COUNT_INVALID", "requiredSelectionCount", "required selection count does not match mode", repairable=False))
+        issues.extend(self._validate_language(stem, option_texts, payload))
 
         seen_texts: set[str] = set()
         normalized_texts: list[str] = []
@@ -131,6 +134,47 @@ class TextCandidateHardValidator:
         elif self.mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO":
             issues.extend(self._validate_four_choose_two(payload, options, correct_keys))
         return issues
+
+    def _validate_language(self, stem: str, option_texts: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:
+        if not self._source_requires_chinese_output():
+            return []
+        generated_text = "\n".join(
+            [
+                stem,
+                *option_texts,
+                str(payload.get("explanation") or payload.get("analysis") or ""),
+            ]
+        )
+        if self._is_english_dominant(generated_text):
+            return [
+                issue(
+                    "LANGUAGE_MISMATCH",
+                    "stem/options",
+                    "Chinese source knowledge requires Simplified Chinese question and option text",
+                )
+            ]
+        return []
+
+    def _source_requires_chinese_output(self) -> bool:
+        source_text = "\n".join(
+            str(
+                getattr(block, "standard", None)
+                or getattr(block, "acceptance_criteria", None)
+                or getattr(block, "source_text", None)
+                or ""
+            )
+            for block in self.blocks
+        )
+        return len(CJK_RE.findall(source_text)) >= 4
+
+    def _is_english_dominant(self, text: str) -> bool:
+        cjk_count = len(CJK_RE.findall(text))
+        latin_count = len(LATIN_RE.findall(text))
+        if latin_count < 12:
+            return False
+        if cjk_count < 4:
+            return True
+        return latin_count >= cjk_count * 3
 
     def _question_type(self, payload: dict[str, Any]) -> str:
         raw = str(payload.get("questionType") or payload.get("question_type") or "").strip().lower()

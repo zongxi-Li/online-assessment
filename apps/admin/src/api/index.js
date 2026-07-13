@@ -39,9 +39,11 @@ export const approveQuestionGenerationTaskCandidate = (taskId, candidateId, data
 export const rejectQuestionGenerationTaskCandidateReview = (taskId, candidateId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/reject`, data)
 export const regenerateQuestionGenerationTaskCandidate = (taskId, candidateId, data = {}) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/regenerate`, data, { timeout: 180000 })
 export const publishQuestionGenerationTaskCandidate = (taskId, candidateId) => request.post(`/question-generation-tasks/${taskId}/candidates/${candidateId}/publish`, {})
+export const deleteQuestionGenerationTaskCandidate = (taskId, candidateId) => request.delete(`/question-generation-tasks/${taskId}/candidates/${candidateId}`)
 export const batchApproveQuestionGenerationTaskCandidates = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/batch-approve`, data)
 export const batchRejectQuestionGenerationTaskCandidates = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/batch-reject`, data)
 export const batchPublishQuestionGenerationTaskCandidates = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/batch-publish`, data)
+export const batchDeleteQuestionGenerationTaskCandidates = (taskId, data) => request.post(`/question-generation-tasks/${taskId}/candidates/batch-delete`, data)
 export const getQuestionDocumentAiSource = (id) => request.get(`/questions/${id}/document-ai-source`)
 export const getQuestionSourceTraces = (id) => request.get(`/questions/${id}/source-traces`)
 export const uploadQuestionGenerationTaskDocument = (id, data) => request.post(`/question-generation-tasks/${id}/documents`, data, {

@@ -213,6 +213,40 @@ async def test_binary_candidate_edit_save_succeeds(auth_client):
 
 
 @pytest.mark.asyncio
+async def test_candidate_delete_soft_deletes_unpublished_candidate(auth_client):
+    task, _, candidate = await _generate_text_candidate(
+        auth_client,
+        "TEXT_BINARY_SINGLE",
+        standard="zipper opens smoothly",
+    )
+    deleted = await auth_client.delete(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["data"]["deleted"] is True
+
+    listed = await auth_client.get(f"/api/question-generation-tasks/{task['id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    assert all(item["id"] != candidate["id"] for item in listed.json()["data"]["items"])
+
+    async with async_session_factory() as session:
+        row = await session.get(GeneratedQuestionCandidate, candidate["id"])
+        assert row.deleted_at is not None
+
+
+@pytest.mark.asyncio
+async def test_candidate_delete_rejects_published_candidate(auth_client):
+    task, _, candidate = await _generate_text_candidate(
+        auth_client,
+        "TEXT_BINARY_SINGLE",
+        standard="zipper opens smoothly",
+    )
+    await _publish_candidate(auth_client, task["id"], candidate["id"])
+
+    deleted = await auth_client.delete(f"/api/question-generation-tasks/{task['id']}/candidates/{candidate['id']}")
+    assert deleted.status_code == 409
+    assert "不能删除" in deleted.json()["detail"]
+
+
+@pytest.mark.asyncio
 async def test_binary_candidate_rejects_two_correct_answers(auth_client):
     task, block_id, candidate = await _generate_text_candidate(
         auth_client,

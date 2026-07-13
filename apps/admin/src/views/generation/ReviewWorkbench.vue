@@ -385,6 +385,9 @@
                   >
                     规范题干表述 {{ metaStemCandidateRows.length }}
                   </el-button>
+                  <el-button size="small" type="danger" plain :disabled="!deletableFilteredCandidateRows.length" @click="deleteAllFilteredCandidates">
+                    全部删除 {{ deletableFilteredCandidateRows.length || '' }}
+                  </el-button>
                 </div>
 
                 <div v-if="selectedCandidateRows.length" class="candidate-selection-bar">
@@ -397,6 +400,9 @@
                   </el-button>
                   <el-button size="small" type="warning" :disabled="!selectedRejectableCandidates.length" @click="openRejectDialog">
                     驳回 {{ selectedRejectableCandidates.length || '' }}
+                  </el-button>
+                  <el-button size="small" type="danger" :disabled="!selectedDeletableCandidates.length" @click="deleteSelectedCandidates">
+                    删除所选 {{ selectedDeletableCandidates.length || '' }}
                   </el-button>
                 </div>
               </div>
@@ -515,12 +521,13 @@
                 <el-table-column prop="validation_status" label="校验" width="92">
                   <template #default="{ row }"><el-tag :type="validationStatusTag(row.validation_status)" effect="plain">{{ validationStatusText(row.validation_status) }}</el-tag></template>
                 </el-table-column>
-                <el-table-column label="操作" width="220" fixed="right">
+                <el-table-column label="操作" width="260" fixed="right">
                   <template #default="{ row }">
                     <el-button link type="primary" :disabled="row.status === 'PUBLISHED'" @click="openEditCandidate(row)">编辑</el-button>
                     <el-button link type="primary" :disabled="row.validation_status !== 'FAILED'" @click="repairCandidate(row)">修复</el-button>
                     <el-button link type="success" :disabled="row.status !== 'PENDING_REVIEW' || row.validation_status !== 'PASSED'" @click="approveCandidate(row)">批准</el-button>
                     <el-button link type="primary" :disabled="row.status !== 'APPROVED'" @click="publishCandidate(row)">入库</el-button>
+                    <el-button link type="danger" :disabled="!isDeletableCandidate(row)" @click="deleteCandidate(row)">删除</el-button>
                   </template>
                 </el-table-column>
               </el-table>
@@ -722,6 +729,7 @@ import {
   attachExistingQuestionGenerationTaskDocument,
   batchApproveQuestionGenerationTaskCandidates,
   batchConfirmKnowledgeBlocks,
+  batchDeleteQuestionGenerationTaskCandidates,
   batchDisableKnowledgeBlocks,
   batchPublishQuestionGenerationTaskCandidates,
   batchRejectQuestionGenerationTaskCandidates,
@@ -729,6 +737,7 @@ import {
   cleanKnowledgeBlocks,
   confirmSourceDocumentImageKnowledgeBinding,
   createPaperVersion,
+  deleteQuestionGenerationTaskCandidate,
   editQuestionGenerationTaskCandidate,
   extractSourceDocumentImageAssets,
   generateImageCandidatesFromAssets,
@@ -1042,6 +1051,7 @@ const selectedApprovableCandidates = computed(() =>
 )
 const selectedPublishableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status === 'APPROVED'))
 const selectedRejectableCandidates = computed(() => selectedCandidateRows.value.filter(item => item.status !== 'PUBLISHED'))
+const selectedDeletableCandidates = computed(() => selectedCandidateRows.value.filter(isDeletableCandidate))
 const candidateGenerationBusy = computed(() =>
   generatingTextCandidates.value || generatingImageCandidates.value || reviewingImageBindings.value,
 )
@@ -1054,6 +1064,7 @@ const filteredCandidateRows = computed(() => effectiveCandidateRows.value.filter
   if (candidateStatusFilter.value === 'published' && row.status !== 'PUBLISHED') return false
   return true
 }))
+const deletableFilteredCandidateRows = computed(() => filteredCandidateRows.value.filter(isDeletableCandidate))
 const imageCandidateButtonText = computed(() => {
   if (pendingImageReferences.value.length) return '去确认图片绑定并生成'
   if (imageCandidateGenerationReferences.value.length) return '生成图片候选题'
@@ -1309,6 +1320,10 @@ function isImageToTextCandidate(row) {
     metadata.image_question_mode === 'IMAGE_TO_TEXT' ||
     imageEvidenceValue(row, 'imageQuestionMode') === 'IMAGE_TO_TEXT'
   )
+}
+
+function isDeletableCandidate(row) {
+  return row?.status !== 'PUBLISHED' && !(row?.published_question_id || row?.publishedQuestionId)
 }
 
 function candidateIdentityKey(row) {
@@ -2129,6 +2144,14 @@ async function publishCandidate(row) {
   await loadCandidates()
 }
 
+async function deleteCandidate(row) {
+  if (!isDeletableCandidate(row)) return
+  await ElMessageBox.confirm('确认删除这道候选题？删除后不会进入正式题库，已入库候选题不会被删除。', '删除候选题', { type: 'warning' })
+  await deleteQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
+  ElMessage.success('候选题已删除')
+  await loadCandidates()
+}
+
 function showBatchResult(action, data = {}) {
   const successCount = Number(data.successCount ?? data.success_count ?? 0)
   const failedCount = Number(data.failedCount ?? data.failed_count ?? 0)
@@ -2156,6 +2179,28 @@ async function publishSelectedCandidates() {
     candidateIds: selectedPublishableCandidates.value.map(item => item.id),
   })
   showBatchResult('正式入库', res.data)
+  await loadCandidates()
+}
+
+async function deleteSelectedCandidates() {
+  await ElMessageBox.confirm(`确认删除 ${selectedDeletableCandidates.value.length} 道所选候选题？已入库候选题不会被删除。`, '删除所选候选题', { type: 'warning' })
+  const res = await batchDeleteQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: selectedDeletableCandidates.value.map(item => item.id),
+  })
+  showBatchResult('批量删除', res.data)
+  await loadCandidates()
+}
+
+async function deleteAllFilteredCandidates() {
+  await ElMessageBox.confirm(
+    `确认删除当前筛选下 ${deletableFilteredCandidateRows.value.length} 道候选题？建议先用题型/状态筛选限定范围；已入库候选题不会被删除。`,
+    '全部删除当前筛选候选题',
+    { type: 'warning' },
+  )
+  const res = await batchDeleteQuestionGenerationTaskCandidates(selectedTask.value.id, {
+    candidateIds: deletableFilteredCandidateRows.value.map(item => item.id),
+  })
+  showBatchResult('全部删除', res.data)
   await loadCandidates()
 }
 

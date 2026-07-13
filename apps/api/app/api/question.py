@@ -1208,6 +1208,28 @@ async def reject_generation_task_candidate(
     return success(candidate_out(candidate))
 
 
+@router.delete("/question-generation-tasks/{task_id}/candidates/{candidate_id}")
+async def delete_generation_task_candidate(
+    task_id: str,
+    candidate_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+    if candidate.status == "PUBLISHED" or candidate.published_question_id:
+        raise HTTPException(status_code=409, detail="已入库候选题不能删除")
+    now = datetime.now(timezone.utc)
+    candidate.deleted_at = now
+    candidate.updated_at = now
+    candidate.updated_by = user.id
+    await recalculate_generation_task_counts(db, task.id)
+    add_audit_log(db, user, "delete_candidate", "generated_question_candidate", candidate.id)
+    await db.flush()
+    return success({"candidateId": candidate.id, "deleted": True})
+
+
 @router.post("/question-generation-tasks/{task_id}/candidates/{candidate_id}/regenerate")
 async def regenerate_generation_task_candidate(
     task_id: str,
@@ -1292,6 +1314,33 @@ async def batch_reject_generation_task_candidates(
 
     result = await batch_result(payload.candidateIds, handle)
     add_audit_log(db, user, "batch_reject", "question_generation_task", task.id, after=result)
+    return success(result)
+
+
+@router.post("/question-generation-tasks/{task_id}/candidates/batch-delete")
+async def batch_delete_generation_task_candidates(
+    task_id: str,
+    payload: BatchCandidateIdsRequest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.review"))],
+):
+    task = await get_scoped_generation_task(db, user, task_id)
+    now = datetime.now(timezone.utc)
+
+    async def handle(candidate_id: str):
+        candidate = await get_scoped_generation_task_candidate(db, user, task, candidate_id)
+        if candidate.status == "PUBLISHED" or candidate.published_question_id:
+            raise HTTPException(status_code=409, detail="已入库候选题不能删除")
+        candidate.deleted_at = now
+        candidate.updated_at = now
+        candidate.updated_by = user.id
+        await db.flush()
+        return {"candidateId": candidate.id, "deleted": True}
+
+    result = await batch_result(payload.candidateIds, handle)
+    await recalculate_generation_task_counts(db, task.id)
+    add_audit_log(db, user, "batch_delete", "question_generation_task", task.id, after=result)
     return success(result)
 
 
