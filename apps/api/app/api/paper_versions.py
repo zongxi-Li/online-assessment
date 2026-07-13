@@ -865,11 +865,10 @@ async def regenerate_single_question(
     version_id: str,
     paper_question_id: str,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
     data: Annotated[dict | None, Body()] = None,
 ):
-    _ = (version_id, paper_question_id, data, user, db)
+    _ = (version_id, paper_question_id, data, user)
     _legacy_paper_regeneration_disabled()
 
 
@@ -878,11 +877,10 @@ async def regenerate_question_type(
     version_id: str,
     question_type: str,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
     data: Annotated[dict | None, Body()] = None,
 ):
-    _ = (version_id, question_type, data, user, db)
+    _ = (version_id, question_type, data, user)
     _legacy_paper_regeneration_disabled()
 
 
@@ -890,9 +888,8 @@ async def regenerate_question_type(
 async def regenerate_whole_paper(
     version_id: str,
     user: CurrentUser,
-    db: Annotated[AsyncSession, Depends(get_db)],
     _: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
     data: Annotated[dict | None, Body()] = None,
 ):
-    _ = (version_id, data, user, db)
+    _ = (version_id, data, user)
     _legacy_paper_regeneration_disabled()
