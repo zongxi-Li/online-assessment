@@ -1,122 +1,56 @@
-"""考试与阅卷流程测试"""
-
-import json
+"""Legacy exam, paper, learning and grading entrypoint freeze tests."""
 
 import pytest
 
 
-async def _setup_exam(auth_client):
-    """创建完整考试环境"""
-    # 1. 创建题目
-    questions = []
-    for i in range(5):
-        resp = await auth_client.post(
-            "/api/questions",
-            json={
-                "question_type": "single_choice",
-                "stem": f"考试测试题 {i + 1}",
-                "options": [
-                    {"key": "A", "text": "正确选项"},
-                    {"key": "B", "text": "干扰项"},
-                ],
-                "answer": json.dumps({"selected_keys": ["A"]}),
-                "analysis": "分析",
-                "difficulty": 0.3,
-                "score": 2.0,
-            },
-        )
-        qid = resp.json()["data"]["id"]
-        await auth_client.post(f"/api/questions/{qid}/submit-review")
-        await auth_client.post(f"/api/questions/{qid}/approve", json={"decision": "approved", "comment": "ok"})
-        questions.append(qid)
-
-    # 2. 创建试卷蓝图
-    bp_resp = await auth_client.post(
-        "/api/paper-blueprints",
-        json={
-            "name": "测试蓝图",
-            "total_score": 10.0,
-            "duration_minutes": 60,
-            "config": {"sections": [{"name": "单选", "question_type": "single_choice", "count": 5, "score_per": 2}]},
-        },
-    )
-    bp_id = bp_resp.json()["data"]["id"]
-
-    # 3. 生成试卷
-    paper_resp = await auth_client.post(
-        "/api/papers/generate",
-        json={"blueprint_id": bp_id, "name": "测试试卷", "count": 1},
-    )
-    paper_id = paper_resp.json()["data"][0]["id"]
-
-    # 4. 创建考试
-    exam_resp = await auth_client.post(
-        "/api/exams",
-        json={
-            "paper_id": paper_id,
-            "name": "单元测试",
-            "duration_minutes": 60,
-            "passing_score": 60.0,
-            "is_timed": True,
-        },
-    )
-    exam_id = exam_resp.json()["data"]["id"]
-
-    # 5. 发布考试
-    await auth_client.post(f"/api/exams/{exam_id}/publish")
-
-    return exam_id, paper_id, questions
+async def _assert_tombstone(response, code: str):
+    assert response.status_code == 410, response.text
+    assert response.json()["detail"]["code"] == code
 
 
 @pytest.mark.asyncio
-async def test_create_exam(auth_client):
-    """创建考试"""
-    exam_id, _, _ = await _setup_exam(auth_client)
-    assert exam_id is not None
-
-
-@pytest.mark.asyncio
-async def test_admin_cannot_use_worker_exam_flow(auth_client):
-    """管理账号不能绕过下发关系代替工人答题。"""
-    exam_id, _, _ = await _setup_exam(auth_client)
-
-    assert (await auth_client.get("/api/me/exams")).status_code == 403
-    assert (await auth_client.post(f"/api/exams/{exam_id}/attempts")).status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_practice(auth_client):
-    """练习模式"""
-    # 创建题目
-    resp = await auth_client.post(
-        "/api/questions",
-        json={
-            "question_type": "single_choice",
-            "stem": "练习题",
-            "answer": json.dumps({"selected_keys": ["A"]}),
-            "analysis": "分析",
-            "difficulty": 0.3,
-        },
+async def test_legacy_paper_exam_learning_and_grading_routes_return_410(auth_client):
+    await _assert_tombstone(
+        await auth_client.post(
+            "/api/paper-blueprints",
+            json={"name": "旧蓝图", "total_score": 10, "duration_minutes": 30, "config": {}},
+        ),
+        "LEGACY_PAPER_FEATURE_DISABLED",
     )
-    qid = resp.json()["data"]["id"]
-    await auth_client.post(f"/api/questions/{qid}/submit-review")
-    await auth_client.post(f"/api/questions/{qid}/approve", json={"decision": "approved", "comment": "ok"})
-
-    # 获取练习题
-    resp = await auth_client.get("/api/me/practice/questions?count=1")
-    assert resp.status_code == 200
-    items = resp.json()["data"]
-    assert len(items) >= 1
-
-    # 提交练习
-    resp = await auth_client.post(
-        "/api/me/practice/submit",
-        json={
-            "question_id": items[0]["id"],
-            "answer": {"selected_keys": ["A"]},
-            "spent_seconds": 30,
-        },
+    await _assert_tombstone(await auth_client.get("/api/paper-blueprints"), "LEGACY_PAPER_FEATURE_DISABLED")
+    await _assert_tombstone(
+        await auth_client.post("/api/papers/generate", json={"blueprint_id": "missing", "name": "旧试卷", "count": 1}),
+        "LEGACY_PAPER_FEATURE_DISABLED",
     )
-    assert resp.status_code == 200, resp.text
-    data = resp.json()["data"]
-    assert data["is_correct"] is True
+    await _assert_tombstone(await auth_client.get("/api/papers"), "LEGACY_PAPER_FEATURE_DISABLED")
+    await _assert_tombstone(await auth_client.get("/api/papers/missing/preview"), "LEGACY_PAPER_FEATURE_DISABLED")
+    await _assert_tombstone(await auth_client.post("/api/papers/missing/publish"), "LEGACY_PAPER_FEATURE_DISABLED")
+
+    await _assert_tombstone(
+        await auth_client.post("/api/exams", json={"paper_id": "missing", "name": "旧考试"}),
+        "LEGACY_EXAM_FEATURE_DISABLED",
+    )
+    await _assert_tombstone(await auth_client.post("/api/exams/missing/publish"), "LEGACY_EXAM_FEATURE_DISABLED")
+    await _assert_tombstone(await auth_client.get("/api/exams"), "LEGACY_EXAM_FEATURE_DISABLED")
+
+    await _assert_tombstone(await auth_client.get("/api/grading-tasks"), "LEGACY_GRADING_FEATURE_DISABLED")
+    await _assert_tombstone(
+        await auth_client.post("/api/grading-tasks/missing/run-ai"),
+        "LEGACY_GRADING_FEATURE_DISABLED",
+    )
+    await _assert_tombstone(
+        await auth_client.post("/api/grading-results/missing/review", json={"score": 1, "comment": "x"}),
+        "LEGACY_GRADING_FEATURE_DISABLED",
+    )
+
+    await _assert_tombstone(await auth_client.get("/api/me/wrong-questions"), "LEGACY_LEARNING_FEATURE_DISABLED")
+    await _assert_tombstone(await auth_client.get("/api/me/learning-report"), "LEGACY_LEARNING_FEATURE_DISABLED")
+    await _assert_tombstone(await auth_client.get("/api/me/recommendations"), "LEGACY_LEARNING_FEATURE_DISABLED")
+    await _assert_tombstone(
+        await auth_client.get("/api/me/practice/questions?count=1"),
+        "LEGACY_LEARNING_FEATURE_DISABLED",
+    )
+    await _assert_tombstone(
+        await auth_client.post("/api/me/practice/submit", json={"question_id": "missing", "answer": {}}),
+        "LEGACY_LEARNING_FEATURE_DISABLED",
+    )

@@ -5,8 +5,8 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends
 
-from app.core.errors import business_error
 from app.core.deps import CurrentUser, ensure_workshop_access, require_roles
+from app.core.errors import business_error
 from app.models.identity import User
 
 router = APIRouter(prefix="/ai/questions", tags=["资料智能出题"])

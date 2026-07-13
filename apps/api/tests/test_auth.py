@@ -210,4 +210,5 @@ async def test_permission_json_string_is_parsed(client):
     client.headers["Authorization"] = f"Bearer {token}"
 
     resp = await client.post("/api/exams", json={"paper_id": "missing", "name": "权限检查"})
-    assert resp.status_code == 404, resp.text
+    assert resp.status_code == 410, resp.text
+    assert resp.json()["detail"]["code"] == "LEGACY_EXAM_FEATURE_DISABLED"

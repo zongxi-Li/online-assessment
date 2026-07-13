@@ -6,7 +6,6 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
-from docx import Document as WordDocument
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
@@ -17,7 +16,6 @@ from app.models.operations import ExamResult, PaperQuestion
 from app.models.training import DocumentChunk
 from app.schemas.workshop_training import ExamTaskCreate
 from app.services.grading_service import grade_objective
-from app.services.paper_export_service import inspect_exported_paper_docx
 from app.services.statistics_service import build_statistics_workbook
 
 
