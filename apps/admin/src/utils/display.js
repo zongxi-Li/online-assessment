@@ -118,6 +118,61 @@ export function questionTypeLabel(value) {
   return displayLabel(value)
 }
 
+export const textGenerationModeSpecs = {
+  TEXT_BINARY_SINGLE: {
+    value: 'TEXT_BINARY_SINGLE',
+    label: '文本二选一',
+    questionType: 'single_choice',
+    optionCount: 2,
+    correctAnswerCount: 1,
+    requiredSelectionCount: 1,
+    description: '2 个选项，选择 1 项',
+  },
+  TEXT_FOUR_CHOOSE_TWO: {
+    value: 'TEXT_FOUR_CHOOSE_TWO',
+    label: '文本四选二',
+    questionType: 'multiple_choice',
+    optionCount: 4,
+    correctAnswerCount: 2,
+    requiredSelectionCount: 2,
+    description: '4 个选项，必须选择 2 项',
+  },
+}
+
+const skipReasonLabels = {
+  duplicate: '重复题目',
+  duplicate_candidate: '候选题重复',
+  duplicate_question: '题库重复',
+  no_source: '缺少来源',
+  no_generation: '模型未生成',
+  insufficient_options: '选项不足',
+  insufficient_distractors: '干扰项不足',
+  validation_failed: '校验失败',
+  hard_validation_failed: '硬校验失败',
+  semantic_review_failed: '语义审核失败',
+  repair_failed: '修复失败',
+  source_not_confirmed: '知识块未确认',
+  provider_error: '模型服务失败',
+}
+
+export function textGenerationModeLabel(mode) {
+  const value = String(mode || '').trim().toUpperCase()
+  return textGenerationModeSpecs[value]?.label || mode || '-'
+}
+
+export function skipReasonLabel(reason) {
+  if (!reason) return '-'
+  const normalized = String(reason).trim().toLowerCase()
+  return skipReasonLabels[normalized] || skipReasonLabels[normalized.replaceAll('-', '_')] || reason
+}
+
+export function questionRequiredSelectionText(question) {
+  if (!question || typeof question !== 'object') return ''
+  const count = question.required_selection_count ?? question.requiredSelectionCount
+  if (!count) return ''
+  return `选 ${count} 项`
+}
+
 export function isImageToTextQuestion(question) {
   if (!question || typeof question !== 'object') return false
   const preview = question.image_preview || question.imagePreview || {}
@@ -146,7 +201,17 @@ export function isImageToTextQuestion(question) {
 
 export function questionDisplayTypeLabel(question) {
   if (isImageToTextQuestion(question)) return '图片单选题'
-  return questionTypeLabel(question?.question_type || question?.questionType || question)
+  if (!question || typeof question !== 'object') return questionTypeLabel(question)
+  const generationMode = question.generation_mode || question.generationMode
+  if (generationMode && textGenerationModeSpecs[String(generationMode).toUpperCase()]) {
+    return textGenerationModeLabel(generationMode)
+  }
+  const type = question.question_type || question.questionType || question
+  const requiredText = questionRequiredSelectionText(question)
+  if (requiredText && String(type).toLowerCase() === 'multiple_choice') {
+    return `${questionTypeLabel(type)} · ${requiredText}`
+  }
+  return questionTypeLabel(type)
 }
 
 export function fileTypeLabel(value) {

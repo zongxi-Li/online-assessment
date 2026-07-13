@@ -62,9 +62,10 @@
             </el-select>
           </el-form-item>
           <el-form-item v-else-if="selected.snapshot.question_type === 'multiple_choice'" label="正确选项">
-            <el-select v-model="multiAnswer" multiple>
+            <el-select v-model="multiAnswer" multiple :multiple-limit="selectedRequiredSelectionCount || 0">
               <el-option v-for="option in editor.options" :key="option.key" :label="optionLabel(option)" :value="option.key" />
             </el-select>
+            <div v-if="selectedRequiredSelectionText" class="selection-count-hint">{{ selectedRequiredSelectionText }}</div>
           </el-form-item>
           <el-form-item v-else-if="selected.snapshot.question_type === 'true_false'" label="正确答案">
             <el-radio-group v-model="editor.answer.value">
@@ -195,7 +196,7 @@ import {
   updatePaperQuestion,
   updatePaperVersion,
 } from '@/api'
-import { displayLabel, isImageToTextQuestion, questionDisplayTypeLabel } from '@/utils/display'
+import { displayLabel, isImageToTextQuestion, questionDisplayTypeLabel, questionRequiredSelectionText } from '@/utils/display'
 import QuestionImagePreview from '@/components/QuestionImagePreview.vue'
 
 const route = useRoute()
@@ -235,6 +236,10 @@ const multiAnswer = computed({
 const generationLabel = computed(() => {
   return selected.value?.snapshot.source_document_id ? '智能生成' : '手工创建'
 })
+const selectedRequiredSelectionCount = computed(() =>
+  selected.value?.snapshot.required_selection_count ?? selected.value?.snapshot.requiredSelectionCount ?? null,
+)
+const selectedRequiredSelectionText = computed(() => questionRequiredSelectionText(selected.value?.snapshot))
 
 const sourceDocumentName = id => documents.value.find(item => item.id === id)?.title || (id ? '资料已归档' : '手工题目')
 const optionLabel = option => new RegExp(`^${option.key}[.、]\\s*`, 'i').test(option.text || '') ? (option.text || '') : `${option.key}. ${option.text || ''}`
@@ -432,6 +437,7 @@ onMounted(() => load())
 .question-row i{font-size:11px;color:#e6a23c;font-style:normal}
 .option-editor{display:flex;gap:8px;margin-bottom:8px;width:100%}
 .option-key-input{width:64px}
+.selection-count-hint{margin-top:6px;color:#606266;font-size:12px;line-height:1.4}
 .score-row{display:flex;gap:28px}
 .danger-actions{display:flex;justify-content:space-between;border-top:1px solid #ebeef5;padding-top:16px}
 .question-picker-toolbar{display:grid;grid-template-columns:160px 1fr 130px auto;gap:10px;margin-bottom:12px}

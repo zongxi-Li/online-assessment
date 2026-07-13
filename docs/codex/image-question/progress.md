@@ -1,5 +1,26 @@
 # AI 图片题系统任务进度
 
+## 2026-07-13 文本二选一 / 四选二生成 Phase 3-MVP
+- Status: COMPLETED
+- Migration: none; 复用 Phase 1 `0030_text_generation_modes.py` 字段。
+- Scope:
+  - 管理端 V2 审核工作台只暴露 `TEXT_BINARY_SINGLE` 与 `TEXT_FOUR_CHOOSE_TWO` 两个文本生成模式，题型、选项数和必选数由显式 `generation_mode` 映射派生。
+  - 文本生成请求携带 `generation_mode`、一致的 `question_types` 与 `option_count`，生成结果统计展示模式、生成数、跳过数、失败数、是否达到目标和中文 skip reason。
+  - 候选题列表展示文本模式、题型、选项数与必选数；编辑弹窗按二选一固定 2 选 1、四选二固定 4 选 2，同步 `options[].correct`、`correct_answers` 与 `required_selection_count`。
+  - 后端候选题编辑、批准和发布前增加显式文本模式强校验；无 `generation_mode` 的历史四选一和普通历史多选继续按旧规则兼容，不按选项数反推新模式。
+  - 发布链路继续复用 `CandidatePublishService`，正式题 `questions`、`question_versions`、`question_options.is_correct` 保留题型、必选数、多答案和来源模式元数据。
+  - 试卷预览支持混合题目、图片单选题和文本题范围；文本题说明保留二选一、四选二与历史四选一兼容，四选二快照保留“选 2 项”规则。
+  - 本阶段未修改小程序、判分、Prompt、真实模型 Provider、Word/PDF 导出，未恢复旧二选一服务、旧图片题服务、旧接口或 `ChoiceQuestionPipelineService`。
+- Verification:
+  - `cd apps/api; ruff check app tests alembic`: PASS.
+  - `cd apps/api; pytest tests/test_text_generation_modes_phase3_mvp.py`: PASS, 7 passed.
+  - `cd apps/api; pytest tests/test_text_generation_modes_phase1.py tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase3_mvp.py tests/test_phase4_review_publish_coverage.py tests/test_publish_image_candidate.py`: PASS, 66 passed, 1 skipped.
+  - `cd apps/api; pytest`: PASS, 271 passed, 4 skipped.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup comment and chunk size warnings only.
+  - Browser smoke via local Vite dev server: PASS; verified generation mode radios, four-choose-two description, edit dialog “已选 2 / 2”, and paper preview mixed/text scope copy.
+  - No real model provider was called in this phase.
+- Known issues: no new open issue.
+
 ## 2026-07-13 文本二选一 / 四选二生成 Phase 2
 - Status: COMPLETED
 - Migration: none; 复用 Phase 1 `0030_text_generation_modes.py` 字段。

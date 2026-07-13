@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.text_generation_modes import get_text_generation_mode_spec
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentKnowledgePoint, SourceDocument
 from app.models.identity import User
 from app.models.question import (
@@ -217,6 +218,47 @@ def option_text(option: dict[str, Any]) -> str:
 
 def option_key(option: dict[str, Any], index: int) -> str:
     return str(option.get("key") or chr(65 + index)).upper()
+
+
+def validate_text_generation_mode_candidate_shape(candidate_or_payload: GeneratedQuestionCandidate | dict[str, Any]) -> None:
+    payload = candidate_to_payload(candidate_or_payload) if isinstance(candidate_or_payload, GeneratedQuestionCandidate) else dict(candidate_or_payload)
+    generation_mode = payload.get("generation_mode") or payload.get("generationMode")
+    if not generation_mode:
+        return
+    try:
+        spec = get_text_generation_mode_spec(generation_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"非法 generation_mode: {generation_mode}") from exc
+
+    question_type = normalize_candidate_question_type(payload.get("question_type") or payload.get("questionType"))
+    options = payload.get("options") or []
+    correct_answers = [str(item).upper() for item in (payload.get("correct_answers") or payload.get("correctAnswers") or [])]
+    required_selection_count = payload.get("required_selection_count")
+    if required_selection_count is None:
+        required_selection_count = payload.get("requiredSelectionCount")
+    if required_selection_count is not None:
+        try:
+            required_selection_count = int(required_selection_count)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="required_selection_count 必须是整数") from exc
+
+    if question_type != spec.question_type:
+        raise HTTPException(status_code=422, detail="question_type 与 generation_mode 不一致")
+    if len(options) != spec.option_count:
+        raise HTTPException(status_code=422, detail="options 数量与 generation_mode 不一致")
+    if len(set(correct_answers)) != len(correct_answers) or len(correct_answers) != spec.correct_answer_count:
+        raise HTTPException(status_code=422, detail="correct_answers 数量与 generation_mode 不一致")
+    if required_selection_count != spec.required_selection_count:
+        raise HTTPException(status_code=422, detail="required_selection_count 与 generation_mode 不一致")
+
+    option_keys = [option_key(option, index) for index, option in enumerate(options)]
+    if len(set(option_keys)) != len(option_keys):
+        raise HTTPException(status_code=422, detail="候选题选项 key 不能重复")
+    if any(key not in option_keys for key in correct_answers):
+        raise HTTPException(status_code=422, detail="correct_answers 包含不存在的选项 key")
+    flagged_correct = {option_key(option, index) for index, option in enumerate(options) if bool(option.get("correct"))}
+    if flagged_correct != set(correct_answers):
+        raise HTTPException(status_code=422, detail="options[].correct 必须与 correct_answers 一致")
 
 
 class CandidateStatisticsService:
@@ -611,6 +653,20 @@ class CandidateReviewService:
         if candidate.status == "PUBLISHED":
             raise HTTPException(status_code=409, detail="已发布候选题不能编辑")
         before = candidate_out(candidate)
+        proposed = candidate_to_payload(candidate)
+        if "stem" in data:
+            proposed["stem"] = str(data["stem"]).strip()
+        if "question_type" in data:
+            proposed["question_type"] = str(data["question_type"])
+        if "options" in data:
+            proposed["options"] = data["options"]
+        if "correct_answers" in data:
+            proposed["correct_answers"] = data["correct_answers"]
+        if "generation_mode" in data:
+            proposed["generation_mode"] = data["generation_mode"]
+        if "required_selection_count" in data:
+            proposed["required_selection_count"] = data["required_selection_count"]
+        validate_text_generation_mode_candidate_shape(proposed)
         if "stem" in data:
             candidate.stem = str(data["stem"]).strip()
         if "question_type" in data:
@@ -785,6 +841,7 @@ class CandidateReviewService:
 
     def _ensure_approvable(self, candidate: GeneratedQuestionCandidate) -> None:
         ensure_candidate_hash(candidate)
+        validate_text_generation_mode_candidate_shape(candidate)
         if candidate.status != "PENDING_REVIEW":
             raise HTTPException(status_code=409, detail="只有待审核候选题可以批准")
         if candidate.validation_status != "PASSED":
@@ -1028,6 +1085,7 @@ class CandidatePublishService:
 
     def _ensure_publishable(self, candidate: GeneratedQuestionCandidate) -> None:
         ensure_candidate_hash(candidate)
+        validate_text_generation_mode_candidate_shape(candidate)
         if candidate.status != "APPROVED":
             raise HTTPException(status_code=409, detail="只有已批准候选题可以入库")
         if candidate.validation_status != "PASSED":

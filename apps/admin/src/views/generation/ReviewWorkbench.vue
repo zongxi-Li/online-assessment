@@ -303,6 +303,29 @@
                       <span>已有文本题 <b>{{ textCandidateCount }}</b></span>
                       <span>当前文本候选 <b>{{ textCandidateCount }}</b></span>
                     </div>
+                    <div class="text-generation-controls">
+                      <el-radio-group v-model="textGenerationForm.generationMode" size="small">
+                        <el-radio-button v-for="mode in textGenerationModes" :key="mode.value" :value="mode.value">
+                          {{ mode.label }}
+                        </el-radio-button>
+                      </el-radio-group>
+                      <span class="mode-description">{{ selectedTextGenerationSpec.description }}</span>
+                      <el-input-number
+                        v-model="textGenerationForm.maxCandidates"
+                        size="small"
+                        :min="1"
+                        :max="100"
+                        controls-position="right"
+                      />
+                    </div>
+                    <div v-if="lastTextGenerationSummary" class="generation-summary">
+                      <el-tag size="small" effect="plain">{{ textGenerationModeLabel(lastTextGenerationSummary.generationMode) }}</el-tag>
+                      <span>生成 {{ lastTextGenerationSummary.generatedCount }} 题</span>
+                      <span>跳过 {{ lastTextGenerationSummary.skippedCount }} 题</span>
+                      <span>失败 {{ lastTextGenerationSummary.failedCount }} 题</span>
+                      <span>目标{{ lastTextGenerationSummary.targetReached ? '已达到' : '未达到' }}</span>
+                      <span v-if="lastTextGenerationSummary.skipReasonText">原因：{{ lastTextGenerationSummary.skipReasonText }}</span>
+                    </div>
                     <el-button
                       type="primary"
                       :disabled="!candidateSourceBlocks.length || candidateGenerationBusy"
@@ -467,12 +490,23 @@
                         <el-tag size="small" type="success" effect="plain">图片单选题</el-tag>
                         <el-tag size="small" type="info" effect="plain">看图选标准</el-tag>
                       </div>
+                      <div class="candidate-title-tags" v-else>
+                        <el-tag size="small" type="primary" effect="plain">{{ candidateQuestionTypeText(row) }}</el-tag>
+                        <el-tag v-if="candidateRequiredSelectionText(row)" size="small" type="info" effect="plain">
+                          {{ candidateRequiredSelectionText(row) }}
+                        </el-tag>
+                      </div>
                       <span>{{ row.stem || '-' }}</span>
                     </div>
                   </template>
                 </el-table-column>
                 <el-table-column label="选项" min-width="260" show-overflow-tooltip>
-                  <template #default="{ row }">{{ optionSummary(row) }}</template>
+                  <template #default="{ row }">
+                    <div class="candidate-option-summary">
+                      <strong>{{ candidateOptionRuleText(row) }}</strong>
+                      <span>{{ optionSummary(row) }}</span>
+                    </div>
+                  </template>
                 </el-table-column>
                 <el-table-column prop="status" label="人工状态" width="110">
                   <template #default="{ row }"><el-tag :type="candidateStatusTag(row.status)" effect="plain">{{ candidateStatusText(row.status) }}</el-tag></template>
@@ -480,8 +514,9 @@
                 <el-table-column prop="validation_status" label="校验" width="92">
                   <template #default="{ row }"><el-tag :type="validationStatusTag(row.validation_status)" effect="plain">{{ validationStatusText(row.validation_status) }}</el-tag></template>
                 </el-table-column>
-                <el-table-column label="操作" width="180" fixed="right">
+                <el-table-column label="操作" width="220" fixed="right">
                   <template #default="{ row }">
+                    <el-button link type="primary" :disabled="row.status === 'PUBLISHED'" @click="openEditCandidate(row)">编辑</el-button>
                     <el-button link type="primary" :disabled="row.validation_status !== 'FAILED'" @click="repairCandidate(row)">修复</el-button>
                     <el-button link type="success" :disabled="row.status !== 'PENDING_REVIEW' || row.validation_status !== 'PASSED'" @click="approveCandidate(row)">批准</el-button>
                     <el-button link type="primary" :disabled="row.status !== 'APPROVED'" @click="publishCandidate(row)">入库</el-button>
@@ -527,6 +562,12 @@
                           show-icon
                           title="图片证据已绑定，但当前预览 URL 未返回"
                         />
+                        <div v-else class="dispatch-question-tags">
+                          <el-tag size="small" type="primary" effect="plain">{{ candidateQuestionTypeText(row) }}</el-tag>
+                          <el-tag v-if="candidateRequiredSelectionText(row)" size="small" type="info" effect="plain">
+                            {{ candidateRequiredSelectionText(row) }}
+                          </el-tag>
+                        </div>
                         <div class="dispatch-question-stem">{{ row.stem || '-' }}</div>
                       </div>
                     </template>
@@ -550,14 +591,14 @@
                   </el-form-item>
                   <el-form-item label="组卷内容" class="dispatch-mode-field">
                     <el-radio-group v-model="dispatchForm.questionMode">
-                      <el-radio-button value="all">混合单选题（{{ publishedCount }}）</el-radio-button>
+                      <el-radio-button value="all">混合题目（{{ publishedCount }}）</el-radio-button>
                       <el-radio-button value="image">图片单选题（{{ publishedImageCount }}）</el-radio-button>
-                      <el-radio-button value="text">普通文字题（{{ publishedTextCount }}）</el-radio-button>
+                      <el-radio-button value="text">文本题（{{ publishedTextCount }}）</el-radio-button>
                     </el-radio-group>
-                    <div class="dispatch-mode-help">图片题仍复用四选单选判分，仅题干必须结合图片作答。</div>
+                    <div class="dispatch-mode-help">文本题可包含二选一、四选二和历史四选一；四选二会保留“选 2 项”的快照规则。</div>
                   </el-form-item>
                   <div class="form-grid">
-                    <el-form-item v-if="dispatchForm.questionMode !== 'image'" label="普通题数量">
+                    <el-form-item v-if="dispatchForm.questionMode !== 'image'" label="文本题数量">
                       <el-input-number v-model="dispatchForm.textQuestionCount" :min="0" :max="publishedTextCount" />
                     </el-form-item>
                     <el-form-item v-if="dispatchForm.questionMode !== 'text'" label="图片题数量">
@@ -602,6 +643,53 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="editCandidateVisible" title="编辑候选题" width="760px">
+      <el-form :model="editCandidateForm" label-width="90px" class="candidate-edit-form">
+        <el-form-item label="题型模式">
+          <div class="candidate-edit-mode">
+            <el-tag type="primary" effect="plain">{{ candidateQuestionTypeText(editingCandidate || {}) }}</el-tag>
+            <span>{{ candidateOptionRuleText(editingCandidate || {}) }}</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="题干">
+          <el-input v-model="editCandidateForm.stem" type="textarea" :rows="3" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-form-item label="选项">
+          <div class="candidate-edit-options">
+            <div v-for="option in editCandidateForm.options" :key="option.key" class="candidate-edit-option">
+              <span class="candidate-edit-option-key">{{ option.key }}</span>
+              <el-input v-model="option.content" maxlength="240" show-word-limit />
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item label="正确答案">
+          <el-radio-group
+            v-if="editingCandidateSpec?.correctAnswerCount === 1"
+            v-model="editCandidateCorrectSingle"
+            class="candidate-answer-group"
+          >
+            <el-radio v-for="option in editCandidateForm.options" :key="option.key" :value="option.key">
+              {{ option.key }}
+            </el-radio>
+          </el-radio-group>
+          <div v-else class="candidate-answer-group">
+            <el-checkbox-group v-model="editCandidateForm.correctKeys" :max="editingCandidateSpec?.correctAnswerCount || undefined">
+              <el-checkbox v-for="option in editCandidateForm.options" :key="option.key" :value="option.key">
+                {{ option.key }}
+              </el-checkbox>
+            </el-checkbox-group>
+            <span class="candidate-answer-count">
+              已选 {{ editCandidateForm.correctKeys.length }} / {{ editingCandidateSpec?.correctAnswerCount || '-' }}
+            </span>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editCandidateVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingCandidateEdit" @click="saveCandidateEdit">保存并校验</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="attachDocumentVisible" title="关联已有培训资料" width="720px">
       <el-table :data="attachableDocuments" border height="360" empty-text="暂无可关联资料">
         <el-table-column prop="title" label="资料名称" min-width="180" show-overflow-tooltip>
@@ -640,6 +728,7 @@ import {
   cleanKnowledgeBlocks,
   confirmSourceDocumentImageKnowledgeBinding,
   createPaperVersion,
+  editQuestionGenerationTaskCandidate,
   extractSourceDocumentImageAssets,
   generateImageCandidatesFromAssets,
   generateFromKnowledgeBlocks,
@@ -662,8 +751,16 @@ import {
   repairQuestionGenerationTaskCandidate,
   rejectSourceDocumentImageKnowledgeBinding,
   uploadQuestionGenerationTaskDocument,
+  validateQuestionGenerationTaskCandidate,
 } from '@/api'
-import { formatDateTime } from '@/utils/display'
+import {
+  formatDateTime,
+  questionDisplayTypeLabel,
+  questionRequiredSelectionText,
+  skipReasonLabel,
+  textGenerationModeLabel,
+  textGenerationModeSpecs,
+} from '@/utils/display'
 
 const route = useRoute()
 const router = useRouter()
@@ -713,10 +810,27 @@ const candidateStatusFilter = ref('all')
 const activeStage = ref('parse')
 const rejectVisible = ref(false)
 const rejectForm = reactive({ rejectionCode: 'OTHER', rejectionReason: '' })
+const textGenerationModes = [
+  textGenerationModeSpecs.TEXT_BINARY_SINGLE,
+  textGenerationModeSpecs.TEXT_FOUR_CHOOSE_TWO,
+]
+const textGenerationForm = reactive({
+  generationMode: 'TEXT_BINARY_SINGLE',
+  maxCandidates: 10,
+})
+const lastTextGenerationSummary = ref(null)
+const editCandidateVisible = ref(false)
+const editingCandidate = ref(null)
+const savingCandidateEdit = ref(false)
+const editCandidateForm = reactive({
+  stem: '',
+  options: [],
+  correctKeys: [],
+})
 const dispatchForm = reactive({
   paperName: '',
   workshopId: '',
-  questionType: 'single_choice',
+  questionType: 'mixed',
   questionMode: 'all',
   textQuestionCount: 0,
   imageQuestionCount: 0,
@@ -805,6 +919,35 @@ const candidateSourceBlocks = computed(() => {
 const candidateSourceQuestionCount = computed(() => candidateSourceBlocks.value.reduce((total, block) => (
   total + Math.max(0, textQuestionTargetForBlock(block) - (coveredTextCandidateCounts.value.get(String(block.id)) || 0))
 ), 0))
+const selectedTextGenerationSpec = computed(() =>
+  textGenerationModeSpecs[textGenerationForm.generationMode] || textGenerationModeSpecs.TEXT_BINARY_SINGLE,
+)
+const textGenerationTargetCount = computed(() => {
+  const count = Number(textGenerationForm.maxCandidates) || candidateSourceQuestionCount.value || 1
+  return Math.max(1, Math.min(100, count))
+})
+const editingCandidateSpec = computed(() => {
+  const modeSpec = candidateModeSpec(editingCandidate.value)
+  if (modeSpec) return modeSpec
+  const type = normalizeQuestionType(editingCandidate.value?.question_type)
+  const requiredSelectionCount = editingCandidate.value?.required_selection_count
+    ?? editingCandidate.value?.requiredSelectionCount
+    ?? (type === 'single_choice' ? 1 : undefined)
+  return {
+    value: editingCandidate.value?.generation_mode || '',
+    label: questionDisplayTypeLabel(editingCandidate.value || {}),
+    questionType: type || 'single_choice',
+    optionCount: editCandidateForm.options.length,
+    correctAnswerCount: type === 'single_choice' ? 1 : (requiredSelectionCount || editCandidateForm.correctKeys.length || 1),
+    requiredSelectionCount,
+  }
+})
+const editCandidateCorrectSingle = computed({
+  get: () => editCandidateForm.correctKeys[0] || '',
+  set: value => {
+    editCandidateForm.correctKeys = value ? [value] : []
+  },
+})
 const allImageReferences = computed(() => {
   const references = new Map()
   for (const block of knowledgeBlocks.value) {
@@ -868,9 +1011,7 @@ const publishedCandidateRows = computed(() => {
   })
 })
 const publishedCount = computed(() => publishedCandidateRows.value.length)
-const paperTypeCandidateRows = computed(() =>
-  publishedCandidateRows.value.filter(item => normalizeQuestionType(item.question_type) === dispatchForm.questionType),
-)
+const paperTypeCandidateRows = computed(() => publishedCandidateRows.value)
 const publishedImageRows = computed(() => paperTypeCandidateRows.value.filter(isImageToTextCandidate))
 const publishedTextRows = computed(() => paperTypeCandidateRows.value.filter(item => !isImageToTextCandidate(item)))
 const publishedImageCount = computed(() => publishedImageRows.value.length)
@@ -934,7 +1075,7 @@ const paperQuestionRows = computed(() => {
   if (dispatchForm.questionMode === 'text') return textRows
   return [...textRows, ...imageRows]
 })
-const paperQuestionScopeText = computed(() => ({ all: '混合单选题', image: '图片单选题', text: '普通文字题' }[dispatchForm.questionMode] || '混合单选题'))
+const paperQuestionScopeText = computed(() => ({ all: '混合题目', image: '图片单选题', text: '文本题' }[dispatchForm.questionMode] || '混合题目'))
 const dispatchTotalScore = computed(() =>
   Number((paperQuestionRows.value.length * (Number(dispatchForm.scorePerQuestion) || 0)).toFixed(2)),
 )
@@ -1090,6 +1231,7 @@ function optionSummary(row) {
 }
 
 function candidateMetadata(row) {
+  if (!row || typeof row !== 'object') return {}
   return row.model_metadata || row.modelMetadata || {}
 }
 
@@ -1218,15 +1360,41 @@ function formatConfidence(value) {
 function normalizeQuestionType(type) {
   const value = String(type || '').toLowerCase()
   if (value === 'single_choice' || value === 'single-choice') return 'single_choice'
+  if (value === 'multiple_choice' || value === 'multiple-choice') return 'multiple_choice'
   return value
 }
 
 function questionTypeText(type) {
-  return { single_choice: '四选单选题' }[normalizeQuestionType(type)] || type || '-'
+  return { single_choice: '四选单选题', multiple_choice: '多项选择题' }[normalizeQuestionType(type)] || type || '-'
+}
+
+function candidateGenerationMode(row) {
+  return row?.generation_mode || row?.generationMode || candidateMetadata(row).generationMode || candidateMetadata(row).generation_mode || ''
+}
+
+function candidateModeSpec(row) {
+  const mode = String(candidateGenerationMode(row) || '').toUpperCase()
+  return textGenerationModeSpecs[mode] || null
+}
+
+function candidateRequiredSelectionText(row) {
+  return questionRequiredSelectionText(row)
+}
+
+function candidateOptionRuleText(row) {
+  const spec = candidateModeSpec(row)
+  if (spec) return `${spec.optionCount} 个选项，选 ${spec.requiredSelectionCount} 项`
+  const optionCount = row?.option_count ?? row?.optionCount ?? (row?.options || []).length
+  const required = row?.required_selection_count ?? row?.requiredSelectionCount
+  if (optionCount && required) return `${optionCount} 个选项，选 ${required} 项`
+  if (optionCount) return `${optionCount} 个选项`
+  return '-'
 }
 
 function candidateQuestionTypeText(row) {
-  return isImageToTextCandidate(row) ? '图片单选题' : questionTypeText(row.question_type)
+  if (isImageToTextCandidate(row)) return '图片单选题'
+  const spec = candidateModeSpec(row)
+  return spec ? spec.label : questionDisplayTypeLabel(row)
 }
 
 function candidateStatusText(status) {
@@ -1296,7 +1464,7 @@ function initDispatchDefaults() {
   const name = taskDocuments.value[0]?.original_filename?.replace(/\.[^.]+$/, '') || 'V2 审核试卷'
   dispatchForm.paperName = `${name}试卷`
   dispatchForm.workshopId = selectedTask.value?.workshop_id || workshops.value[0]?.id || ''
-  dispatchForm.questionType = 'single_choice'
+  dispatchForm.questionType = 'mixed'
   dispatchForm.questionMode = 'all'
   dispatchForm.textQuestionCount = Math.min(20, publishedTextCount.value)
   dispatchForm.imageQuestionCount = Math.min(20, publishedImageCount.value)
@@ -1674,23 +1842,50 @@ async function confirmPendingImageBindings() {
 async function generateCandidatesFromBlocks() {
   if (candidateGenerationBusy.value) return
   if (!candidateSourceBlocks.value.length) return
-  await ElMessageBox.confirm(`将使用 ${candidateSourceBlocks.value.length} 个已确认知识块，按内容生成约 ${candidateSourceQuestionCount.value} 道四选候选题。生成结果只进入候选题审核，不会直接入正式题库。`, '生成候选题', { type: 'info' })
+  const spec = selectedTextGenerationSpec.value
+  const targetCount = textGenerationTargetCount.value
+  await ElMessageBox.confirm(
+    `将使用 ${candidateSourceBlocks.value.length} 个已确认知识块，按 ${spec.label} 生成最多 ${targetCount} 道候选题。生成结果只进入候选题审核，不会直接入正式题库。`,
+    '生成候选题',
+    { type: 'info' },
+  )
   if (candidateGenerationBusy.value) return
   generatingTextCandidates.value = true
   try {
     const res = await generateFromKnowledgeBlocks(selectedTask.value.id, {
       knowledge_block_ids: candidateSourceBlocks.value.map(item => item.id),
-      question_types: ['single_choice'],
-      option_count: 4,
-      max_candidates: Math.min(100, candidateSourceQuestionCount.value),
+      generation_mode: spec.value,
+      question_types: [spec.questionType],
+      option_count: spec.optionCount,
+      max_candidates: targetCount,
     })
-    const createdCount = res.data.created?.length || 0
+    const data = res.data || {}
+    const createdCount = data.generated_count ?? data.generatedCount ?? data.created?.length ?? 0
+    const skippedCount = data.skipped_count ?? data.skippedCount ?? data.skipped?.length ?? 0
+    const failedCount = data.failed_count ?? data.failedCount ?? data.failed?.length ?? 0
+    const skipReasons = data.skip_reasons || data.skipReasons || {}
+    const reasonItems = Array.isArray(skipReasons)
+      ? skipReasons.map(item => [item.reason || item.code || item, item.count || 1])
+      : Object.entries(skipReasons)
+    lastTextGenerationSummary.value = {
+      generationMode: spec.value,
+      generatedCount: createdCount,
+      skippedCount,
+      failedCount,
+      targetReached: Boolean(data.target_reached ?? data.targetReached ?? createdCount >= targetCount),
+      skipReasonText: reasonItems
+        .filter(([reason]) => reason)
+        .map(([reason, count]) => `${skipReasonLabel(reason)} ${count}`)
+        .join('；'),
+    }
     if (createdCount) {
-      ElMessage.success(`已生成四选候选题 ${createdCount} 道`)
+      ElMessage.success(`已生成${spec.label}候选题 ${createdCount} 道`)
     } else {
-      ElMessage.info('所选知识块已有可审核或已入库候选题，本次未重复生成')
+      ElMessage.info('所选知识块未生成新的候选题，请查看跳过原因和校验结果')
     }
     await loadCandidates()
+    candidateKindFilter.value = 'text'
+    candidateStatusFilter.value = 'all'
   } finally {
     generatingTextCandidates.value = false
   }
@@ -1775,6 +1970,103 @@ function handleImageCandidatePrimaryAction() {
   return undefined
 }
 
+function candidateOptionKey(option, index) {
+  return String(option?.key || String.fromCharCode(65 + index)).toUpperCase()
+}
+
+function editableOptionsForCandidate(row) {
+  const spec = candidateModeSpec(row)
+  const sourceOptions = row?.options || []
+  const optionCount = spec?.optionCount || sourceOptions.length || 4
+  return Array.from({ length: optionCount }, (_, index) => {
+    const key = String.fromCharCode(65 + index)
+    const source = sourceOptions.find(item => candidateOptionKey(item, index) === key) || sourceOptions[index] || {}
+    return {
+      key,
+      content: source.content || source.text || '',
+    }
+  })
+}
+
+function openEditCandidate(row) {
+  editingCandidate.value = row
+  const spec = candidateModeSpec(row)
+  editCandidateForm.stem = row.stem || ''
+  editCandidateForm.options = editableOptionsForCandidate(row)
+  editCandidateForm.correctKeys = (row.correct_answers || row.correctAnswers || [])
+    .map(item => String(item).toUpperCase())
+    .filter(key => editCandidateForm.options.some(option => option.key === key))
+  if (!editCandidateForm.correctKeys.length) {
+    editCandidateForm.correctKeys = (row.options || [])
+      .map((option, index) => (option.correct ? candidateOptionKey(option, index) : ''))
+      .filter(Boolean)
+  }
+  if (spec?.correctAnswerCount === 1 && editCandidateForm.correctKeys.length > 1) {
+    editCandidateForm.correctKeys = editCandidateForm.correctKeys.slice(0, 1)
+  }
+  editCandidateVisible.value = true
+}
+
+function validateEditingCandidate() {
+  const spec = editingCandidateSpec.value
+  if (!editCandidateForm.stem.trim()) return '题干不能为空'
+  if (editCandidateForm.options.length !== spec.optionCount) return `必须保留 ${spec.optionCount} 个选项`
+  if (editCandidateForm.options.some(option => !String(option.content || '').trim())) return '选项内容不能为空'
+  if (editCandidateForm.correctKeys.length !== spec.correctAnswerCount) return `必须选择 ${spec.correctAnswerCount} 个正确答案`
+  return ''
+}
+
+function assertCandidateModeShape(row) {
+  const spec = candidateModeSpec(row)
+  if (!spec) return true
+  const optionCount = row?.option_count ?? row?.optionCount ?? (row?.options || []).length
+  const correctCount = (row?.correct_answers || row?.correctAnswers || []).length
+  const requiredSelectionCount = row?.required_selection_count ?? row?.requiredSelectionCount
+  if (
+    normalizeQuestionType(row?.question_type) !== spec.questionType
+    || optionCount !== spec.optionCount
+    || correctCount !== spec.correctAnswerCount
+    || requiredSelectionCount !== spec.requiredSelectionCount
+  ) {
+    ElMessage.warning(`${spec.label} 必须是 ${spec.optionCount} 个选项、${spec.correctAnswerCount} 个正确答案、选择 ${spec.requiredSelectionCount} 项`)
+    return false
+  }
+  return true
+}
+
+async function saveCandidateEdit() {
+  if (!selectedTask.value || !editingCandidate.value) return
+  const validationMessage = validateEditingCandidate()
+  if (validationMessage) {
+    ElMessage.warning(validationMessage)
+    return
+  }
+  const spec = editingCandidateSpec.value
+  const correctKeys = editCandidateForm.correctKeys.map(item => String(item).toUpperCase())
+  const options = editCandidateForm.options.map(option => ({
+    key: option.key,
+    content: String(option.content || '').trim(),
+    correct: correctKeys.includes(option.key),
+  }))
+  savingCandidateEdit.value = true
+  try {
+    await editQuestionGenerationTaskCandidate(selectedTask.value.id, editingCandidate.value.id, {
+      stem: editCandidateForm.stem.trim(),
+      question_type: spec.questionType,
+      options,
+      correct_answers: correctKeys,
+      generation_mode: candidateGenerationMode(editingCandidate.value) || undefined,
+      required_selection_count: spec.requiredSelectionCount,
+    })
+    await validateQuestionGenerationTaskCandidate(selectedTask.value.id, editingCandidate.value.id)
+    ElMessage.success('候选题已保存并通过后端校验')
+    editCandidateVisible.value = false
+    await loadCandidates()
+  } finally {
+    savingCandidateEdit.value = false
+  }
+}
+
 async function repairCandidate(row) {
   await ElMessageBox.confirm('修复会基于当前候选题重新执行校验/修复，不会绕过人工审核。确定修复？', '修复候选题', { type: 'warning' })
   await repairQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
@@ -1783,6 +2075,7 @@ async function repairCandidate(row) {
 }
 
 async function approveCandidate(row) {
+  if (!assertCandidateModeShape(row)) return
   await ElMessageBox.confirm('请确认已核对题干、选项、答案和来源依据。批准后仍需正式入库才会进入题库。', '批准候选题', { type: 'success' })
   await approveQuestionGenerationTaskCandidate(selectedTask.value.id, row.id, { comment: 'V2 审核工作台人工批准' })
   ElMessage.success('候选题已批准')
@@ -1790,6 +2083,7 @@ async function approveCandidate(row) {
 }
 
 async function publishCandidate(row) {
+  if (!assertCandidateModeShape(row)) return
   await ElMessageBox.confirm('确认将这道已批准候选题写入正式题库？发布后会生成正式题和来源追溯。', '正式入库', { type: 'warning' })
   await publishQuestionGenerationTaskCandidate(selectedTask.value.id, row.id)
   ElMessage.success('候选题已正式入库')
@@ -1860,7 +2154,7 @@ async function createPaperDraft() {
       config: {
         source: 'v2-review-workbench',
         generation_task_id: selectedTask.value.id,
-        question_type: dispatchForm.questionType,
+        question_type: dispatchForm.questionMode === 'image' ? 'single_choice' : dispatchForm.questionType,
         question_mode: dispatchForm.questionMode,
         text_question_count: dispatchForm.textQuestionCount,
         image_question_count: dispatchForm.imageQuestionCount,
@@ -1978,6 +2272,9 @@ onMounted(loadWorkbench)
 .prepare-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
 .prepare-metrics span{min-width:0;border:1px solid #ebeef5;border-radius:4px;background:#fafafa;padding:7px 8px;color:#606266;font-size:12px;line-height:1.3}
 .prepare-metrics b{display:block;margin-top:3px;color:#303133;font-size:16px;line-height:1}
+.text-generation-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.mode-description{color:#606266;font-size:12px;line-height:1.4}
+.generation-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;color:#606266;font-size:12px;line-height:1.4}
 .candidate-filter-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .candidate-selection-bar{display:flex;align-items:center;gap:8px;min-height:40px;border:1px solid #d9ecff;border-radius:6px;background:#ecf5ff;padding:6px 10px}
 .candidate-selection-bar span{font-weight:600;color:#303133;margin-right:4px}
@@ -1997,6 +2294,16 @@ onMounted(loadWorkbench)
 .candidate-image-preview :deep(img){max-width:360px;max-height:240px;object-fit:contain}
 .candidate-title-cell{min-width:0;display:grid;gap:5px}
 .candidate-title-tags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.candidate-option-summary{display:grid;gap:4px;min-width:0}
+.candidate-option-summary strong{color:#303133;font-size:12px;line-height:1.3}
+.candidate-option-summary span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.candidate-edit-form{padding-right:8px}
+.candidate-edit-mode{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:#606266}
+.candidate-edit-options{display:grid;gap:8px;width:100%}
+.candidate-edit-option{display:grid;grid-template-columns:36px minmax(0,1fr);gap:8px;align-items:center}
+.candidate-edit-option-key{display:grid;place-items:center;height:32px;border:1px solid #dcdfe6;border-radius:4px;background:#fafafa;color:#303133;font-weight:600}
+.candidate-answer-group{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.candidate-answer-count{color:#606266;font-size:12px}
 .section-title{font-weight:600;margin:8px 0 8px;color:#303133}
 .option-tag{margin:0 8px 8px 0}
 .validation-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
