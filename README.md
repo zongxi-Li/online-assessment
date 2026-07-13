@@ -315,3 +315,20 @@ make build
 ## 许可证
 
 私有项目，版权所有。
+
+### Dedicated Workers
+
+The default Compose topology uses two dedicated Celery workers:
+
+```text
+document-worker -> document queue
+layout-worker   -> layout queue
+```
+
+The previous generic worker that consumed `document,layout` has been removed. Use:
+
+```bash
+docker compose up -d --build api document-worker layout-worker admin-web
+docker compose logs --tail=100 document-worker
+docker compose logs --tail=100 layout-worker
+```

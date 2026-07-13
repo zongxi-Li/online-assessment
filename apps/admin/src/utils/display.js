@@ -51,7 +51,6 @@ const labels = {
   scenario_choice: '情境选择题',
   short_answer: '简答题',
   essay: '论述题',
-  generate_questions: '生成题目',
   question_generate: 'AI 出题',
   document_parse: '资料解析',
   style_calibrate: '风格校准',
@@ -61,7 +60,6 @@ const labels = {
   regenerate_question: '重新生成单题',
   regenerate_type: '重新生成题型',
   regenerate_paper: '重新生成试卷',
-  parse_document: '解析资料',
 }
 
 const fileTypeLabels = {

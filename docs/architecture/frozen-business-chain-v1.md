@@ -1,6 +1,6 @@
 # WeChat Question System Frozen Business Chain V1
 
-This document records the frozen production chain after the second removal batch.
+This document records the frozen production chain after the third removal batch.
 Code facts take precedence over older design notes.
 
 ## Formal Question Generation Chain
@@ -96,13 +96,63 @@ The tombstone routes still enforce existing authentication and role dependencies
 - Shared model provider infrastructure remains because candidate generation, review, visual parsing, and other active AI capabilities still use it.
 - Snapshot helpers remain because paper creation, paper export, exam dispatch, and historical reads depend on paper question snapshots.
 
+## Worker Topology
+
+Final default Docker Compose worker topology:
+
+```text
+api
+document-worker -> queue: document
+layout-worker   -> queue: layout
+```
+
+The previous generic `worker` service that consumed `document,layout` has been removed.
+
+Formal Celery tasks:
+
+| Task | Queue | Consumer | Entrypoint | Retry | Timeout |
+| --- | --- | --- | --- | --- | --- |
+| `generate_question_candidates` | `document` | `document-worker` | `POST /api/question-generation-tasks/{task_id}/generate-candidates` in non-test environments | `max_retries=2` | `CELERY_TASK_SOFT_TIME_LIMIT` / `CELERY_TASK_TIME_LIMIT` |
+| `parse_visual_document_v2` | `layout` | `layout-worker` | `POST /api/question-generation-tasks/{task_id}/documents/attach-existing` when `PDF_VISUAL_PARSE_EXECUTOR=celery` | `max_retries=2` | `CELERY_TASK_SOFT_TIME_LIMIT` / `CELERY_TASK_TIME_LIMIT` |
+
+Removed Celery task wrappers:
+
+- `parse_document`
+- `generate_questions`
+- `grade_submission`
+- `generate_report`
+
+The underlying synchronous services remain because active API endpoints still call them directly:
+
+- `run_parse_job_sync`
+- `grade_submission_sync`
+- `generate_report_sync`
+- `run_generation_task_sync`
+
+Operational commands:
+
+```powershell
+docker compose up -d --build api document-worker layout-worker admin-web
+docker compose logs --tail=100 document-worker
+docker compose logs --tail=100 layout-worker
+```
+
+Before production rollout, stop old generic workers and verify Redis queues without consuming or deleting messages:
+
+```powershell
+docker compose exec redis redis-cli -n 1 INFO keyspace
+docker compose exec redis redis-cli -n 1 SCAN 0 MATCH "*" COUNT 100
+docker compose exec redis redis-cli -n 1 LLEN document
+docker compose exec redis redis-cli -n 1 LLEN layout
+```
+
+Production Redis status is not inferred from local development checks.
+
 ## Not Handled In This Stage
 
 - Database old table and field deletion.
 - Historical Alembic cleanup.
 - learning/grading ORM drift.
-- UNKNOWN Celery Tasks.
 - Redis historical messages.
-- Docker Worker consolidation.
 - Mock Provider consolidation.
 - `Document` / `DocumentChunk` data migration.
