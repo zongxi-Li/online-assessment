@@ -18,6 +18,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-13 数据库模型、Alembic Head 与生产代码访问一致性修复：未新增开放问题。旧 learning/grading/exam/paper 入口已收口为 410；SQLAlchemy metadata 不再注册本批次确认删除的旧表；正式考试快照判分、全量后端测试、空库迁移、管理端构建、小程序 JS 检查和 Docker 重建均通过。
 - 2026-07-12 工号即工人登录账号邀请注册改造：未新增开放问题。迁移会明确阻断空工号、LEGACY-*、规范化重复、账号占用、异常绑定和无档案 WORKER User；兼容期继续保留 users.employee_no、phone、workshop_id、team_id、position_id。
 - 2026-07-12 培训资料上传移除旧解析并接入 V2：未新增开放问题。上传页现只保存 PDF，不创建旧解析任务或文字切块；V2 工作台关联已有资料后可直接完成视觉解析。
 - 2026-07-12 文本知识块动态 1–3 题与完整覆盖修复：未新增开放问题。现场只生成 2 道文本题的根因是 13 道图片题被错误计入文本覆盖，且旧服务禁止同块多题；现已隔离两类覆盖、按每块内容动态生成 1–3 题，并对 Provider 数量不足执行补调和显式失败记录。

@@ -1,5 +1,18 @@
 ﻿# AI 图片题系统验收矩阵
 
+## 2026-07-13 数据库模型、Alembic Head 与生产代码访问一致性修复
+
+| ID | Acceptance item | Result | Evidence |
+|---|---|---|---|
+| DB-CONSIST-01 | Alembic Head 已删除的旧 learning/grading 表不再注册到 ORM metadata | PASS | `tests/test_database_model_consistency.py`; targeted pytest 13 passed |
+| DB-CONSIST-02 | 旧 learning/grading API 不再查询缺失表，授权调用返回稳定 410 | PASS | `tests/test_exam.py`; `LEGACY_LEARNING_FEATURE_DISABLED` / `LEGACY_GRADING_FEATURE_DISABLED` |
+| DB-CONSIST-03 | 旧 exam/paper API 不再访问 `paper_items` / `paper_blueprints`，授权调用返回稳定 410 | PASS | `tests/test_exam.py`; `LEGACY_EXAM_FEATURE_DISABLED` / `LEGACY_PAPER_FEATURE_DISABLED` |
+| DB-CONSIST-04 | 正式考试快照判分仍写入 `exam_results` / `question_results` | PASS | `pytest tests/test_workshop_training_flow.py tests/test_publish_image_candidate.py -q`: 18 passed |
+| DB-CONSIST-05 | 管理端和小程序旧入口移除，正式 `paper-versions` / `exam-tasks` / worker exams 保留 | PASS | 静态扫描旧 API 仅剩 tombstone 文案、测试和正式 worker exam 路径 |
+| DB-CONSIST-06 | OpenAPI 和应用导入不依赖已删除 Model/Schema | PASS | OpenAPI generation PASS, 180 paths; legacy paths remain deprecated tombstones |
+| DB-CONSIST-07 | 空库迁移到 head 并确认缺表未被重建 | PASS | temp PostgreSQL DB `alembic upgrade head` to `0029`; removed legacy tables query returned 0 rows |
+| DB-CONSIST-08 | 后端全量测试、管理端构建、小程序语法和 Docker 验证通过 | PASS | `pytest -q`: 221 passed, 4 skipped; admin build PASS; mp JS check PASS; Compose rebuild/services healthy |
+
 ## 2026-07-12 工号即工人登录账号邀请注册改造
 
 | ID | Acceptance item | Result | Evidence |

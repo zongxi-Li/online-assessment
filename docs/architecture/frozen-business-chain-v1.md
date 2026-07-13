@@ -1,6 +1,6 @@
 # WeChat Question System Frozen Business Chain V1
 
-This document records the frozen production chain after the third removal batch.
+This document records the frozen production chain after the fourth consistency batch.
 Code facts take precedence over older design notes.
 
 ## Formal Question Generation Chain
@@ -65,6 +65,50 @@ These legacy URLs remain registered only for compatibility and must return HTTP 
 
 The tombstone routes still enforce existing authentication and role dependencies. Authorized old callers receive 410. Unauthorized callers continue to follow the existing auth behavior.
 
+Additional fourth-batch tombstone URLs:
+
+- Legacy paper workflow:
+  - `GET /api/paper-blueprints`
+  - `POST /api/paper-blueprints`
+  - `POST /api/papers/generate`
+  - `GET /api/papers`
+  - `GET /api/papers/{paper_id}/preview`
+  - `POST /api/papers/{paper_id}/publish`
+  - code: `LEGACY_PAPER_FEATURE_DISABLED`
+
+- Legacy exam workflow:
+  - `POST /api/exams`
+  - `POST /api/exams/{exam_id}/publish`
+  - `GET /api/exams`
+  - `GET /api/me/exams`
+  - `POST /api/exams/{exam_id}/attempts`
+  - `GET /api/attempts/{attempt_id}`
+  - `PUT /api/attempts/{attempt_id}/answers/{item_id}`
+  - `POST /api/attempts/{attempt_id}/events`
+  - `POST /api/attempts/{attempt_id}/submit`
+  - code: `LEGACY_EXAM_FEATURE_DISABLED`
+
+- Legacy grading workflow:
+  - `GET /api/grading-tasks`
+  - `POST /api/grading-tasks/{task_id}/run-ai`
+  - `POST /api/grading-results/{task_id}/review`
+  - `POST /api/submissions/{submission_id}/publish-grade`
+  - `POST /api/submissions/{submission_id}/appeals`
+  - `GET /api/me/submissions`
+  - code: `LEGACY_GRADING_FEATURE_DISABLED`
+
+- Legacy learning workflow:
+  - `GET /api/me/wrong-questions`
+  - `POST /api/me/wrong-questions/{wrong_id}/mastered`
+  - `POST /api/me/favorites/{question_id}`
+  - `GET /api/me/learning-report`
+  - `GET /api/classes/{class_id}/learning-report`
+  - `POST /api/recommendations/generate`
+  - `GET /api/me/recommendations`
+  - `GET /api/me/practice/questions`
+  - `POST /api/me/practice/submit`
+  - code: `LEGACY_LEARNING_FEATURE_DISABLED`
+
 ## Formal Question Write Points
 
 - Manual formal question creation:
@@ -122,11 +166,19 @@ Removed Celery task wrappers:
 - `grade_submission`
 - `generate_report`
 
-The underlying synchronous services remain because active API endpoints still call them directly:
+Removed fourth-batch legacy synchronous services:
+
+- `grade_submission_sync`
+- `run_ai_grade_sync`
+- `grade_practice_sync`
+- `update_wrong_questions`
+- `generate_report_sync`
+- `generate_class_report_sync`
+- `generate_recommendations_sync`
+
+The underlying synchronous services that remain are still used by active API endpoints:
 
 - `run_parse_job_sync`
-- `grade_submission_sync`
-- `generate_report_sync`
 - `run_generation_task_sync`
 
 Operational commands:
@@ -152,7 +204,7 @@ Production Redis status is not inferred from local development checks.
 
 - Database old table and field deletion.
 - Historical Alembic cleanup.
-- learning/grading ORM drift.
 - Redis historical messages.
 - Mock Provider consolidation.
 - `Document` / `DocumentChunk` data migration.
+- Legacy `courses/classes/organizations/style_profiles` compatibility drift that touches historical content, identity, or style calibration models.

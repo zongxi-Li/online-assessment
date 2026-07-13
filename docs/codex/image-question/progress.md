@@ -1,5 +1,30 @@
 ﻿# AI 图片题系统任务进度
 
+## 2026-07-13 数据库模型、Alembic Head 与生产代码访问一致性修复
+- Status: COMPLETED
+- Migration: none; 未修改历史 Alembic，未新增 drop 迁移。
+- Scope:
+  - 将旧 learning、grading、exam 与 paper API 收口为稳定 410 tombstone，错误码分别为 `LEGACY_LEARNING_FEATURE_DISABLED`、`LEGACY_GRADING_FEATURE_DISABLED`、`LEGACY_EXAM_FEATURE_DISABLED`、`LEGACY_PAPER_FEATURE_DISABLED`。
+  - 删除仅服务 Head 已删除表的 `models/learning.py`、`models/grading.py` 和 `services/learning_service.py`；`models/__init__.py` 不再向 Alembic metadata 注册这些旧表。
+  - 删除旧提交阅卷、AI 阅卷任务、错题更新和练习判题服务函数；正式判分保留 `grade_snapshot_attempt()`，继续基于 `exam_snapshot` 写入 `exam_results` 和 `question_results`。
+  - 旧 `paper_blueprints/paper_items` 入口收口为 410，ORM 不再声明 `PaperBlueprint` / `PaperItem`。
+  - 移除管理端和小程序未注册/未挂载的旧 learning、practice、wrong-question、legacy exam 和 legacy paper 页面及 API 封装。
+  - 新增 `docs/architecture/database-model-consistency.md`，更新冻结链路文档。
+- Verification:
+  - `python -m compileall apps/api/app apps/api/tests`: PASS.
+  - `cd apps/api; ruff check app tests alembic`: PASS.
+  - `pytest tests/test_database_model_consistency.py tests/test_exam.py tests/test_auth.py -q`: PASS, 13 passed.
+  - `pytest tests/test_workshop_training_flow.py tests/test_publish_image_candidate.py -q`: PASS, 18 passed.
+  - OpenAPI generation: PASS, 180 paths; legacy paths remain as deprecated tombstones.
+  - `pytest -q`: PASS, 221 passed, 4 skipped.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup/chunk warnings only.
+  - mini-program JavaScript syntax check: PASS.
+  - isolated empty PostgreSQL database `smartexam_consistency_20260713` `alembic upgrade head`: PASS; final head `0029`; removed legacy tables query returned 0 rows; temp DB dropped after verification.
+  - `docker compose config --quiet`: PASS.
+  - `docker compose up -d --build api document-worker layout-worker admin-web`: PASS; services healthy.
+  - `docker compose logs --tail=200 api`: PASS; no `relation does not exist`, mapper initialization, import, or OpenAPI schema errors observed.
+- Known issues: no new open issue.
+
 ## 2026-07-12 工号即工人登录账号邀请注册改造
 - Status: COMPLETED
 - Migration: `apps/api/alembic/versions/0029_worker_employee_no_login.py`.
