@@ -60,3 +60,4 @@ design_doc*.txt
 /backups/
 /artifacts/db-cleanup/*.dump
 /artifacts/db-cleanup/*.sql
+video/
