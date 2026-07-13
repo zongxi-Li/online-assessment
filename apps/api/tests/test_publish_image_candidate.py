@@ -13,6 +13,7 @@ from app.models.exam import Exam, ExamAnswer
 from app.models.identity import User
 from app.models.operations import PaperQuestion
 from app.models.question import GeneratedQuestionCandidate, Question, QuestionSourceTrace, QuestionVersion
+from app.models.question_detail import QuestionOption
 from app.services.candidate_review_publish_service import CandidatePublishService
 from app.services.grading_service import grade_objective
 from app.services.paper_export_service import inspect_exported_paper_docx
@@ -44,6 +45,53 @@ async def _publish_image_candidate(auth_client) -> dict:
     published = await auth_client.post(f"/api/question-generation-tasks/{fixture['task_id']}/candidates/{candidate['id']}/publish")
     assert published.status_code == 200, published.text
     return {**fixture, "candidate": candidate, **published.json()["data"]}
+
+
+async def _publish_image_binary_candidate(auth_client) -> dict:
+    fixture = await _seed_image_candidate_fixture(auth_client)
+    generated = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={
+            "document_id": fixture["document_id"],
+            "image_reference_ids": [fixture["reference_id"]],
+            "generation_mode": "IMAGE_BINARY_SINGLE",
+            "option_count": 2,
+            "max_candidates": 20,
+        },
+    )
+    assert generated.status_code == 200, generated.text
+    candidate_id = generated.json()["data"]["candidateIds"][0]
+    listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    candidate = next(item for item in listed.json()["data"]["items"] if item["id"] == candidate_id)
+    approved = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/candidates/{candidate['id']}/approve",
+        json={"comment": "binary ok", "allowPossibleDuplicate": True},
+    )
+    assert approved.status_code == 200, approved.text
+    published = await auth_client.post(f"/api/question-generation-tasks/{fixture['task_id']}/candidates/{candidate['id']}/publish")
+    assert published.status_code == 200, published.text
+    return {**fixture, "candidate": candidate, **published.json()["data"]}
+
+
+@pytest.mark.asyncio
+async def test_image_binary_single_candidate_publish_preserves_two_options_and_required_selection_count(auth_client):
+    data = await _publish_image_binary_candidate(auth_client)
+    question_id = data["questionId"]
+    async with async_session_factory() as session:
+        question = await session.get(Question, question_id)
+        version = await session.scalar(select(QuestionVersion).where(QuestionVersion.question_id == question_id))
+        options = (await session.scalars(select(QuestionOption).where(QuestionOption.question_id == question_id))).all()
+        candidate = await session.get(GeneratedQuestionCandidate, data["candidate"]["id"])
+
+    assert candidate.generation_mode == "IMAGE_BINARY_SINGLE"
+    assert candidate.required_selection_count == 1
+    assert question.question_type == "single_choice"
+    assert question.required_selection_count == 1
+    assert version.required_selection_count == 1
+    assert len(options) == 2
+    assert sum(1 for option in options if option.is_correct) == 1
+    assert json.loads(question.answer)["selected_keys"] == json.loads(candidate.correct_answers)
 
 
 @pytest.mark.asyncio

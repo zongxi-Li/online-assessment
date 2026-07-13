@@ -1,5 +1,25 @@
 # AI 图片题系统任务进度
 
+## 2026-07-13 图片二选一候选题生成增量
+- Status: COMPLETED
+- Migration: none; 复用 `0030_text_generation_modes.py` 已增加的 `generated_question_candidates.generation_mode`、`required_selection_count`，正式题继续复用 `questions.required_selection_count` 与 `question_versions.required_selection_count`。
+- Scope:
+  - 在当前 V2 `generate-image-candidates-from-assets` 图片候选题链路新增显式 `IMAGE_BINARY_SINGLE` 模式，不恢复旧图片题接口、旧二选一服务或平行题库链路。
+  - 新增图片生成模式领域规范：`IMAGE_BINARY_SINGLE -> single_choice / 2 个选项 / 1 个正确答案 / required_selection_count=1`。
+  - 无 `generation_mode` 且 `option_count=4` 的旧图片四选一请求继续兼容；无 `generation_mode` 的 `option_count=2` 继续 422；显式 mode 与 option_count 不一致继续 422。
+  - 图片候选题生成服务按 mode 派生选项数、答案数和必选数；二选一候选题写入 `generation_mode=IMAGE_BINARY_SINGLE`、`required_selection_count=1`、`correct_answers` 与 `options[].correct`。
+  - 图片硬校验不再硬编码四选项，按 mode 校验题型、选项数、正确答案数、必选数、来源图片证据、同语义域和中文输出。
+  - 管理端 V2 审核工作台新增“图片二选一”模式选择；生成请求显式携带 `generation_mode` 与 `option_count=2`；候选题标签、编辑、批准和入库前校验显示“图片二选一 / 2 个选项，选 1 项”。
+  - 发布链路继续复用 `CandidatePublishService`；图片二选一发布为正式 `single_choice`，正式题保存 2 个 `question_options`、1 个 `is_correct` 和 `required_selection_count=1`，图片来源证据保留。
+- Verification:
+  - `python -m compileall apps/api/app apps/api/tests`: PASS.
+  - `cd apps/api; pytest tests/test_generate_image_candidates_from_assets.py tests/test_publish_image_candidate.py -q`: PASS, 18 passed.
+  - `cd apps/api; pytest tests/test_text_generation_modes_phase1.py tests/test_text_generation_modes_phase2.py tests/test_text_generation_modes_phase3_mvp.py -q`: PASS, 54 passed.
+  - `cd apps/api; ruff check app tests alembic`: PASS.
+  - `cd apps/admin; npm run build`: PASS, existing Rollup PURE annotation and chunk size warnings only.
+  - `cd apps/api; pytest -q`: PASS, 279 passed, 4 skipped.
+- Known issues: no new open issue.
+
 ## 2026-07-13 文本二选一 / 四选二生成 Phase 3-MVP
 - Status: COMPLETED
 - Migration: none; 复用 Phase 1 `0030_text_generation_modes.py` 字段。

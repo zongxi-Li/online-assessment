@@ -352,6 +352,14 @@
                       <span>可生成单元 <b>{{ imageCandidateScopeCount }}</b></span>
                       <span>当前图片题 <b>{{ imageCandidateCount }}</b></span>
                     </div>
+                    <div class="text-generation-controls">
+                      <el-radio-group v-model="imageGenerationForm.generationMode" size="small">
+                        <el-radio-button v-for="mode in imageGenerationModes" :key="mode.value" :value="mode.value">
+                          {{ mode.label }}
+                        </el-radio-button>
+                      </el-radio-group>
+                      <span class="mode-description">{{ selectedImageGenerationSpec.description }}</span>
+                    </div>
                     <el-button
                       type="success"
                       :icon="Picture"
@@ -764,7 +772,9 @@ import {
   validateQuestionGenerationTaskCandidate,
 } from '@/api'
 import {
+  candidateGenerationModeSpecs,
   formatDateTime,
+  imageGenerationModeSpecs,
   questionDisplayTypeLabel,
   questionRequiredSelectionText,
   skipReasonLabel,
@@ -827,6 +837,12 @@ const textGenerationModes = [
 const textGenerationForm = reactive({
   generationMode: 'TEXT_BINARY_SINGLE',
   maxCandidates: 10,
+})
+const imageGenerationModes = [
+  imageGenerationModeSpecs.IMAGE_BINARY_SINGLE,
+]
+const imageGenerationForm = reactive({
+  generationMode: 'IMAGE_BINARY_SINGLE',
 })
 const lastTextGenerationSummary = ref(null)
 const editCandidateVisible = ref(false)
@@ -935,6 +951,9 @@ const candidateSourceBlockCount = computed(() => candidateSourceBlocks.value.len
 const selectedTextGenerationSpec = computed(() =>
   textGenerationModeSpecs[textGenerationForm.generationMode] || textGenerationModeSpecs.TEXT_BINARY_SINGLE,
 )
+const selectedImageGenerationSpec = computed(() =>
+  imageGenerationModeSpecs[imageGenerationForm.generationMode] || imageGenerationModeSpecs.IMAGE_BINARY_SINGLE,
+)
 const textGenerationTargetCount = computed(() => {
   const count = Number(textGenerationForm.maxCandidates) || minimumTextGenerationCount.value
   return Math.max(minimumTextGenerationCount.value, Math.min(maximumTextGenerationCount.value, count))
@@ -993,8 +1012,10 @@ const pendingImageReferences = computed(() => allImageReferences.value.filter(
 ))
 const coveredImageReferenceIds = computed(() => {
   const ids = new Set()
+  const generationMode = selectedImageGenerationSpec.value?.value || ''
   for (const row of effectiveCandidateRows.value) {
     if (!isImageToTextCandidate(row) || !isUsableCandidate(row)) continue
+    if (generationMode && candidateGenerationMode(row) !== generationMode) continue
     const referenceId = imageEvidenceValue(row, 'sourceImageReferenceId') || candidateMetadata(row).sourceImageReferenceId
     if (referenceId) ids.add(String(referenceId))
   }
@@ -1333,7 +1354,8 @@ function candidateIdentityKey(row) {
     const metadata = row.model_metadata || {}
     const unitKey = metadata.imageQuestionUnitKey || metadata.image_question_unit_key
     const variant = metadata.imageQuestionVariant || metadata.image_question_variant
-    return 'image:' + (unitKey || (referenceId || 'unknown') + ':' + (variant || blockKey || row.id))
+    const mode = candidateGenerationMode(row) || 'LEGACY_IMAGE_SINGLE_FOUR'
+    return 'image:' + mode + ':' + (unitKey || (referenceId || 'unknown') + ':' + (variant || blockKey || row.id))
   }
   return `text:${row.id || row.content_hash || row.contentHash || blockKey}`
 }
@@ -1410,7 +1432,7 @@ function candidateGenerationMode(row) {
 
 function candidateModeSpec(row) {
   const mode = String(candidateGenerationMode(row) || '').toUpperCase()
-  return textGenerationModeSpecs[mode] || null
+  return candidateGenerationModeSpecs[mode] || null
 }
 
 function candidateRequiredSelectionText(row) {
@@ -1428,8 +1450,9 @@ function candidateOptionRuleText(row) {
 }
 
 function candidateQuestionTypeText(row) {
-  if (isImageToTextCandidate(row)) return '图片单选题'
   const spec = candidateModeSpec(row)
+  if (spec) return spec.label
+  if (isImageToTextCandidate(row)) return '图片单选题'
   return spec ? spec.label : questionDisplayTypeLabel(row)
 }
 
@@ -1967,6 +1990,7 @@ async function normalizeExistingQuestionStems() {
 
 async function generateImageCandidatesFromBindings() {
   if (candidateGenerationBusy.value) return
+  const spec = selectedImageGenerationSpec.value
   if (!imageCandidateGenerationReferences.value.length && pendingImageReferences.value.length) {
     await confirmPendingImageBindings()
   }
@@ -1981,8 +2005,8 @@ async function generateImageCandidatesFromBindings() {
     return
   }
   await ElMessageBox.confirm(
-    `将基于 ${imageCandidateScopeCount.value} 张图片及其已确认知识块生成图片单选候选题。每张图片按有效内容生成 1–3 道，每道题只使用对应图片和当前知识块。生成结果只进入候选题审核，不会直接入正式题库。`,
-    '生成图片单选候选题',
+    `将基于 ${imageCandidateScopeCount.value} 张图片及其已确认知识块生成${spec.label}候选题。每张图片按有效内容生成 1–3 道，每道题只使用对应图片和当前知识块。生成结果只进入候选题审核，不会直接入正式题库。`,
+    `生成${spec.label}候选题`,
     { type: 'info' },
   )
   if (candidateGenerationBusy.value) return
@@ -1992,7 +2016,8 @@ async function generateImageCandidatesFromBindings() {
       document_id: selectedDocumentId.value || undefined,
       knowledge_block_ids: [...new Set(imageCandidateGenerationReferences.value.map(item => item.knowledgeBlockId))],
       image_reference_ids: imageCandidateGenerationReferences.value.map(item => item.referenceId),
-      option_count: 4,
+      generation_mode: spec.value,
+      option_count: spec.optionCount,
       max_candidates: imageCandidateScopeCount.value * 3,
     })
     const data = res.data || {}
@@ -2001,11 +2026,11 @@ async function generateImageCandidatesFromBindings() {
     const skippedDuplicate = data.skippedDuplicate ?? data.skipped_duplicate ?? 0
     const skippedInsufficientDistractors = data.skippedInsufficientDistractors ?? data.skipped_insufficient_distractors ?? 0
     if (generatedCount > 0) {
-      ElMessage.success(`已生成图片单选候选题 ${generatedCount} 道；跳过 ${skippedCount} 道；干扰项不足 ${skippedInsufficientDistractors} 道。`)
+      ElMessage.success(`已生成${spec.label}候选题 ${generatedCount} 道；跳过 ${skippedCount} 道；干扰项不足 ${skippedInsufficientDistractors} 道。`)
     } else if (skippedDuplicate > 0 && skippedDuplicate === skippedCount) {
       ElMessage.info(`${skippedDuplicate} 个图片题方向已经有候选题，本次未重复生成。请直接审核现有图片题。`)
     } else {
-      ElMessage.warning(`未生成图片单选候选题。请检查已确认图片绑定、已确认知识块和干扰项。跳过 ${skippedCount} 道，其中重复 ${skippedDuplicate} 道、干扰项不足 ${skippedInsufficientDistractors} 道。`)
+      ElMessage.warning(`未生成${spec.label}候选题。请检查已确认图片绑定、已确认知识块和干扰项。跳过 ${skippedCount} 道，其中重复 ${skippedDuplicate} 道、干扰项不足 ${skippedInsufficientDistractors} 道。`)
     }
     await loadCandidates()
     candidateKindFilter.value = 'image'

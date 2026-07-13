@@ -139,6 +139,23 @@ export const textGenerationModeSpecs = {
   },
 }
 
+export const imageGenerationModeSpecs = {
+  IMAGE_BINARY_SINGLE: {
+    value: 'IMAGE_BINARY_SINGLE',
+    label: '图片二选一',
+    questionType: 'single_choice',
+    optionCount: 2,
+    correctAnswerCount: 1,
+    requiredSelectionCount: 1,
+    description: '2 个选项，选择 1 项',
+  },
+}
+
+export const candidateGenerationModeSpecs = {
+  ...textGenerationModeSpecs,
+  ...imageGenerationModeSpecs,
+}
+
 const skipReasonLabels = {
   duplicate: '重复题目',
   duplicate_candidate: '候选题重复',
@@ -158,6 +175,16 @@ const skipReasonLabels = {
 export function textGenerationModeLabel(mode) {
   const value = String(mode || '').trim().toUpperCase()
   return textGenerationModeSpecs[value]?.label || mode || '-'
+}
+
+export function imageGenerationModeLabel(mode) {
+  const value = String(mode || '').trim().toUpperCase()
+  return imageGenerationModeSpecs[value]?.label || mode || '-'
+}
+
+export function candidateGenerationModeLabel(mode) {
+  const value = String(mode || '').trim().toUpperCase()
+  return candidateGenerationModeSpecs[value]?.label || mode || '-'
 }
 
 export function skipReasonLabel(reason) {
@@ -200,12 +227,12 @@ export function isImageToTextQuestion(question) {
 }
 
 export function questionDisplayTypeLabel(question) {
-  if (isImageToTextQuestion(question)) return '图片单选题'
   if (!question || typeof question !== 'object') return questionTypeLabel(question)
   const generationMode = question.generation_mode || question.generationMode
-  if (generationMode && textGenerationModeSpecs[String(generationMode).toUpperCase()]) {
-    return textGenerationModeLabel(generationMode)
+  if (generationMode && candidateGenerationModeSpecs[String(generationMode).toUpperCase()]) {
+    return candidateGenerationModeLabel(generationMode)
   }
+  if (isImageToTextQuestion(question)) return '图片单选题'
   const type = question.question_type || question.questionType || question
   const requiredText = questionRequiredSelectionText(question)
   if (requiredText && String(type).toLowerCase() === 'multiple_choice') {

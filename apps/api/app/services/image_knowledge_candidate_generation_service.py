@@ -15,6 +15,13 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.image_generation_modes import (
+    LEGACY_IMAGE_SINGLE_FOUR,
+    ImageGenerationModeSpec,
+    get_image_generation_mode_spec,
+    get_legacy_image_single_four_spec,
+    normalize_image_generation_mode,
+)
 from app.models.document_knowledge import DocumentKnowledgeBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
 from app.models.source_document_image import (
@@ -102,8 +109,9 @@ class ImageQuestionScope:
 class ImageKnowledgeCandidateValidationService:
     """Strict validation for generated image evidence candidates."""
 
-    def validate(self, payload: dict[str, Any], scope: ImageQuestionScope) -> dict[str, Any]:
+    def validate(self, payload: dict[str, Any], scope: ImageQuestionScope, spec: ImageGenerationModeSpec | None = None) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
+        spec = spec or self._spec_from_payload(payload)
         metadata = payload.get("modelMetadata") or {}
         evidence = payload.get("sourceEvidence") or []
         evidence_item = evidence[0] if evidence else {}
@@ -118,12 +126,17 @@ class ImageKnowledgeCandidateValidationService:
             None,
         )
 
-        if payload.get("optionCount") != 4:
-            issues.append(issue("OPTION_COUNT_INVALID", "optionCount", "图片单选候选题必须是 4 个选项"))
-        if payload.get("questionType") != "single_choice":
-            issues.append(issue("QUESTION_TYPE_INVALID", "questionType", "图片候选题第一版必须沿用 single_choice"))
+        if payload.get("optionCount") != spec.option_count:
+            issues.append(issue("OPTION_COUNT_INVALID", "optionCount", f"图片候选题必须是 {spec.option_count} 个选项"))
+        if payload.get("questionType") != spec.question_type:
+            issues.append(issue("QUESTION_TYPE_INVALID", "questionType", "图片候选题必须沿用 single_choice"))
+        if payload.get("requiredSelectionCount") not in {None, spec.required_selection_count}:
+            issues.append(issue("REQUIRED_SELECTION_COUNT_INVALID", "requiredSelectionCount", "必选数量与生成模式不一致"))
         if metadata.get("imageQuestionMode") != IMAGE_QUESTION_MODE:
             issues.append(issue("IMAGE_MODE_INVALID", "modelMetadata.imageQuestionMode", "缺少 IMAGE_TO_TEXT 标记"))
+        payload_generation_mode = payload.get("generationMode") or payload.get("generation_mode") or metadata.get("generationMode") or metadata.get("generation_mode")
+        if spec.persist_generation_mode and payload_generation_mode != spec.generation_mode:
+            issues.append(issue("GENERATION_MODE_INVALID", "modelMetadata.generationMode", "图片生成模式缺失或不一致"))
         if focus_bundle is None:
             issues.append(issue("IMAGE_SCOPE_MISMATCH", "modelMetadata", "题目来源必须属于当前图片及其绑定知识块"))
             focus_bundle = scope.primary
@@ -144,14 +157,19 @@ class ImageKnowledgeCandidateValidationService:
         correct_answers = [str(item).upper() for item in payload.get("correctAnswers") or []]
         keys = [str(option.get("key") or "").upper() for option in options]
         option_texts = [str(option.get("content") or "").strip() for option in options]
-        if keys != ["A", "B", "C", "D"] or len(options) != 4:
-            issues.append(issue("OPTIONS_INVALID", "options", "选项必须是 A/B/C/D 四项"))
+        expected_keys = [chr(65 + index) for index in range(spec.option_count)]
+        if keys != expected_keys or len(options) != spec.option_count:
+            issues.append(issue("OPTIONS_INVALID", "options", f"选项必须是 {'/'.join(expected_keys)} 共 {spec.option_count} 项"))
+        if self._looks_non_chinese(str(payload.get("stem") or "")):
+            issues.append(issue("LANGUAGE_MISMATCH", "stem", "题干必须使用中文"))
         normalized_options = [normalize_text(text) for text in option_texts]
-        if len(set(normalized_options)) != 4:
+        if len(set(normalized_options)) != spec.option_count:
             issues.append(issue("OPTION_DUPLICATE", "options", "选项文本不得重复"))
         for index, text in enumerate(option_texts):
             field = f"options.{keys[index] or index}"
             norm = normalized_options[index]
+            if self._looks_non_chinese(text):
+                issues.append(issue("LANGUAGE_MISMATCH", field, "选项必须使用中文"))
             if len(norm) < MIN_OPTION_CHARS:
                 issues.append(issue("OPTION_TOO_SHORT", field, "选项过短"))
             if len(norm) > MAX_OPTION_CHARS:
@@ -167,8 +185,8 @@ class ImageKnowledgeCandidateValidationService:
                         "选项引用了当前图片题知识块之外的内容",
                     )
                 )
-        if len(correct_answers) != 1:
-            issues.append(issue("ANSWER_COUNT_INVALID", "correctAnswers", "正确答案必须唯一"))
+        if len(correct_answers) != spec.correct_answer_count:
+            issues.append(issue("ANSWER_COUNT_INVALID", "correctAnswers", f"正确答案必须为 {spec.correct_answer_count} 个"))
         elif correct_answers[0] not in keys:
             issues.append(issue("ANSWER_KEY_INVALID", "correctAnswers", "正确答案 key 必须存在于选项中"))
         else:
@@ -187,6 +205,14 @@ class ImageKnowledgeCandidateValidationService:
 
         return {"passed": not has_blocking_issues(issues), "issues": issues, "validatorVersion": VALIDATOR_VERSION}
 
+    def _spec_from_payload(self, payload: dict[str, Any]) -> ImageGenerationModeSpec:
+        metadata = payload.get("modelMetadata") or {}
+        generation_mode = payload.get("generationMode") or payload.get("generation_mode") or metadata.get("generationMode") or metadata.get("generation_mode")
+        normalized = normalize_image_generation_mode(generation_mode)
+        if normalized:
+            return get_image_generation_mode_spec(normalized)
+        return get_legacy_image_single_four_spec()
+
     def _is_weak_distractor(self, text: str) -> bool:
         return any(term in text for term in WEAK_DISTRACTOR_TERMS)
 
@@ -197,6 +223,11 @@ class ImageKnowledgeCandidateValidationService:
             return False
         shared_chars = set(correct) & set(option)
         return len(shared_chars) >= 2 or SequenceMatcher(None, correct, option).ratio() >= 0.22
+
+    def _looks_non_chinese(self, text: str) -> bool:
+        if re.search(r"[\u4e00-\u9fff]", text):
+            return False
+        return bool(re.search(r"[A-Za-z]{8,}", text))
 
 
 class ImageKnowledgeCandidateGenerationService:
@@ -214,11 +245,11 @@ class ImageKnowledgeCandidateGenerationService:
         knowledge_block_ids: list[str] | None = None,
         image_reference_ids: list[str] | None = None,
         option_count: int = 4,
+        generation_mode: str | None = None,
         max_candidates: int = 20,
         created_by: str | None = None,
     ) -> dict[str, Any]:
-        if option_count != 4:
-            raise HTTPException(status_code=422, detail="旧二选一生成链路已清理，option_count 仅支持 4")
+        spec = self._resolve_generation_mode_spec(generation_mode, option_count)
         max_candidates = max(1, min(int(max_candidates), 100))
         if document_id:
             await self._ensure_document_in_task(db, task, document_id)
@@ -248,12 +279,15 @@ class ImageKnowledgeCandidateGenerationService:
             else 0,
             "candidateIds": [],
             "imageScopeCount": len(scopes),
+            "generationMode": spec.generation_mode if spec.persist_generation_mode else None,
+            "optionCount": spec.option_count,
+            "requiredSelectionCount": spec.required_selection_count if spec.persist_generation_mode else None,
         }
 
         for scope in scopes:
             if len(created) >= max_candidates:
                 break
-            variants = self._scope_payloads(scope)
+            variants = self._scope_payloads(scope, spec)
             if not variants:
                 stats["skippedInsufficientDistractors"] += 1
                 continue
@@ -264,7 +298,7 @@ class ImageKnowledgeCandidateGenerationService:
                 if variant_key in existing_variant_keys:
                     stats["skippedDuplicate"] += 1
                     continue
-                validation = self.validator.validate(payload, scope)
+                validation = self.validator.validate(payload, scope, spec)
                 if not validation["passed"]:
                     stats["skippedValidationFailed"] += 1
                     continue
@@ -273,10 +307,12 @@ class ImageKnowledgeCandidateGenerationService:
                     tenant_id=task.tenant_id,
                     generation_task_id=task.id,
                     source_document_id=None,
-                    question_type="single_choice",
+                    question_type=spec.question_type,
                     stem=payload["stem"],
                     options=json_dumps(payload["options"]),
                     correct_answers=json_dumps(payload["correctAnswers"]),
+                    generation_mode=spec.generation_mode if spec.persist_generation_mode else None,
+                    required_selection_count=spec.required_selection_count if spec.persist_generation_mode else None,
                     status="PENDING_REVIEW",
                     validation_status="PASSED",
                     validation_result=json_dumps({"imageKnowledgeCandidateValidation": validation}),
@@ -324,6 +360,20 @@ class ImageKnowledgeCandidateGenerationService:
             + stats["skippedInvalidReference"]
         )
         return stats
+
+    def _resolve_generation_mode_spec(self, generation_mode: str | None, option_count: int) -> ImageGenerationModeSpec:
+        normalized = normalize_image_generation_mode(generation_mode)
+        if normalized:
+            try:
+                spec = get_image_generation_mode_spec(normalized)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"非法 generation_mode: {generation_mode}") from exc
+            if option_count != spec.option_count:
+                raise HTTPException(status_code=422, detail="option_count 与 generation_mode 不一致")
+            return spec
+        if option_count != 4:
+            raise HTTPException(status_code=422, detail="旧二选一生成链路已清理，option_count=2 必须显式使用 IMAGE_BINARY_SINGLE")
+        return get_legacy_image_single_four_spec()
 
     async def _ensure_document_in_task(self, db: AsyncSession, task: QuestionGenerationTask, document_id: str) -> None:
         document = await db.scalar(
@@ -425,8 +475,9 @@ class ImageKnowledgeCandidateGenerationService:
                 continue
             reference_id = metadata.get("sourceImageReferenceId") or metadata.get("source_image_reference_id")
             variant = metadata.get("imageQuestionVariant") or metadata.get("image_question_variant") or "standard_requirement"
+            mode = row.generation_mode or metadata.get("generationMode") or metadata.get("generation_mode") or LEGACY_IMAGE_SINGLE_FOUR
             if reference_id:
-                variant_keys.add(f"{reference_id}:{variant}")
+                variant_keys.add(f"{mode}:{reference_id}:{variant}")
         return variant_keys
 
     def _group_image_scopes(self, bundles: list[ImageReferenceBundle]) -> list[ImageQuestionScope]:
@@ -435,7 +486,7 @@ class ImageKnowledgeCandidateGenerationService:
             grouped.setdefault(bundle.occurrence.id, []).append(bundle)
         return [ImageQuestionScope(tuple(group)) for group in grouped.values()]
 
-    def _scope_payloads(self, scope: ImageQuestionScope) -> list[dict[str, Any]]:
+    def _scope_payloads(self, scope: ImageQuestionScope, spec: ImageGenerationModeSpec) -> list[dict[str, Any]]:
         eligible: list[ImageReferenceBundle] = []
         seen_focuses: set[str] = set()
         for bundle in scope.bundles:
@@ -451,7 +502,8 @@ class ImageKnowledgeCandidateGenerationService:
         for bundle in eligible[:3]:
             correct_text = self._answer_text(bundle.block)
             distractors = self._focused_distractors(bundle.block, correct_text)
-            if len(distractors) < 3:
+            required_distractors = spec.option_count - spec.correct_answer_count
+            if len(distractors) < required_distractors:
                 continue
             focus = self._question_focus(bundle.block)
             action = self._field_text(bundle.block.inspection_action)
@@ -461,8 +513,9 @@ class ImageKnowledgeCandidateGenerationService:
                 self._payload(
                     scope,
                     bundle,
+                    spec,
                     correct_text,
-                    distractors[:3],
+                    distractors[:required_distractors],
                     variant="knowledge_focus",
                     stem=stem,
                 )
@@ -526,6 +579,7 @@ class ImageKnowledgeCandidateGenerationService:
         self,
         scope: ImageQuestionScope,
         bundle: ImageReferenceBundle,
+        spec: ImageGenerationModeSpec,
         correct_text: str,
         distractors: list[dict[str, str | None]],
         *,
@@ -572,17 +626,19 @@ class ImageKnowledgeCandidateGenerationService:
             "sourceBlockIds": json_loads(bundle.block.source_block_ids_json, []),
         }
         option_source_ids = [option["knowledgeBlockId"] for option in keyed_options if option.get("knowledgeBlockId")]
-        return {
+        payload = {
             "questionType": "single_choice",
             "stem": stem,
-            "optionCount": 4,
+            "optionCount": spec.option_count,
+            "requiredSelectionCount": spec.required_selection_count,
             "options": keyed_options,
             "correctAnswers": [correct_key],
             "sourceEvidence": [evidence],
             "modelMetadata": {
                 "source": "source_document_image_references",
                 "imageQuestionMode": IMAGE_QUESTION_MODE,
-                "optionCount": 4,
+                "optionCount": spec.option_count,
+                "requiredSelectionCount": spec.required_selection_count,
                 "sourceDocumentId": bundle.reference.source_document_id,
                 "sourceImageReferenceId": bundle.reference.id,
                 "sourceImageAssetId": bundle.asset.id,
@@ -601,10 +657,17 @@ class ImageKnowledgeCandidateGenerationService:
                 "prompt_version": PROMPT_VERSION,
             },
         }
+        if spec.persist_generation_mode:
+            payload["generationMode"] = spec.generation_mode
+            payload["modelMetadata"]["generationMode"] = spec.generation_mode
+            evidence["generationMode"] = spec.generation_mode
+            evidence["requiredSelectionCount"] = spec.required_selection_count
+        return payload
 
     def _variant_key(self, payload: dict[str, Any]) -> str:
         metadata = payload.get("modelMetadata") or {}
-        return f"{metadata.get('sourceImageReferenceId')}:{metadata.get('imageQuestionVariant') or 'standard_requirement'}"
+        mode = payload.get("generationMode") or metadata.get("generationMode") or metadata.get("generation_mode") or LEGACY_IMAGE_SINGLE_FOUR
+        return f"{mode}:{metadata.get('sourceImageReferenceId')}:{metadata.get('imageQuestionVariant') or 'standard_requirement'}"
 
     def _answer_text(self, block: DocumentKnowledgeBlock) -> str:
         raw = block.standard or block.acceptance_criteria or block.source_text or ""
@@ -706,6 +769,8 @@ class ImageKnowledgeCandidateGenerationService:
             "questionType": candidate.question_type,
             "stem": candidate.stem,
             "optionCount": len(options),
+            "generationMode": candidate.generation_mode,
+            "requiredSelectionCount": candidate.required_selection_count,
             "options": options,
             "correctAnswers": json_loads(candidate.correct_answers, []),
             "sourceEvidence": json_loads(candidate.source_evidence, []),

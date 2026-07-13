@@ -266,6 +266,52 @@ async def test_generate_image_candidates_from_confirmed_binding_writes_only_cand
 
 
 @pytest.mark.asyncio
+async def test_generate_image_binary_single_from_confirmed_binding_writes_mode_fields(auth_client):
+    fixture = await _seed_image_candidate_fixture(auth_client)
+    async with async_session_factory() as session:
+        before_questions = await session.scalar(select(func.count()).select_from(Question))
+        before_versions = await session.scalar(select(func.count()).select_from(QuestionVersion))
+        before_paper_questions = await session.scalar(select(func.count()).select_from(PaperQuestion))
+
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={
+            "document_id": fixture["document_id"],
+            "image_reference_ids": [fixture["reference_id"]],
+            "generation_mode": "IMAGE_BINARY_SINGLE",
+            "option_count": 2,
+            "max_candidates": 20,
+        },
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["generatedCount"] == 1
+    assert data["generationMode"] == "IMAGE_BINARY_SINGLE"
+    assert data["optionCount"] == 2
+    assert data["requiredSelectionCount"] == 1
+
+    listed = await auth_client.get(f"/api/question-generation-tasks/{fixture['task_id']}/candidates")
+    assert listed.status_code == 200, listed.text
+    candidate = listed.json()["data"]["items"][0]
+    assert candidate["question_type"] == "single_choice"
+    assert candidate["generation_mode"] == "IMAGE_BINARY_SINGLE"
+    assert candidate["required_selection_count"] == 1
+    assert candidate["model_metadata"]["imageQuestionMode"] == "IMAGE_TO_TEXT"
+    assert candidate["model_metadata"]["generationMode"] == "IMAGE_BINARY_SINGLE"
+    assert len(candidate["options"]) == 2
+    assert len(candidate["correct_answers"]) == 1
+    assert sum(1 for option in candidate["options"] if option.get("correct")) == 1
+
+    async with async_session_factory() as session:
+        after_questions = await session.scalar(select(func.count()).select_from(Question))
+        after_versions = await session.scalar(select(func.count()).select_from(QuestionVersion))
+        after_paper_questions = await session.scalar(select(func.count()).select_from(PaperQuestion))
+    assert after_questions == before_questions
+    assert after_versions == before_versions
+    assert after_paper_questions == before_paper_questions
+
+
+@pytest.mark.asyncio
 async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_block(auth_client):
     fixture = await _seed_image_candidate_fixture(auth_client)
 
@@ -308,13 +354,24 @@ async def test_text_candidate_does_not_hide_image_candidate_for_same_knowledge_b
 
 
 @pytest.mark.asyncio
-async def test_generate_image_candidates_rejects_binary_and_old_image_api(auth_client):
+async def test_generate_image_candidates_requires_explicit_binary_mode_and_old_image_api_stays_removed(auth_client):
     fixture = await _seed_image_candidate_fixture(auth_client)
     response = await auth_client.post(
         f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
         json={"image_reference_ids": [fixture["reference_id"]], "option_count": 2, "max_candidates": 20},
     )
     assert response.status_code == 422
+
+    mismatch = await auth_client.post(
+        f"/api/question-generation-tasks/{fixture['task_id']}/generate-image-candidates-from-assets",
+        json={
+            "image_reference_ids": [fixture["reference_id"]],
+            "generation_mode": "IMAGE_BINARY_SINGLE",
+            "option_count": 4,
+            "max_candidates": 20,
+        },
+    )
+    assert mismatch.status_code == 422
 
     old_image = await auth_client.post("/api/question-candidates/generate/image", json={})
     assert old_image.status_code == 404

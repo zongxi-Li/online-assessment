@@ -19,6 +19,7 @@ from app.core.deps import (
     require_admin_role,
     require_permission,
 )
+from app.core.image_generation_modes import get_image_generation_mode_spec, normalize_image_generation_mode
 from app.core.text_generation_modes import (
     get_text_generation_mode_spec,
     normalize_text_generation_mode,
@@ -153,14 +154,30 @@ class ImageKnowledgeCandidateGenerationRequest(BaseModel):
     knowledge_block_ids: list[str] | None = None
     image_reference_ids: list[str] | None = None
     option_count: int = 4
+    generation_mode: str | None = None
     max_candidates: int = Field(default=20, ge=1, le=100)
 
     @field_validator("option_count")
     @classmethod
     def validate_option_count(cls, value: int) -> int:
-        if value != 4:
-            raise ValueError("旧二选一生成链路已清理，option_count 仅支持 4")
+        if value not in {2, 4}:
+            raise ValueError("option_count 仅支持 2 或 4，且 2 必须显式使用 IMAGE_BINARY_SINGLE")
         return value
+
+    @model_validator(mode="after")
+    def validate_generation_mode_compatibility(self):
+        normalized = normalize_image_generation_mode(self.generation_mode)
+        fields_set = self.model_fields_set
+        if normalized is not None:
+            spec = get_image_generation_mode_spec(normalized)
+            if "option_count" in fields_set and self.option_count != spec.option_count:
+                raise ValueError("option_count 与 generation_mode 不一致")
+            self.generation_mode = spec.generation_mode
+            self.option_count = spec.option_count
+            return self
+        if self.option_count != 4:
+            raise ValueError("旧二选一生成链路已清理，option_count=2 必须显式使用 IMAGE_BINARY_SINGLE")
+        return self
 
 
 class CandidateEditRequest(BaseModel):
@@ -879,6 +896,7 @@ async def generate_generation_task_image_candidates_from_assets(
         knowledge_block_ids=payload.knowledge_block_ids,
         image_reference_ids=payload.image_reference_ids,
         option_count=payload.option_count,
+        generation_mode=payload.generation_mode,
         max_candidates=payload.max_candidates,
         created_by=user.id,
     )

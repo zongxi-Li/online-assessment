@@ -18,6 +18,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-13 图片二选一候选题生成增量：未新增开放问题。`IMAGE_BINARY_SINGLE` 已接入当前 V2 图片候选题生成、候选题强校验、管理端审核入口和正式题发布承载；旧图片接口仍保持 404，无显式 mode 的 `option_count=2` 仍返回 422。
 - 2026-07-13 文本二选一 / 四选二生成 Phase 3-MVP：未新增开放问题。管理端显式模式选择、候选题编辑/校验、批准/发布前强校验、正式题入库字段保留和试卷预览可见闭环已完成；本阶段未修改小程序、判分、Prompt、真实模型 Provider 或导出。
 - 2026-07-13 文本二选一 / 四选二生成 Phase 2：未新增开放问题。显式二选一与四选二已接入 Knowledge Block 文本候选题生成、Provider DTO、Prompt schema、硬校验、skip reason 统计和有界 repair；本阶段未调用真实模型，未修改管理端、小程序、判分、组卷或导出。
 - 2026-07-13 文本二选一 / 四选二生成 Phase 1：未新增开放问题。领域字段、迁移、Schema 与兼容规则已落地；显式新模式暂不调用模型生成，后续 Phase 2 接 Prompt 与 JSON Schema。

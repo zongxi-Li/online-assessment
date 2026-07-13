@@ -15,7 +15,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.text_generation_modes import get_text_generation_mode_spec
+from app.core.image_generation_modes import get_image_generation_mode_spec, normalize_image_generation_mode
+from app.core.text_generation_modes import get_text_generation_mode_spec, normalize_text_generation_mode
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentKnowledgePoint, SourceDocument
 from app.models.identity import User
 from app.models.question import (
@@ -220,13 +221,26 @@ def option_key(option: dict[str, Any], index: int) -> str:
     return str(option.get("key") or chr(65 + index)).upper()
 
 
+def get_candidate_generation_mode_spec(generation_mode: str):
+    normalized_text = normalize_text_generation_mode(generation_mode)
+    if normalized_text is not None:
+        try:
+            return get_text_generation_mode_spec(normalized_text)
+        except ValueError:
+            pass
+    normalized_image = normalize_image_generation_mode(generation_mode)
+    if normalized_image is not None:
+        return get_image_generation_mode_spec(normalized_image)
+    raise ValueError(f"invalid generation_mode: {generation_mode}")
+
+
 def validate_text_generation_mode_candidate_shape(candidate_or_payload: GeneratedQuestionCandidate | dict[str, Any]) -> None:
     payload = candidate_to_payload(candidate_or_payload) if isinstance(candidate_or_payload, GeneratedQuestionCandidate) else dict(candidate_or_payload)
     generation_mode = payload.get("generation_mode") or payload.get("generationMode")
     if not generation_mode:
         return
     try:
-        spec = get_text_generation_mode_spec(generation_mode)
+        spec = get_candidate_generation_mode_spec(generation_mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=f"非法 generation_mode: {generation_mode}") from exc
 

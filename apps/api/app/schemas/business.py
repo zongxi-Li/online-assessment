@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.image_generation_modes import get_image_generation_mode_spec, normalize_image_generation_mode
 from app.core.text_generation_modes import get_text_generation_mode_spec, normalize_text_generation_mode
 
 
@@ -23,6 +24,19 @@ def _parse_json_field(v: Any, default: Any = None) -> Any:
         except (json.JSONDecodeError, TypeError):
             return default
     return default
+
+
+def _get_candidate_generation_mode_spec(mode: str | None):
+    normalized_text = normalize_text_generation_mode(mode)
+    if normalized_text is not None:
+        try:
+            return get_text_generation_mode_spec(normalized_text)
+        except ValueError:
+            pass
+    normalized_image = normalize_image_generation_mode(mode)
+    if normalized_image is not None:
+        return get_image_generation_mode_spec(normalized_image)
+    return None
 
 
 # ===== Question =====
@@ -206,10 +220,9 @@ class GeneratedQuestionCandidateCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_generation_mode_spec(self):
-        normalized = normalize_text_generation_mode(self.generation_mode)
-        if normalized is None:
+        spec = _get_candidate_generation_mode_spec(self.generation_mode)
+        if spec is None:
             return self
-        spec = get_text_generation_mode_spec(normalized)
         if self.question_type != spec.question_type:
             raise ValueError("question_type 与 generation_mode 不一致")
         if self.options and len(self.options) != spec.option_count:
