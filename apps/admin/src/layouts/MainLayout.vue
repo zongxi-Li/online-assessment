@@ -78,21 +78,26 @@
       </el-header>
 
       <el-main class="main-content">
-        <router-view v-slot="{ Component }">
+        <router-view v-slot="{ Component, route: viewRoute }">
           <transition name="fade" mode="out-in">
-            <div v-if="routeRenderError" :key="`error-${route.fullPath}`" class="route-state">
-              <el-empty description="页面加载失败">
-                <el-button type="primary" @click="retryCurrentRoute">重新加载</el-button>
-              </el-empty>
+            <div :key="`${viewRoute.fullPath}:${routeReloadKey}`" class="route-view-shell">
+              <div v-if="routeRenderError" class="route-state">
+                <el-empty description="页面加载失败">
+                  <el-button type="primary" @click="retryCurrentRoute">重新加载</el-button>
+                </el-empty>
+              </div>
+              <Suspense v-else-if="Component" :timeout="0">
+                <component :is="Component" :key="viewRoute.fullPath" />
+                <template #fallback>
+                  <div class="route-state">
+                    <el-skeleton :rows="8" animated />
+                  </div>
+                </template>
+              </Suspense>
+              <div v-else class="route-state">
+                <el-skeleton :rows="8" animated />
+              </div>
             </div>
-            <Suspense v-else :key="`${route.fullPath}:${routeReloadKey}`">
-              <component :is="Component" />
-              <template #fallback>
-                <div class="route-state">
-                  <el-skeleton :rows="8" animated />
-                </div>
-              </template>
-            </Suspense>
           </transition>
         </router-view>
       </el-main>
@@ -292,6 +297,10 @@ onBeforeUnmount(() => {
 
 .route-state {
   padding: 24px;
+}
+
+.route-view-shell {
+  min-height: 100%;
 }
 
 :global(.mobile-nav-drawer) {

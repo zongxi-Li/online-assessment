@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUserStore } from '@/stores/user'
+import { clearRouteAssetReloadState, isRouteAssetLoadError, reloadForRouteAssetOnce } from '@/utils/routeRecovery'
 
 const routes = [
   {
@@ -160,23 +161,13 @@ const router = createRouter({
   routes,
 })
 
-const CHUNK_RELOAD_KEY = 'admin-route-chunk-reload'
-
-function isStaleChunkError(error) {
-  const message = String(error?.message || error || '')
-  return /dynamically imported module|failed to fetch dynamically imported module|loading chunk|module script failed|importing a module script|chunk load failed|css chunk load failed/i.test(message)
-}
-
 router.onError((error, to) => {
-  if (!isStaleChunkError(error)) return
-  const target = to?.fullPath || window.location.pathname + window.location.search
-  if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === target) return
-  sessionStorage.setItem(CHUNK_RELOAD_KEY, target)
-  window.location.assign(target)
+  if (!isRouteAssetLoadError(error)) return
+  reloadForRouteAssetOnce(to?.fullPath)
 })
 
 router.afterEach(() => {
-  sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+  clearRouteAssetReloadState()
 })
 
 router.beforeEach(async (to, from, next) => {

@@ -8,8 +8,11 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
 import './assets/main.css'
+import { installRouteAssetRecovery } from './utils/routeRecovery'
 
 const app = createApp(App)
+
+installRouteAssetRecovery()
 
 // 注册所有 Element Plus 图标
 for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
