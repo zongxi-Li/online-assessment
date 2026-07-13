@@ -24,46 +24,10 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     task_default_queue=settings.CELERY_DOCUMENT_QUEUE,
     task_routes={
-        "parse_document": {"queue": settings.CELERY_DOCUMENT_QUEUE},
-        "generate_questions": {"queue": settings.CELERY_DOCUMENT_QUEUE},
         "generate_question_candidates": {"queue": settings.CELERY_DOCUMENT_QUEUE},
-        "grade_submission": {"queue": settings.CELERY_DOCUMENT_QUEUE},
-        "generate_report": {"queue": settings.CELERY_DOCUMENT_QUEUE},
         "parse_visual_document_v2": {"queue": settings.CELERY_LAYOUT_QUEUE},
     },
 )
-
-
-@celery_app.task(name="parse_document", bind=True, max_retries=3)
-def parse_document_task(self, job_id: str, tenant_id: str):
-    """文档解析异步任务"""
-    import asyncio
-
-    from app.database import async_session_factory
-    from app.services.content_service import run_parse_job_sync
-
-    async def _run():
-        async with async_session_factory() as db:
-            await run_parse_job_sync(db, job_id, tenant_id)
-            await db.commit()
-
-    asyncio.run(_run())
-
-
-@celery_app.task(name="generate_questions", bind=True, max_retries=3)
-def generate_questions_task(self, task_id: str, tenant_id: str, user_id: str):
-    """AI 出题异步任务"""
-    import asyncio
-
-    from app.database import async_session_factory
-    from app.services.question_service import run_generation_task_sync
-
-    async def _run():
-        async with async_session_factory() as db:
-            await run_generation_task_sync(db, task_id, tenant_id, user_id)
-            await db.commit()
-
-    asyncio.run(_run())
 
 
 @celery_app.task(name="generate_question_candidates", bind=True, max_retries=2)
@@ -109,33 +73,3 @@ def parse_visual_document_v2_task(self, parse_task_id: str, enable_visual: bool 
     asyncio.run(_run())
 
 
-@celery_app.task(name="grade_submission", bind=True, max_retries=2)
-def grade_submission_task(self, attempt_id: str, tenant_id: str):
-    """阅卷异步任务"""
-    import asyncio
-
-    from app.database import async_session_factory
-    from app.services.grading_service import grade_submission_sync
-
-    async def _run():
-        async with async_session_factory() as db:
-            await grade_submission_sync(db, attempt_id, tenant_id)
-            await db.commit()
-
-    asyncio.run(_run())
-
-
-@celery_app.task(name="generate_report")
-def generate_report_task(user_id: str, tenant_id: str):
-    """生成学习报告"""
-    import asyncio
-
-    from app.database import async_session_factory
-    from app.services.learning_service import generate_report_sync
-
-    async def _run():
-        async with async_session_factory() as db:
-            await generate_report_sync(db, user_id, tenant_id)
-            await db.commit()
-
-    asyncio.run(_run())
