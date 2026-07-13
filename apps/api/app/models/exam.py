@@ -20,7 +20,7 @@ class Exam(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base):
         String(36), ForeignKey("paper_versions.id"), index=True, nullable=True
     )
     workshop_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("workshops.id"), index=True, nullable=True)
-    class_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("classes.id"), nullable=True)
+    class_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     exam_type: Mapped[str] = mapped_column(String(30), default="formal")  # formal/practice/mock
@@ -84,7 +84,7 @@ class ExamAnswer(TimestampMixin, TenantMixin, AuditMixin, SoftDeleteMixin, Base)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=gen_uuid)
     attempt_id: Mapped[str] = mapped_column(String(36), ForeignKey("exam_attempts.id"), nullable=False)
-    paper_item_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("paper_items.id"), nullable=True)
+    paper_item_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     paper_question_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     question_id: Mapped[str] = mapped_column(String(36), ForeignKey("questions.id"), nullable=False)
     answer: Mapped[str] = mapped_column(Text, default="")  # JSON: 学生答案

@@ -27,16 +27,7 @@ from app.models.document_knowledge import (
     SourceDocument,
 )
 from app.models.exam import Exam, ExamAnswer, ExamAttempt, ExamEvent
-from app.models.grading import Appeal, GradingTask, Submission
 from app.models.identity import Class, ClassMember, Organization, Role, Tenant, User
-from app.models.learning import (
-    FavoriteQuestion,
-    KnowledgeMastery,
-    LearningEvent,
-    LearningReport,
-    Recommendation,
-    WrongQuestion,
-)
 from app.models.operations import (
     ExamParticipant,
     ExamResult,
@@ -46,7 +37,7 @@ from app.models.operations import (
     PaperVersion,
     QuestionResult,
 )
-from app.models.paper import Paper, PaperBlueprint, PaperItem
+from app.models.paper import Paper
 from app.models.platform import AuditLog, FileRecord, Notification, SystemConfig
 from app.models.question import (
     GeneratedQuestionCandidate,
@@ -120,8 +111,6 @@ __all__ = [
     "StyleProfileVersion",
     # paper
     "Paper",
-    "PaperBlueprint",
-    "PaperItem",
     "PaperVersion",
     "PaperQuestion",
     # exam
@@ -134,17 +123,6 @@ __all__ = [
     "ExamResult",
     "QuestionResult",
     "ExportRecord",
-    # grading
-    "GradingTask",
-    "Submission",
-    "Appeal",
-    # learning
-    "WrongQuestion",
-    "FavoriteQuestion",
-    "LearningEvent",
-    "KnowledgeMastery",
-    "LearningReport",
-    "Recommendation",
     # aiops
     "AITask",
     "AICall",
