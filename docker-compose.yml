@@ -103,7 +103,6 @@ services:
              uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
   document-worker:
-    profiles: ["split-workers"]
     build: *api_build
     env_file: .env
     environment:
@@ -124,7 +123,6 @@ services:
       -n document-worker@%h
 
   layout-worker:
-    profiles: ["split-workers"]
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.layout-worker
@@ -147,26 +145,6 @@ services:
       --concurrency=${LAYOUT_WORKER_CONCURRENCY:-1}
       -Q layout
       -n layout-worker@%h
-
-  worker:
-    build: *api_build
-    env_file: .env
-    environment:
-      <<: *api_env
-      DOCUMENT_WORKER_CONCURRENCY: ${DOCUMENT_WORKER_CONCURRENCY:-2}
-    depends_on: *api_depends
-    healthcheck:
-      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d worker@$$HOSTNAME | grep -q pong"]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 20s
-    command: >
-      celery -A app.worker.celery_app worker
-      --loglevel=info
-      --concurrency=${DOCUMENT_WORKER_CONCURRENCY:-2}
-      -Q document,layout
-      -n worker@%h
 
   admin-web:
     build:
