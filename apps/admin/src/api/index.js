@@ -93,6 +93,9 @@ export const listAiTasks = (params) => request.get('/ai/tasks', { params })
 export const getAiConfig = () => request.get('/system/ai-config')
 export const updateAiConfig = (data) => request.put('/system/ai-config', data)
 export const testAiConfig = (data) => request.post('/system/ai-config/test', data, { timeout: 320000 })
+export const getModelConfigs = () => request.get('/system/model-configs')
+export const updateModelConfig = (channel, data) => request.put(`/system/model-configs/${channel}`, data)
+export const testModelConfig = (channel, data) => request.post(`/system/model-configs/${channel}/test`, data, { timeout: 320000 })
 
 // 生产组织与人员
 export const listWorkshops = () => request.get('/workshops')

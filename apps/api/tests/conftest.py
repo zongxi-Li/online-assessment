@@ -26,8 +26,28 @@ import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from app.ai.gateway import gateway  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.database import Base, async_session_factory, engine  # noqa: E402
 from app.main import app  # noqa: E402
+
+MODEL_RUNTIME_SETTING_NAMES = (
+    "VISUAL_MODEL_PROVIDER",
+    "VISUAL_MODEL_BASE_URL",
+    "VISUAL_MODEL_API_KEY",
+    "VISUAL_MODEL_NAME",
+    "VISUAL_MODEL_TIMEOUT_SECONDS",
+    "VISUAL_MODEL_READ_TIMEOUT_SECONDS",
+    "QUESTION_MODEL_PROVIDER",
+    "QUESTION_MODEL_BASE_URL",
+    "QUESTION_MODEL_API_KEY",
+    "QUESTION_MODEL_NAME",
+    "QUESTION_MODEL_TIMEOUT_SECONDS",
+    "REVIEW_MODEL_PROVIDER",
+    "REVIEW_MODEL_BASE_URL",
+    "REVIEW_MODEL_API_KEY",
+    "REVIEW_MODEL_NAME",
+    "REVIEW_MODEL_TIMEOUT_SECONDS",
+)
 
 
 @pytest.fixture(scope="session")
@@ -39,6 +59,9 @@ def event_loop():
 
 @pytest_asyncio.fixture(autouse=True)
 async def setup_database():
+    model_runtime_snapshot = {
+        name: getattr(settings, name) for name in MODEL_RUNTIME_SETTING_NAMES
+    }
     gateway.real = None
     """每个测试前重建数据库"""
     async with engine.begin() as conn:
@@ -47,6 +70,8 @@ async def setup_database():
     registration_limiter.clear()
     yield
     gateway.real = None
+    for name, value in model_runtime_snapshot.items():
+        setattr(settings, name, value)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 

@@ -14,10 +14,12 @@
 
 | 编号 | 阶段 | 状态 | 问题 | 根因判断 | 已处理 | 影响范围 | 临时规避 | 后续建议 |
 |---|---:|---|---|---|---|---|---|---|
+| IQ-0007 | 管理端双 API 独立配置 | BLOCKED_KNOWN_ISSUE | 桌面/移动 Playwright DOM smoke 无法执行 | 本机只有临时 `npx playwright` CLI，仓库未安装测试 runner；项目为 ESM，runner 未向项目模块解析器暴露 `@playwright/test` 或 `playwright/test` | 第一次改 CommonJS 为 ESM；第二次改用 CLI 自带导入路径；两次均在测试收集阶段失败并保留真实日志摘要 | 不影响前端生产构建、API、配置持久化、Worker 或容器运行；仅缺少浏览器 DOM、溢出和控制台自动验收证据 | 使用 `http://localhost:5174/system` 人工检查；当前接口、构建和静态响应式规则均已验证 | 后续独立引入并锁定 `@playwright/test` 开发依赖、Edge project 配置与登录 fixture，再执行 1440x1000 / 390x844 smoke |
 | IQ-0006 | PDF Visual Parse V2 MiniMax switch | RESOLVED | MiniMax 首次真实文本、小图片和单页视觉解析请求均返回 `402 insufficient_balance_error (1008)` | 首次 Key 在 `https://api.minimax.chat/v1/models` 鉴权成功并可列出 `MiniMax-M3`，但生成接口被账户余额拦截；补充 API/余额后恢复 | 已将视觉 Provider 切到 MiniMax，新增 opt-in 联通测试，容器内 API/worker 均确认读取 MiniMax 配置；补充 API 后真实文本、小图片和单页视觉解析 3 项通过 | PDF Visual Parse V2 真实模型调用已恢复；Mock/单元测试、编排、重试和取消逻辑不受影响 | 无需规避；若再次失败，先跑 `/models` 探测和 `RUN_MINIMAX_CONNECTIVITY_TESTS=1 pytest tests/test_minimax_visual_connectivity.py -q` 区分鉴权/余额/请求格式 | 密钥已在对话中暴露，验收后建议在 MiniMax 控制台轮换 Key，并避免在共享记录中粘贴明文 |
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-14 管理端双 API 独立配置：页面、双通道接口、加密保存、运行时加载、全量回归与容器构建已完成；浏览器自动化 runner 缺失按两次修复规则登记 `IQ-0007`，阶段状态为 `COMPLETED_WITH_KNOWN_ISSUES`，未伪造双视口通过。
 - 2026-07-13 V2 审核工作台四步骤视觉与交互重构：未新增开放问题。仅调整管理端页面信息架构、四步流程导航、资料栏折叠、视觉层级和响应式布局；所有既有业务事件、API、请求参数和状态语义保持不变。管理端构建、admin-web 容器重建、1920/390 双视口溢出检查和四步骤点击 smoke 均通过。
 - 2026-07-13 图片二选一 / 四选二候选题生成增量：未新增开放问题。`IMAGE_BINARY_SINGLE` 与 `IMAGE_FOUR_CHOOSE_TWO` 已接入当前 V2 图片候选题生成、候选题强校验、管理端审核入口、生成题数控制和正式题发布承载；图片候选题生成后可继续追加，重复判断细化到图片知识单元；候选题删除边界已改为未组卷且无作答结果即可删除，已入库但未组卷会同步移出正式题库，已组卷或已有作答结果继续拒绝；旧图片接口仍保持 404，无显式 mode 的 `option_count=2` 仍返回 422。
 - 2026-07-13 文本二选一 / 四选二生成 Phase 3-MVP：未新增开放问题。管理端显式模式选择、候选题编辑/校验、批准/发布前强校验、正式题入库字段保留和试卷预览可见闭环已完成；本阶段未修改小程序、判分、Prompt、真实模型 Provider 或导出。

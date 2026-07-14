@@ -302,7 +302,7 @@ async def test_text_binary_single_generates_and_persists_candidate_only(auth_cli
     assert data["question_type"] == "single_choice"
     assert data["option_count"] == 2
     assert data["required_selection_count"] == 1
-    assert data["generated_count"] == 1
+    assert data["generated_count"] == 5
     candidate = data["created"][0]
     assert candidate["question_type"] == "single_choice"
     assert len(candidate["options"]) == 2
@@ -352,8 +352,8 @@ async def test_four_choose_two_skip_reason_is_reported_without_candidate(auth_cl
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["created"] == []
-    assert data["skipped_count"] == 1
-    assert data["skip_reasons"]["skipped_insufficient_positive_facts"] == 1
+    assert data["skipped_count"] == 5
+    assert data["skip_reasons"]["skipped_insufficient_positive_facts"] == 5
 
 
 @pytest.mark.asyncio

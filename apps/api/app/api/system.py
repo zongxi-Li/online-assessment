@@ -11,9 +11,21 @@ from app.database import get_db
 from app.models.aiops import AICall, AITask
 from app.models.platform import AuditLog, Notification, SystemConfig
 from app.models.question import QuestionGenerationTask
-from app.schemas.ai_config import AIConfigTest, AIConfigUpdate
+from app.schemas.ai_config import (
+    AIConfigTest,
+    AIConfigUpdate,
+    ModelChannelConfigTest,
+    ModelChannelConfigUpdate,
+)
 from app.schemas.common import paginate, success
-from app.services.ai_config_service import public_ai_config, save_ai_config, test_ai_config
+from app.services.ai_config_service import (
+    public_ai_config,
+    public_model_configs,
+    save_ai_config,
+    save_model_channel_config,
+    test_ai_config,
+    test_model_channel_config,
+)
 from app.services.audit_service import add_audit_log
 
 router = APIRouter(tags=["系统管理"])
@@ -279,6 +291,53 @@ async def test_shared_ai_config(
 ):
     try:
         return success(await test_ai_config(db, data))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"模型连接失败：{str(exc)[:300]}") from exc
+
+
+@router.get("/system/model-configs")
+async def get_model_configs(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    return success(await public_model_configs(db))
+
+
+@router.put("/system/model-configs/{channel}")
+async def update_model_config(
+    channel: str,
+    data: ModelChannelConfigUpdate,
+    request: Request,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    try:
+        before = (await public_model_configs(db)).get(channel)
+        result = await save_model_channel_config(db, channel, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    forwarded = request.headers.get("x-forwarded-for")
+    request_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else None)
+    add_audit_log(
+        db, user, "update", "ai_config", channel, before=before, after=result, request_ip=request_ip,
+    )
+    return success(result)
+
+
+@router.post("/system/model-configs/{channel}/test")
+async def test_model_config(
+    channel: str,
+    data: ModelChannelConfigTest,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_roles("ADMIN"))] = None,
+):
+    try:
+        return success(await test_model_channel_config(db, channel, data))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"模型连接失败：{str(exc)[:300]}") from exc
 

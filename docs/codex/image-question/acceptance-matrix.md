@@ -1,5 +1,18 @@
 # AI 图片题系统验收矩阵
 
+## 2026-07-14 管理端双 API 独立配置
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| DAPI-01 | 管理端明确区分视觉解析与出题审核两条模型通道 | PASS | `apps/admin/src/views/system/Index.vue` 两张通道卡、独立状态与配置弹窗 |
+| DAPI-02 | 双通道配置可独立查询、保存和测试 | PASS | `/api/system/model-configs` 三组接口；`test_admin_can_configure_independent_visual_and_question_channels`、`test_model_channel_connection_uses_saved_secret` |
+| DAPI-03 | 密钥加密保存且接口不泄露明文 | PASS | `SystemConfig` Fernet 密文、`api_key_masked` 响应断言 |
+| DAPI-04 | 越权字段和未知通道被拒绝 | PASS | `test_model_channel_config_rejects_unknown_channel_and_extra_fields` |
+| DAPI-05 | 配置实际应用到 API 与异步 Worker | PASS | API lifespan 加载；document/layout Worker 任务启动前调用 `apply_model_configs_from_db()`；容器健康 |
+| DAPI-06 | 管理端生产构建与后端全量回归通过 | PASS | 1823 modules transformed；Ruff PASS；288 passed、4 skipped |
+| DAPI-07 | Docker 服务重建 | PASS_WITH_ENV_LIMITATION | 四个镜像构建成功；API/Worker 健康；无关容器占用 5173，admin-web 改用 5174 预览且接口代理通过 |
+| DAPI-08 | 桌面与移动浏览器交互、溢出和控制台检查 | BLOCKED_KNOWN_ISSUE | `npx playwright` 测试包无法被项目 ESM loader 解析；两次替代修复均失败，见 `IQ-0007` |
+
 ## 2026-07-13 V2 审核工作台四步骤视觉与交互重构
 
 | ID | Acceptance item | Result | Evidence |

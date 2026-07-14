@@ -1,5 +1,27 @@
 # AI 图片题系统任务进度
 
+## 2026-07-14 管理端双 API 独立配置
+- Status: COMPLETED_WITH_KNOWN_ISSUES
+- Migration: none；复用 `system_configs`，新增 `ai.visual.*` 与 `ai.question.*` 配置键。
+- Scope:
+  - 系统设置页将原单一“共享 AI 接口”改为两张独立通道卡：视觉解析 API 用于 PDF 页面识图、版面理解和图片知识绑定；出题审核 API 用于候选题生成、答案校验和语义复核。
+  - 两条通道分别展示服务商、模型、接口地址、密钥掩码、超时、接入状态和配置来源；分别提供配置弹窗、连接测试和保存入口，桌面双列、窄屏单列。
+  - 新增 `GET /api/system/model-configs`、`PUT /api/system/model-configs/{channel}`、`POST /api/system/model-configs/{channel}/test`；仅 ADMIN 可访问，请求拒绝额外字段，密钥加密保存且响应不返回明文。
+  - 视觉通道保存后驱动 `VISUAL_MODEL_*`；出题通道同时驱动 `QUESTION_MODEL_*` 和 `REVIEW_MODEL_*`。API 启动及 document/layout Worker 每次任务开始前从数据库加载配置，避免管理端设置仅停留在展示层。
+  - 保留原 `/api/system/ai-config` 共享接口以兼容既有调用；未新增数据库迁移，未修改题库、判分、小程序或模型 Prompt。
+  - 修正上一提交 `ed025a9` 遗留的测试契约：追加生成测试按 `max_candidates` 断言，来源追踪测试只生成其所需的 1 题，不回退“允许继续追加生成”行为。
+- Verification:
+  - `python -m compileall app`: PASS.
+  - `ruff check app tests alembic`: PASS.
+  - 双通道配置、Provider 和视觉配置相关测试：PASS，24 passed。
+  - 最小失败回归与双通道测试：PASS，10 passed。
+  - 后端全量：PASS，288 passed，4 skipped。
+  - `cd apps/admin; npm run build`: PASS，1823 modules transformed；仅保留既有 Rollup PURE annotation 与 chunk size warnings。
+  - Docker 镜像：API、admin-web、document-worker、layout-worker 均构建成功；API 与两个 Worker 健康。宿主 `5173` 被无关 `vitatrace-dev` 容器占用，未终止用户服务；admin-web 使用同一 Compose 网络临时映射 `5174` 启动并成功代理健康、登录和双通道配置接口。
+  - 现场 `GET /api/system/model-configs`: PASS；视觉通道 `minimax / MiniMax-M3`、出题通道 `deepseek / deepseek-chat`，两者 configured=true，密钥仅返回掩码。
+  - Playwright 双视口 smoke：BLOCKED_KNOWN_ISSUE；临时 `npx playwright` runner 未向项目 ESM 解析器暴露测试包，两次替代导入后仍无法加载，见 `IQ-0007`。未将浏览器自动化写成通过。
+- Known issues: `IQ-0007`；不影响页面构建、接口、持久化或 Worker 运行，但桌面/移动浏览器 DOM 自动验收尚无真实通过证据。
+
 ## 2026-07-13 V2 审核工作台四步骤视觉与交互重构
 - Status: COMPLETED
 - Migration: none.

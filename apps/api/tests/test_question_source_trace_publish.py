@@ -15,7 +15,7 @@ async def _published_knowledge_block_candidate(auth_client):
             "knowledge_block_ids": [block_id],
             "question_types": ["single_choice"],
             "option_count": 4,
-            "max_candidates": 20,
+            "max_candidates": 1,
         },
     )
     assert generated.status_code == 200, generated.text

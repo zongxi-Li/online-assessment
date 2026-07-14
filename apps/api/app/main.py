@@ -38,6 +38,11 @@ async def lifespan(app: FastAPI):
     print(
         f"[{settings.APP_NAME}] 启动中... 环境: {settings.APP_ENV}, AI 模式: {'Mock' if settings.is_mock_ai else 'Real'}"
     )
+    from app.database import async_session_factory
+    from app.services.ai_config_service import apply_model_configs_from_db
+
+    async with async_session_factory() as db:
+        await apply_model_configs_from_db(db)
     yield
     # 关闭
     print(f"[{settings.APP_NAME}] 已关闭")

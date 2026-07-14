@@ -41,6 +41,9 @@ def generate_question_candidates_task(self, task_id: str, tenant_id: str, user_i
 
     async def _run():
         async with async_session_factory() as db:
+            from app.services.ai_config_service import apply_model_configs_from_db
+
+            await apply_model_configs_from_db(db)
             task = await db.get(QuestionGenerationTask, task_id)
             if task is None or task.tenant_id != tenant_id:
                 return
@@ -64,6 +67,11 @@ def parse_visual_document_v2_task(self, parse_task_id: str, enable_visual: bool 
     from app.services.document_parse_task_service import DocumentParseTaskService
 
     async def _run():
+        from app.database import async_session_factory
+        from app.services.ai_config_service import apply_model_configs_from_db
+
+        async with async_session_factory() as db:
+            await apply_model_configs_from_db(db)
         await DocumentParseTaskService().run_visual_parse_v2_task(
             parse_task_id,
             enable_visual=enable_visual,
@@ -71,5 +79,4 @@ def parse_visual_document_v2_task(self, parse_task_id: str, enable_visual: bool 
         )
 
     asyncio.run(_run())
-
 
