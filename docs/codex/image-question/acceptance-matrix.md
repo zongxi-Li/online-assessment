@@ -1,5 +1,15 @@
 # AI 图片题系统验收矩阵
 
+## 2026-07-15 管理端文件上传 413 修复
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| UPLOAD-413-01 | 反向代理上传限制与后端 100 MB 文件上限对齐 | PASS | `nginx -T` 显示 `client_max_body_size 105m`；5.13 MB multipart 请求经 admin-web 转发后由 API 返回 401，不再由 Nginx 返回 413 |
+| UPLOAD-413-02 | 培训资料上传失败不会转为整页加载失败 | PASS | `apps/admin/src/views/training/Index.vue` 消化已提示的上传异常；管理端生产构建通过 |
+| UPLOAD-413-03 | V2 审核工作台上传失败不会转为整页加载失败 | PASS | `ReviewWorkbench.vue::uploadTaskDocument()` 消化已提示的上传异常；管理端生产构建通过 |
+| UPLOAD-413-04 | 后端上传校验保持正常 | PASS | `tests/test_phase2_document_knowledge.py`: 4 passed；API health PASS |
+| UPLOAD-413-05 | 新配置已进入实际运行容器 | PASS | admin-web 镜像重建、容器替换与生效配置检查通过 |
+
 ## 2026-07-14 管理端双 API 独立配置
 
 | 编号 | 验收项 | 结果 | 证据 |

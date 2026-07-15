@@ -93,6 +93,9 @@ async function upload() {
     ElMessage.success('资料上传完成，可在 V2 审核工作台关联使用')
     dialogVisible.value = false
     await loadData()
+  } catch {
+    // The shared request interceptor has already displayed the upload error.
+    return
   } finally {
     uploading.value = false
   }

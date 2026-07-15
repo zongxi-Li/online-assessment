@@ -1713,6 +1713,9 @@ async function uploadTaskDocument(file) {
     selectedDocumentId.value = res.data.id
     activeStage.value = 'parse'
     await loadVisualResults()
+  } catch {
+    // The shared request interceptor has already displayed the upload error.
+    return
   } finally {
     uploadingDocument.value = false
   }

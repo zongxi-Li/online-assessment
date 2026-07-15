@@ -1,5 +1,21 @@
 # AI 图片题系统任务进度
 
+## 2026-07-15 管理端文件上传 413 修复
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 修复 `admin-web` Nginx 未配置请求体上限、默认约 1 MiB 即拒绝上传的问题；将 `client_max_body_size` 设为 105 MiB，与 FastAPI 100 MB 文件上限对齐并为 multipart 字段保留余量。
+  - 培训资料上传与 V2 审核工作台资料上传均捕获已由共享请求拦截器提示的失败，避免 rejected Promise 继续上抛到 `MainLayout` 并将整页替换为“页面加载失败”。
+  - 后端文件类型、权限、存储和 100 MB 业务上限保持不变。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS，1823 modules transformed；仅保留既有 Rollup PURE annotation 与 chunk size warnings。
+  - `docker compose build admin-web`; `docker compose up -d --no-deps admin-web`: PASS。
+  - `docker compose exec -T admin-web nginx -T`: PASS，生效配置包含 `client_max_body_size 105m`。
+  - 5.13 MB 未认证 multipart 请求经 `http://localhost:5173/api/training-documents/upload` 返回 API 401，Nginx 无 `too large body`；证明超过旧 1 MiB 限制的请求已正常转发，且未写入业务数据。
+  - `docker compose exec -T api pytest -q tests/test_phase2_document_knowledge.py`: PASS，4 passed。
+  - `GET /api/system/health`: PASS，`status=healthy`。
+- Known issues: no new open issue.
+
 ## 2026-07-14 管理端双 API 独立配置
 - Status: COMPLETED_WITH_KNOWN_ISSUES
 - Migration: none；复用 `system_configs`，新增 `ai.visual.*` 与 `ai.question.*` 配置键。
