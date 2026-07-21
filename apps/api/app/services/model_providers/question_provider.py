@@ -12,6 +12,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.text_generation_modes import (
     LEGACY_TEXT_SINGLE_FOUR,
+    QuestionGenerationDifficulty,
     TextGenerationModeSpec,
     get_legacy_text_single_four_spec,
 )
@@ -201,6 +202,7 @@ class MockQuestionGenerationProvider:
         *,
         mode_spec: TextGenerationModeSpec,
         max_candidates: int,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> QuestionGenerationResult:
         questions: list[GeneratedQuestionDraft] = []
         for index in range(max_candidates):
@@ -244,9 +246,14 @@ class MockQuestionGenerationProvider:
                     {"key": "D", "text": "标准不清时可凭经验检验"},
                 ]
                 correct_keys = ["A", "C"]
+            easy_stem = (
+                f"{_compact(block.inspection_object, '现场')[:10]}发现问题怎么办？"
+                if difficulty == QuestionGenerationDifficulty.EASY and mode_spec.generation_mode == "TEXT_BINARY_SINGLE"
+                else None
+            )
             questions.append(
                 GeneratedQuestionDraft(
-                    question_text=(
+                    question_text=easy_stem or (
                         f"{_compact(block.inspection_object, '该检验对象')}在执行"
                         f"{_compact(block.inspection_action, '检验')}时，第 {index + 1} 项要求中下列哪项正确？"
                     ),
@@ -305,8 +312,14 @@ class DeepSeekQuestionGenerationProvider:
         *,
         mode_spec: TextGenerationModeSpec,
         max_candidates: int,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> QuestionGenerationResult:
-        prompt = self._build_prompt(blocks[:max_candidates], mode_spec=mode_spec, expected_count=max_candidates)
+        prompt = self._build_prompt(
+            blocks[:max_candidates],
+            mode_spec=mode_spec,
+            expected_count=max_candidates,
+            difficulty=difficulty,
+        )
         request_payload = {
             "model": self.model_name,
             "messages": [
@@ -363,7 +376,14 @@ class DeepSeekQuestionGenerationProvider:
             mode_spec=mode_spec or get_legacy_text_single_four_spec(),
         )
 
-    def _build_prompt(self, blocks: list[DocumentKnowledgeBlock], *, mode_spec: TextGenerationModeSpec, expected_count: int) -> str:
+    def _build_prompt(
+        self,
+        blocks: list[DocumentKnowledgeBlock],
+        *,
+        mode_spec: TextGenerationModeSpec,
+        expected_count: int,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
+    ) -> str:
         target_counts: dict[str, int] = {}
         unique_blocks: list[DocumentKnowledgeBlock] = []
         for block in blocks:
@@ -386,7 +406,7 @@ class DeepSeekQuestionGenerationProvider:
             f"Generation mode: {mode_spec.generation_mode}. question_type={mode_spec.question_type}; "
             f"option_count={mode_spec.option_count}; correct_answer_count={mode_spec.correct_answer_count}; "
             f"required_selection_count={mode_spec.required_selection_count}; scoring_mode={mode_spec.scoring_mode}.\n"
-            f"{prompt_rules_for_mode(mode_spec)}\n"
+            f"{prompt_rules_for_mode(mode_spec, difficulty=difficulty)}\n"
             "Use correct_option_keys as an array for all explicit text generation modes. "
             "Only legacy four-option single-choice compatibility may use correct_option_key.\n"
             "If the block is unsuitable, return status SKIPPED with skip_reason one of: "
@@ -411,14 +431,28 @@ class DeepSeekQuestionGenerationProvider:
         )
 
 
-def prompt_rules_for_mode(mode_spec: TextGenerationModeSpec) -> str:
+def prompt_rules_for_mode(
+    mode_spec: TextGenerationModeSpec,
+    *,
+    difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
+) -> str:
     if mode_spec.generation_mode == "TEXT_BINARY_SINGLE":
-        return (
+        standard_rules = (
             "TEXT_BINARY_SINGLE rules: generate exactly two options and exactly one correct answer. "
             "Both options must be on the same judgment dimension. The distractor must be a realistic wrong operation, "
             "wrong condition, wrong standard, or common misunderstanding. Do not create a trivial negation pair, "
             "do not make one option absurd, do not make the stem copy the correct answer phrase, and skip with "
             "INSUFFICIENT_CONTRAST or TRIVIAL_NEGATION when the source cannot support a non-trivial contrast."
+        )
+        if difficulty != QuestionGenerationDifficulty.EASY:
+            return standard_rules
+        return standard_rules + (
+            " 当前为简单出题模式，面向阅读能力较弱的一线工人。"
+            "每道题只考一个知识点，只能引用一个来源知识块；题干使用简短、直接、口语化的中文，最多 25 个汉字；"
+            "不使用双重否定，不使用‘以下哪项错误’或‘以下哪项不正确’等反向提问，不设置多个前置条件；"
+            "优先生成发现问题后应该怎么办的现场动作题；"
+            "错误选项必须是现场可能发生的错误操作，不得生成荒谬选项或简单正反义选项；"
+            "不得改变、降低或虚构原始质量标准；如果来源无法生成符合要求的简单题则返回 SKIPPED。"
         )
     if mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO":
         return (

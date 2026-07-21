@@ -6,10 +6,14 @@ import re
 from difflib import SequenceMatcher
 from typing import Any
 
-from app.core.text_generation_modes import TextGenerationModeSpec
+from app.core.text_generation_modes import (
+    QuestionGenerationDifficulty,
+    TextGenerationModeSpec,
+    normalize_question_generation_difficulty,
+)
 from app.models.document_knowledge import DocumentKnowledgeBlock
 
-VALIDATOR_VERSION = "text-generation-mode-v1"
+VALIDATOR_VERSION = "text-generation-mode-v2"
 
 AGGREGATE_OPTION_PATTERNS = (
     "以上都正确",
@@ -50,7 +54,15 @@ LATIN_RE = re.compile(r"[A-Za-z]")
 
 
 def issue(code: str, field: str, reason: str, *, severity: str = "error", repairable: bool = True) -> dict[str, Any]:
-    return {"code": code, "field": field, "reason": reason, "severity": severity, "repairable": repairable}
+    return {
+        "code": code,
+        "field": field,
+        "reason": reason,
+        "message": reason,
+        "severity": severity,
+        "blocking": severity != "warning",
+        "repairable": repairable,
+    }
 
 
 def normalize_text(value: Any) -> str:
@@ -65,17 +77,28 @@ def validate_text_candidate(
     payload: dict[str, Any],
     mode_spec: TextGenerationModeSpec,
     blocks: list[DocumentKnowledgeBlock],
+    *,
+    difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
 ) -> dict[str, Any]:
-    validator = TextCandidateHardValidator(mode_spec, blocks)
+    validator = TextCandidateHardValidator(mode_spec, blocks, difficulty=difficulty)
     issues = validator.validate(payload)
     return {"passed": not any(item.get("severity") != "warning" for item in issues), "issues": issues, "validatorVersion": VALIDATOR_VERSION}
 
 
 class TextCandidateHardValidator:
-    def __init__(self, mode_spec: TextGenerationModeSpec, blocks: list[DocumentKnowledgeBlock]) -> None:
+    EASY_DOUBLE_NEGATION_PATTERNS = ("不得不", "不能不", "不是不", "无不", "未尝不", "不无")
+
+    def __init__(
+        self,
+        mode_spec: TextGenerationModeSpec,
+        blocks: list[DocumentKnowledgeBlock],
+        *,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
+    ) -> None:
         self.mode_spec = mode_spec
         self.blocks = blocks
         self.block_by_id = {block.id: block for block in blocks}
+        self.difficulty = normalize_question_generation_difficulty(difficulty)
 
     def validate(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         issues: list[dict[str, Any]] = []
@@ -131,8 +154,59 @@ class TextCandidateHardValidator:
         issues.extend(evidence_issues)
         if self.mode_spec.generation_mode == "TEXT_BINARY_SINGLE":
             issues.extend(self._validate_binary(stem, options, correct_keys))
+            if self.difficulty == QuestionGenerationDifficulty.EASY:
+                issues.extend(self._validate_easy(stem, payload, options))
         elif self.mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO":
             issues.extend(self._validate_four_choose_two(payload, options, correct_keys))
+        return issues
+
+    def _validate_easy(
+        self,
+        stem: str,
+        payload: dict[str, Any],
+        options: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        issues: list[dict[str, Any]] = []
+        if len(CJK_RE.findall(stem)) > 25:
+            issues.append(issue("EASY_STEM_TOO_LONG", "stem", "简单题题干最多包含 25 个汉字"))
+
+        source_ids: set[str] = set()
+
+        def add_source_ids(value: Any) -> None:
+            values = value if isinstance(value, list) else [value]
+            source_ids.update(str(item) for item in values if item)
+
+        for field in (
+            "knowledgeBlockIds",
+            "knowledge_block_ids",
+            "sourceKnowledgeBlockIds",
+            "source_knowledge_block_ids",
+            "knowledgeBlockId",
+            "knowledge_block_id",
+            "sourceKnowledgeBlockId",
+            "source_knowledge_block_id",
+        ):
+            add_source_ids(payload.get(field))
+        for item in payload.get("sourceEvidence") or payload.get("source_evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            for field in ("knowledgeBlockId", "knowledge_block_id", "sourceKnowledgeBlockId", "source_knowledge_block_id"):
+                add_source_ids(item.get(field))
+        for option in options:
+            for field in ("knowledgeBlockId", "knowledge_block_id", "sourceKnowledgeBlockId", "source_knowledge_block_id"):
+                add_source_ids(option.get(field))
+        if len(source_ids) != 1:
+            issues.append(
+                issue(
+                    "EASY_MULTIPLE_KNOWLEDGE_POINTS",
+                    "knowledgeBlockIds",
+                    "简单题必须且只能引用一个来源知识块",
+                    repairable=False,
+                )
+            )
+
+        if any(pattern in stem for pattern in self.EASY_DOUBLE_NEGATION_PATTERNS):
+            issues.append(issue("EASY_DOUBLE_NEGATION", "stem", "简单题题干不得使用双重否定"))
         return issues
 
     def _validate_language(self, stem: str, option_texts: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:

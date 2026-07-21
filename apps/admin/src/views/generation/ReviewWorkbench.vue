@@ -355,6 +355,12 @@
                         </el-radio-button>
                       </el-radio-group>
                       <span class="mode-description">{{ selectedTextGenerationSpec.description }}</span>
+                      <span class="question-count-label">出题难度</span>
+                      <el-radio-group v-model="textGenerationForm.difficulty" size="small">
+                        <el-radio-button value="STANDARD">标准</el-radio-button>
+                        <el-radio-button v-if="textGenerationForm.generationMode === 'TEXT_BINARY_SINGLE'" value="EASY">简单</el-radio-button>
+                      </el-radio-group>
+                      <span v-if="textGenerationForm.generationMode !== 'TEXT_BINARY_SINGLE'" class="mode-description">简单模式当前仅支持文本二选一</span>
                       <span class="question-count-label">生成题数</span>
                       <el-input-number
                         v-model="textGenerationForm.maxCandidates"
@@ -366,6 +372,7 @@
                     </div>
                     <div v-if="lastTextGenerationSummary" class="generation-summary">
                       <el-tag size="small" effect="plain">{{ textGenerationModeLabel(lastTextGenerationSummary.generationMode) }}</el-tag>
+                      <el-tag size="small" effect="plain">{{ questionGenerationDifficultyLabel(lastTextGenerationSummary.difficulty) }}</el-tag>
                       <span>生成 {{ lastTextGenerationSummary.generatedCount }} 题</span>
                       <span>跳过 {{ lastTextGenerationSummary.skippedCount }} 题</span>
                       <span>失败 {{ lastTextGenerationSummary.failedCount }} 题</span>
@@ -546,6 +553,7 @@
                       <el-descriptions :column="2" border>
                         <el-descriptions-item label="Provider">{{ candidateMetadata(row).provider || '-' }}</el-descriptions-item>
                         <el-descriptions-item label="Prompt">{{ row.generation_prompt_version || '-' }}</el-descriptions-item>
+                        <el-descriptions-item v-if="!isImageToTextCandidate(row)" label="出题难度">{{ questionGenerationDifficultyLabel(candidateGenerationDifficulty(row)) }}</el-descriptions-item>
                         <el-descriptions-item label="知识块" :span="2">{{ formatList(candidateMetadata(row).knowledgeBlockIds || candidateMetadata(row).knowledge_block_ids) }}</el-descriptions-item>
                       </el-descriptions>
                     </div>
@@ -560,6 +568,9 @@
                       </div>
                       <div class="candidate-title-tags" v-else>
                         <el-tag size="small" type="primary" effect="plain">{{ candidateQuestionTypeText(row) }}</el-tag>
+                        <el-tag size="small" :type="candidateGenerationDifficulty(row) === 'EASY' ? 'warning' : 'info'" effect="plain">
+                          {{ questionGenerationDifficultyLabel(candidateGenerationDifficulty(row)) }}
+                        </el-tag>
                         <el-tag v-if="candidateRequiredSelectionText(row)" size="small" type="info" effect="plain">
                           {{ candidateRequiredSelectionText(row) }}
                         </el-tag>
@@ -842,6 +853,7 @@ import {
   candidateGenerationModeSpecs,
   formatDateTime,
   imageGenerationModeSpecs,
+  questionGenerationDifficultyLabel,
   questionDisplayTypeLabel,
   questionRequiredSelectionText,
   skipReasonLabel,
@@ -904,6 +916,7 @@ const textGenerationModes = [
 ]
 const textGenerationForm = reactive({
   generationMode: 'TEXT_BINARY_SINGLE',
+  difficulty: 'STANDARD',
   maxCandidates: 10,
 })
 const imageGenerationModes = [
@@ -994,14 +1007,22 @@ function textQuestionTargetForBlock(block) {
 const coveredTextCandidateCounts = computed(() => {
   const counts = new Map()
   const generationMode = String(textGenerationForm.generationMode || '')
+  const difficulty = String(textGenerationForm.difficulty || 'STANDARD')
   for (const row of candidates.value) {
     if (!isImageToTextCandidate(row) && isUsableCandidate(row)) {
       if (generationMode && row.generation_mode !== generationMode) continue
+      if (candidateGenerationDifficulty(row) !== difficulty) continue
       candidateKnowledgeBlockIds(row).forEach(id => counts.set(id, (counts.get(id) || 0) + 1))
     }
   }
   return counts
 })
+watch(
+  () => textGenerationForm.generationMode,
+  generationMode => {
+    if (generationMode !== 'TEXT_BINARY_SINGLE') textGenerationForm.difficulty = 'STANDARD'
+  },
+)
 const coveredTextCandidateBlockIds = computed(() => {
   const ids = new Set()
   for (const block of confirmedBlockRows.value) {
@@ -1507,6 +1528,10 @@ function candidateGenerationMode(row) {
   return row?.generation_mode || row?.generationMode || candidateMetadata(row).generationMode || candidateMetadata(row).generation_mode || ''
 }
 
+function candidateGenerationDifficulty(row) {
+  return String(candidateMetadata(row).difficulty || 'STANDARD').trim().toUpperCase() === 'EASY' ? 'EASY' : 'STANDARD'
+}
+
 function candidateModeSpec(row) {
   const mode = String(candidateGenerationMode(row) || '').toUpperCase()
   return candidateGenerationModeSpecs[mode] || null
@@ -1998,6 +2023,7 @@ async function generateCandidatesFromBlocks() {
     const res = await generateFromKnowledgeBlocks(selectedTask.value.id, {
       knowledge_block_ids: candidateSourceBlocks.value.map(item => item.id),
       generation_mode: spec.value,
+      difficulty: textGenerationForm.difficulty,
       question_types: [spec.questionType],
       option_count: spec.optionCount,
       max_candidates: targetCount,
@@ -2012,6 +2038,7 @@ async function generateCandidatesFromBlocks() {
       : Object.entries(skipReasons)
     lastTextGenerationSummary.value = {
       generationMode: spec.value,
+      difficulty: textGenerationForm.difficulty,
       generatedCount: createdCount,
       skippedCount,
       failedCount,

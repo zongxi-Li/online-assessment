@@ -139,6 +139,16 @@ export const textGenerationModeSpecs = {
   },
 }
 
+export const questionGenerationDifficultySpecs = {
+  STANDARD: { value: 'STANDARD', label: '标准' },
+  EASY: { value: 'EASY', label: '简单' },
+}
+
+export function questionGenerationDifficultyLabel(difficulty) {
+  const value = String(difficulty || 'STANDARD').trim().toUpperCase()
+  return questionGenerationDifficultySpecs[value]?.label || '标准'
+}
+
 export const imageGenerationModeSpecs = {
   IMAGE_BINARY_SINGLE: {
     value: 'IMAGE_BINARY_SINGLE',

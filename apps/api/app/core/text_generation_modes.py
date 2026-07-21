@@ -11,6 +11,23 @@ class TextGenerationMode(str, Enum):
     TEXT_FOUR_CHOOSE_TWO = "TEXT_FOUR_CHOOSE_TWO"
 
 
+class QuestionGenerationDifficulty(str, Enum):
+    STANDARD = "STANDARD"
+    EASY = "EASY"
+
+
+def normalize_question_generation_difficulty(
+    difficulty: str | QuestionGenerationDifficulty | None,
+) -> QuestionGenerationDifficulty:
+    if difficulty is None:
+        return QuestionGenerationDifficulty.STANDARD
+    value = str(difficulty.value if isinstance(difficulty, QuestionGenerationDifficulty) else difficulty).strip().upper()
+    try:
+        return QuestionGenerationDifficulty(value)
+    except ValueError as exc:
+        raise ValueError(f"invalid difficulty: {difficulty}") from exc
+
+
 LEGACY_TEXT_SINGLE_FOUR = "LEGACY_TEXT_SINGLE_FOUR"
 
 

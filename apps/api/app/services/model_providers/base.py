@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from app.core.text_generation_modes import TextGenerationModeSpec
+from app.core.text_generation_modes import QuestionGenerationDifficulty, TextGenerationModeSpec
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage
 
 
@@ -127,6 +127,7 @@ class QuestionGenerationProvider(Protocol):
         *,
         mode_spec: TextGenerationModeSpec,
         max_candidates: int,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> QuestionGenerationResult:
         """Generate isolated candidate questions from confirmed knowledge blocks."""
 

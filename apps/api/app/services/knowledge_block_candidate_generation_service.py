@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,9 +15,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text_generation_modes import (
+    QuestionGenerationDifficulty,
     TextGenerationModeSpec,
     get_legacy_text_single_four_spec,
     get_text_generation_mode_spec,
+    normalize_question_generation_difficulty,
 )
 from app.models.document_knowledge import DocumentKnowledgeBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
@@ -293,10 +296,12 @@ class KnowledgeBlockCandidateValidationService:
         payload: dict[str, Any],
         blocks: list[DocumentKnowledgeBlock],
         mode_spec: TextGenerationModeSpec | None = None,
+        *,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> dict[str, Any]:
         spec = mode_spec or get_legacy_text_single_four_spec()
         if spec.generation_mode != get_legacy_text_single_four_spec().generation_mode:
-            return validate_text_candidate(payload, spec, blocks)
+            return validate_text_candidate(payload, spec, blocks, difficulty=difficulty)
         block_by_id = {block.id: block for block in blocks}
         issues: list[dict[str, Any]] = []
         for validator in self.validators:
@@ -331,6 +336,7 @@ class KnowledgeBlockCandidateGenerationService:
             if candidate.generation_mode
             else get_legacy_text_single_four_spec()
         )
+        difficulty = self._candidate_difficulty(candidate)
         payload = {
             "questionType": candidate.question_type,
             "stem": candidate.stem,
@@ -341,13 +347,25 @@ class KnowledgeBlockCandidateGenerationService:
             "knowledgeBlockIds": block_ids,
             "sourceEvidence": json_loads(candidate.source_evidence, []),
         }
-        validation = self.validator.validate(payload, blocks, mode_spec)
+        validation = self.validator.validate(payload, blocks, mode_spec, difficulty=difficulty)
         if not validation["passed"] and (candidate.generation_attempts or 0) < MAX_PROVIDER_COMPLETION_ATTEMPTS:
-            repaired_validation = await self._repair_candidate_from_provider(candidate, blocks, mode_spec, validation)
+            repaired_validation = await self._repair_candidate_from_provider(
+                candidate,
+                blocks,
+                mode_spec,
+                validation,
+                difficulty=difficulty,
+            )
             if repaired_validation is not None:
                 validation = repaired_validation
         existing_result = json_loads(candidate.validation_result, {})
-        result = {"knowledgeBlockValidation": validation, "repairHistory": existing_result.get("repairHistory", [])}
+        result = {
+            "difficulty": difficulty.value,
+            "validatorVersion": validation.get("validatorVersion"),
+            "errors": [item for item in validation.get("issues", []) if item.get("blocking", item.get("severity") != "warning")],
+            "knowledgeBlockValidation": validation,
+            "repairHistory": existing_result.get("repairHistory", []),
+        }
         candidate.validation_result = json_dumps(result)
         candidate.validated_at = datetime.now(UTC)
         if validation["passed"]:
@@ -367,15 +385,30 @@ class KnowledgeBlockCandidateGenerationService:
         blocks: list[DocumentKnowledgeBlock],
         mode_spec: TextGenerationModeSpec,
         failed_validation: dict[str, Any],
+        *,
+        difficulty: QuestionGenerationDifficulty,
     ) -> dict[str, Any] | None:
         try:
-            result = await self.provider.generate_questions(blocks, mode_spec=mode_spec, max_candidates=1)
+            result = await self.provider.generate_questions(
+                blocks,
+                mode_spec=mode_spec,
+                max_candidates=1,
+                difficulty=difficulty,
+            )
         except ProviderResponseError as exc:
             self._append_repair_history(candidate, failed_validation, {"error": str(exc), "repaired": False})
             candidate.generation_attempts = (candidate.generation_attempts or 0) + 1
             return None
         metadata = result.metadata.model_dump() if result.metadata else {}
         block_by_id = {block.id: block for block in blocks}
+        existing_correct_answers = [str(key).upper() for key in json_loads(candidate.correct_answers, [])]
+        existing_binary_answer_key = (
+            existing_correct_answers[0]
+            if mode_spec.generation_mode == "TEXT_BINARY_SINGLE"
+            and len(existing_correct_answers) == 1
+            and existing_correct_answers[0] in {"A", "B"}
+            else None
+        )
         for draft in result.questions:
             if draft.status == "SKIPPED":
                 continue
@@ -383,7 +416,14 @@ class KnowledgeBlockCandidateGenerationService:
             if len(source_ids) != 1 or source_ids[0] not in block_by_id:
                 continue
             payload = self._payload_from_draft(draft, {source_ids[0]: block_by_id[source_ids[0]]}, mode_spec)
-            validation = self.validator.validate(payload, [block_by_id[source_ids[0]]], mode_spec)
+            if existing_binary_answer_key is not None:
+                payload = self._place_binary_correct_answer(payload, existing_binary_answer_key)
+            validation = self.validator.validate(
+                payload,
+                [block_by_id[source_ids[0]]],
+                mode_spec,
+                difficulty=difficulty,
+            )
             if not validation["passed"]:
                 continue
             before = {
@@ -405,6 +445,7 @@ class KnowledgeBlockCandidateGenerationService:
                     "source": "document_knowledge_blocks",
                     "knowledgeBlockIds": payload.get("knowledgeBlockIds", []),
                     "generationMode": mode_spec.generation_mode,
+                    "difficulty": difficulty.value,
                     "optionCount": mode_spec.option_count,
                     "correctAnswerCount": mode_spec.correct_answer_count,
                     "requiredSelectionCount": mode_spec.required_selection_count,
@@ -462,13 +503,18 @@ class KnowledgeBlockCandidateGenerationService:
         option_count: int,
         max_candidates: int,
         generation_mode: str | None = None,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> list[GeneratedQuestionCandidate]:
         mode_spec = get_text_generation_mode_spec(generation_mode) if generation_mode is not None else get_legacy_text_single_four_spec()
+        difficulty = normalize_question_generation_difficulty(difficulty)
+        if difficulty == QuestionGenerationDifficulty.EASY and mode_spec.generation_mode != "TEXT_BINARY_SINGLE":
+            raise HTTPException(status_code=422, detail="EASY 难度当前仅支持 TEXT_BINARY_SINGLE")
         self.last_stats = {
             "generation_mode": mode_spec.generation_mode if mode_spec.persist_generation_mode else None,
             "question_type": mode_spec.question_type,
             "option_count": mode_spec.option_count,
             "required_selection_count": mode_spec.required_selection_count,
+            "difficulty": difficulty.value,
             "generated_count": 0,
             "failed_count": 0,
             "skipped_count": 0,
@@ -488,6 +534,7 @@ class KnowledgeBlockCandidateGenerationService:
         usable_counts = self._usable_candidate_counts(
             existing_candidates,
             generation_mode=mode_spec.generation_mode if mode_spec.persist_generation_mode else None,
+            difficulty=difficulty,
         )
         generation_plan = build_generation_plan(blocks, usable_counts, max_candidates)
         created: list[GeneratedQuestionCandidate] = []
@@ -508,6 +555,7 @@ class KnowledgeBlockCandidateGenerationService:
         failed_by_block: dict[str, int] = {block.id: 0 for block, _ in generation_plan}
         skipped_by_block: dict[str, int] = {block.id: 0 for block, _ in generation_plan}
         metadata_by_block: dict[str, dict[str, Any]] = {block.id: {} for block, _ in generation_plan}
+        binary_answer_counts = {"A": 0, "B": 0}
 
         expanded_blocks = [block for block, count in generation_plan for _ in range(count)]
         generation_calls = [
@@ -531,7 +579,10 @@ class KnowledgeBlockCandidateGenerationService:
                 async with semaphore:
                     try:
                         result = await self.provider.generate_questions(
-                            call_blocks, mode_spec=mode_spec, max_candidates=expected_count
+                            call_blocks,
+                            mode_spec=mode_spec,
+                            max_candidates=expected_count,
+                            difficulty=difficulty,
                         )
                         return result.questions, result.metadata.model_dump() if result.metadata else {}
                     except ProviderResponseError as exc:
@@ -561,12 +612,26 @@ class KnowledgeBlockCandidateGenerationService:
                         continue
                     block = block_by_id[block_id]
                     payload = self._payload_from_draft(draft, {block.id: block}, mode_spec)
-                    validation = self.validator.validate(payload, [block], mode_spec)
-                    candidate = self._candidate_from_payload(task, user_id, payload, validation, call_metadata, mode_spec)
+                    binary_answer_key: str | None = None
+                    if mode_spec.generation_mode == "TEXT_BINARY_SINGLE":
+                        binary_answer_key = self._next_binary_answer_key(binary_answer_counts)
+                        payload = self._place_binary_correct_answer(payload, binary_answer_key)
+                    validation = self.validator.validate(payload, [block], mode_spec, difficulty=difficulty)
+                    candidate = self._candidate_from_payload(
+                        task,
+                        user_id,
+                        payload,
+                        validation,
+                        call_metadata,
+                        mode_spec,
+                        difficulty,
+                    )
                     db.add(candidate)
                     created.append(candidate)
                     if validation["passed"]:
                         created_by_block[block_id].append(candidate)
+                        if binary_answer_key is not None:
+                            binary_answer_counts[binary_answer_key] += 1
                     else:
                         failed_by_block[block_id] += 1
                         self.last_stats["failed_count"] = int(self.last_stats.get("failed_count") or 0) + 1
@@ -587,6 +652,7 @@ class KnowledgeBlockCandidateGenerationService:
                     {"passed": False, "issues": [issue("PROVIDER_INCOMPLETE", "provider", reason)]},
                     last_metadata,
                     mode_spec,
+                    difficulty,
                 )
                 db.add(candidate)
                 created.append(candidate)
@@ -602,6 +668,8 @@ class KnowledgeBlockCandidateGenerationService:
                     knowledge_block_ids=[block.id],
                     replacement_candidate_id=block_created[0].id,
                     user_id=user_id,
+                    generation_mode=mode_spec.generation_mode if mode_spec.persist_generation_mode else None,
+                    difficulty=difficulty,
                 )
 
         await self._recalculate_counts(db, task)
@@ -670,17 +738,25 @@ class KnowledgeBlockCandidateGenerationService:
         return block_ids
 
     @classmethod
+    def _candidate_difficulty(cls, candidate: GeneratedQuestionCandidate) -> QuestionGenerationDifficulty:
+        metadata = json_loads(candidate.model_metadata, {})
+        return normalize_question_generation_difficulty(metadata.get("difficulty"))
+
+    @classmethod
     def _usable_candidate_counts(
         cls,
         candidates: list[GeneratedQuestionCandidate],
         *,
         generation_mode: str | None = None,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> dict[str, int]:
         counts: dict[str, int] = {}
         for candidate in candidates:
             if not cls.is_knowledge_block_candidate(candidate):
                 continue
             if getattr(candidate, "generation_mode", None) != generation_mode:
+                continue
+            if cls._candidate_difficulty(candidate) != difficulty:
                 continue
             is_usable = candidate.status in {"APPROVED", "PUBLISHED"} or (
                 candidate.status == "PENDING_REVIEW" and candidate.validation_status == "PASSED"
@@ -699,11 +775,15 @@ class KnowledgeBlockCandidateGenerationService:
         knowledge_block_ids: list[str],
         replacement_candidate_id: str,
         user_id: str,
+        generation_mode: str | None,
+        difficulty: QuestionGenerationDifficulty,
     ) -> None:
         target_ids = {str(item) for item in knowledge_block_ids}
         now = datetime.now(UTC)
         for candidate in candidates:
             if candidate.id == replacement_candidate_id or candidate.status not in {"FAILED", "REJECTED"}:
+                continue
+            if candidate.generation_mode != generation_mode or cls._candidate_difficulty(candidate) != difficulty:
                 continue
             if not (cls._candidate_block_ids(candidate) & target_ids):
                 continue
@@ -719,6 +799,7 @@ class KnowledgeBlockCandidateGenerationService:
         validation: dict[str, Any],
         provider_metadata: dict[str, Any],
         mode_spec: TextGenerationModeSpec,
+        difficulty: QuestionGenerationDifficulty,
     ) -> GeneratedQuestionCandidate:
         metadata = {
             **provider_metadata,
@@ -726,6 +807,7 @@ class KnowledgeBlockCandidateGenerationService:
             "source": "document_knowledge_blocks",
             "knowledgeBlockIds": payload.get("knowledgeBlockIds", []),
             "generationMode": mode_spec.generation_mode,
+            "difficulty": difficulty.value,
             "optionCount": mode_spec.option_count,
             "correctAnswerCount": mode_spec.correct_answer_count,
             "requiredSelectionCount": mode_spec.required_selection_count,
@@ -745,7 +827,18 @@ class KnowledgeBlockCandidateGenerationService:
             required_selection_count=mode_spec.required_selection_count,
             status="PENDING_REVIEW" if passed else "FAILED",
             validation_status="PASSED" if passed else "FAILED",
-            validation_result=json_dumps({"knowledgeBlockValidation": validation}),
+            validation_result=json_dumps(
+                {
+                    "difficulty": difficulty.value,
+                    "validatorVersion": validation.get("validatorVersion"),
+                    "errors": [
+                        item
+                        for item in validation.get("issues", [])
+                        if item.get("blocking", item.get("severity") != "warning")
+                    ],
+                    "knowledgeBlockValidation": validation,
+                }
+            ),
             generation_attempts=1,
             knowledge_point_ids="[]",
             source_evidence=json_dumps(payload["sourceEvidence"]),
@@ -790,6 +883,42 @@ class KnowledgeBlockCandidateGenerationService:
             "qualityScore": draft.quality_score,
             "riskFlags": draft.risk_flags,
         }
+
+    @staticmethod
+    def _next_binary_answer_key(answer_counts: dict[str, int]) -> str:
+        """Choose a random position on ties, then keep accepted answers balanced."""
+        if answer_counts["A"] == answer_counts["B"]:
+            return ("A", "B")[secrets.randbelow(2)]
+        return "A" if answer_counts["A"] < answer_counts["B"] else "B"
+
+    @staticmethod
+    def _place_binary_correct_answer(payload: dict[str, Any], target_key: str) -> dict[str, Any]:
+        """Move the semantically correct option to an A/B display position."""
+        target_key = str(target_key).upper()
+        options = payload.get("options") or []
+        correct_keys = {str(key).upper() for key in payload.get("correctAnswers") or []}
+        if target_key not in {"A", "B"} or len(options) != 2 or len(correct_keys) != 1:
+            return payload
+
+        correct_options = [
+            option
+            for option in options
+            if option.get("correct") is True or str(option.get("key") or "").upper() in correct_keys
+        ]
+        incorrect_options = [option for option in options if option not in correct_options]
+        if len(correct_options) != 1 or len(incorrect_options) != 1:
+            return payload
+
+        ordered = (
+            [correct_options[0], incorrect_options[0]]
+            if target_key == "A"
+            else [incorrect_options[0], correct_options[0]]
+        )
+        remapped_options = []
+        for key, option in zip(("A", "B"), ordered, strict=True):
+            remapped_option = {**option, "key": key, "correct": key == target_key}
+            remapped_options.append(remapped_option)
+        return {**payload, "options": remapped_options, "correctAnswers": [target_key]}
 
     def _failure_payload(self, block: DocumentKnowledgeBlock, reason: str, mode_spec: TextGenerationModeSpec) -> dict[str, Any]:
         keys = ["A", "B", "C", "D"][: mode_spec.option_count]

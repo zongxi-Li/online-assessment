@@ -21,7 +21,9 @@ from app.core.deps import (
 )
 from app.core.image_generation_modes import get_image_generation_mode_spec, normalize_image_generation_mode
 from app.core.text_generation_modes import (
+    QuestionGenerationDifficulty,
     get_text_generation_mode_spec,
+    normalize_question_generation_difficulty,
     normalize_text_generation_mode,
     resolve_required_selection_count,
 )
@@ -112,6 +114,7 @@ class KnowledgeBlockCandidateGenerationRequest(BaseModel):
     question_types: list[str] = Field(default_factory=lambda: ["single_choice"])
     option_count: int = 4
     generation_mode: str | None = None
+    difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD
     max_candidates: int = Field(default=20, ge=1, le=100)
 
     @field_validator("option_count")
@@ -133,6 +136,7 @@ class KnowledgeBlockCandidateGenerationRequest(BaseModel):
     def validate_generation_mode_compatibility(self):
         normalized = normalize_text_generation_mode(self.generation_mode)
         fields_set = self.model_fields_set
+        difficulty = normalize_question_generation_difficulty(self.difficulty)
         if normalized is not None:
             spec = get_text_generation_mode_spec(normalized)
             if "option_count" in fields_set and self.option_count != spec.option_count:
@@ -142,11 +146,15 @@ class KnowledgeBlockCandidateGenerationRequest(BaseModel):
             self.generation_mode = spec.generation_mode
             self.question_types = [spec.question_type]
             self.option_count = spec.option_count
+            if difficulty == QuestionGenerationDifficulty.EASY and spec.generation_mode != "TEXT_BINARY_SINGLE":
+                raise ValueError("EASY 难度当前仅支持 TEXT_BINARY_SINGLE")
             return self
         if self.option_count != 4:
             raise ValueError("旧二选一生成链路已清理，option_count=2 必须显式使用 TEXT_BINARY_SINGLE")
         if self.question_types != ["single_choice"]:
             raise ValueError("generation_mode 缺失时仅兼容 single_choice 四选一请求")
+        if difficulty == QuestionGenerationDifficulty.EASY:
+            raise ValueError("EASY 难度当前仅支持 TEXT_BINARY_SINGLE")
         return self
 
 
@@ -941,6 +949,7 @@ async def generate_generation_task_candidates_from_knowledge_blocks(
         question_types=payload.question_types,
         option_count=payload.option_count,
         generation_mode=payload.generation_mode,
+        difficulty=payload.difficulty,
         max_candidates=payload.max_candidates,
     )
     after_questions = await db.scalar(select(func.count()).select_from(Question).where(Question.tenant_id == user.tenant_id)) or 0
