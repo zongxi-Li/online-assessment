@@ -932,8 +932,8 @@ const dispatchForm = reactive({
   imageQuestionCount: 0,
   scorePerQuestion: 5,
   passingScore: 60,
-  shuffleQuestions: false,
-  shuffleOptions: false,
+  shuffleQuestions: true,
+  shuffleOptions: true,
 })
 
 const selectedDocument = computed(() => taskDocuments.value.find(item => item.id === selectedDocumentId.value) || null)

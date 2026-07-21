@@ -1,5 +1,15 @@
 # AI 图片题系统验收矩阵
 
+## 2026-07-21 考试下发随机设置透传修复
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| EXAM-SHUFFLE-01 | 考试下发可配置打乱题目和打乱选项 | PASS | `apps/admin/src/views/examTask/List.vue` 新增两个复选框 |
+| EXAM-SHUFFLE-02 | 新试卷和新考试默认开启随机设置 | PASS | 审核工作台与下发表单初始化、重置均为 `true` |
+| EXAM-SHUFFLE-03 | 选择试卷时继承其随机配置 | PASS | `changePaperVersion()` 读取 `paper.config.shuffle_questions` / `shuffle_options`，缺省回退开启 |
+| EXAM-SHUFFLE-04 | 随机设置真实传入考试任务 | PASS | `createExamTask()` 请求显式提交两个字段；后端 `ExamTaskCreate` 与 `Exam` 已承载并由 `_attempt_paper()` 执行 |
+| EXAM-SHUFFLE-05 | 生成发布回归、管理端构建和实际容器部署通过 | PASS | 图片生成发布 22 passed；1823 modules transformed；admin-web 运行产物包含“随机设置”；全部 Compose 服务运行且健康 |
+
 ## 2026-07-15 管理端文件上传 413 修复
 
 | 编号 | 验收项 | 结果 | 证据 |

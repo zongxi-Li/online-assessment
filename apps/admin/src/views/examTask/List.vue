@@ -55,6 +55,12 @@
         <el-form-item label="时长(分钟)"><el-input-number v-model="form.duration_minutes" :min="1" :max="1440" /></el-form-item>
         <el-form-item label="合格分"><el-input-number v-model="form.passing_score" :min="0" :max="selectedPaper?.total_score || 10000" /><span v-if="selectedPaper" class="score-tip">试卷总分 {{ selectedPaper.total_score }} 分</span></el-form-item>
         <el-form-item label="考试次数"><el-input-number v-model="form.max_attempts" :min="1" :max="10" /></el-form-item>
+        <el-form-item label="随机设置">
+          <div class="result-options">
+            <el-checkbox v-model="form.shuffle_questions">打乱题目</el-checkbox>
+            <el-checkbox v-model="form.shuffle_options">打乱选项</el-checkbox>
+          </div>
+        </el-form-item>
         <el-form-item label="结果设置">
           <div class="result-options">
             <el-checkbox v-model="form.show_result_immediately">立即显示分数</el-checkbox>
@@ -115,6 +121,8 @@ const form = reactive({
   duration_minutes: 60,
   passing_score: 60,
   max_attempts: 1,
+  shuffle_questions: true,
+  shuffle_options: true,
   show_result_immediately: true,
   show_answers: false,
 })
@@ -159,6 +167,8 @@ function changePaperVersion() {
   if (!paper) return
   form.workshop_id = paper.workshop_id
   form.passing_score = Math.min(paper.passing_score ?? paper.total_score ?? 0, paper.total_score ?? 0)
+  form.shuffle_questions = paper.config?.shuffle_questions ?? true
+  form.shuffle_options = paper.config?.shuffle_options ?? true
   resetTarget()
 }
 
@@ -184,6 +194,8 @@ function openCreate() {
     duration_minutes: 60,
     passing_score: 60,
     max_attempts: 1,
+    shuffle_questions: true,
+    shuffle_options: true,
     show_result_immediately: true,
     show_answers: false,
   })
@@ -212,6 +224,8 @@ async function save() {
       passing_score: form.passing_score,
       max_attempts: form.max_attempts,
       allow_retake: form.max_attempts > 1,
+      shuffle_questions: form.shuffle_questions,
+      shuffle_options: form.shuffle_options,
       show_result_immediately: form.show_result_immediately,
       show_answers: form.show_answers,
     })

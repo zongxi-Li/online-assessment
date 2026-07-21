@@ -1,5 +1,21 @@
 # AI 图片题系统任务进度
 
+## 2026-07-21 考试下发随机设置透传修复
+- Status: COMPLETED
+- Migration: none.
+- Scope:
+  - 确认图片二选一候选题生成已按图片绑定和知识块稳定打乱选项；当前未删除候选题答案分布为 A=3、B=8，并非生成服务全量固定 A。
+  - 修复审核工作台保存随机配置后，考试下发页面既不展示随机设置、也不向 `POST /api/exam-tasks` 传递 `shuffle_questions` / `shuffle_options`，导致后端使用默认 `false` 的断链。
+  - 审核工作台生成试卷与考试下发均默认开启“打乱题目 / 打乱选项”；选择试卷时优先继承试卷配置，并在创建考试任务时显式提交两个字段，两个页面均允许人工关闭。
+  - 继续复用后端按作答实例 ID 稳定随机的 `_attempt_paper()`；未修改候选题答案、正式题答案、考试快照或判分算法。
+- Verification:
+  - `cd apps/admin; npm run build`: PASS，1823 modules transformed；仅保留既有 Rollup PURE annotation 与 chunk size warnings。
+  - `docker compose exec -T api pytest -q tests/test_generate_image_candidates_from_assets.py tests/test_publish_image_candidate.py`: PASS，22 passed。
+  - `docker compose up -d --build admin-web`; `docker compose up -d`: PASS；admin-web、API、document-worker、layout-worker、PostgreSQL、Redis、MinIO 均运行，带健康检查的服务均 healthy。
+  - 运行容器静态资源检查：PASS，admin-web 产物包含“随机设置”。
+  - API 直连与 admin-web 代理 `GET /api/system/health`: PASS，均为 `healthy`；近期容器日志未发现 ERROR/CRITICAL/Traceback/FATAL。
+- Known issues: no new open issue.
+
 ## 2026-07-15 管理端文件上传 413 修复
 - Status: COMPLETED
 - Migration: none.

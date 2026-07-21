@@ -19,6 +19,7 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-21 考试下发随机设置透传修复：未新增开放问题。图片二选一生成服务本身已打乱并重标 A/B，现场未删除候选题分布为 A=3、B=8；实际断点是考试下发页面未展示或提交后端已有的 `shuffle_questions` / `shuffle_options`。审核工作台和考试下发均已默认开启，支持人工关闭并继承试卷配置；管理端构建、容器部署、运行产物与健康检查均通过。
 - 2026-07-15 管理端文件上传 413 修复：未新增开放问题。根因为 admin-web Nginx 未配置 `client_max_body_size`，超过默认约 1 MiB 的 multipart 请求在进入 API 前被拒绝；现已设为 105 MiB 以匹配后端 100 MB 文件上限，并防止两个上传入口的已提示异常继续上抛为整页错误。管理端构建、admin-web 重建、实际 5.13 MB 代理请求、API health 和相关后端 4 项测试均通过。
 - 2026-07-14 管理端双 API 独立配置：页面、双通道接口、加密保存、运行时加载、全量回归与容器构建已完成；浏览器自动化 runner 缺失按两次修复规则登记 `IQ-0007`，阶段状态为 `COMPLETED_WITH_KNOWN_ISSUES`，未伪造双视口通过。
 - 2026-07-13 V2 审核工作台四步骤视觉与交互重构：未新增开放问题。仅调整管理端页面信息架构、四步流程导航、资料栏折叠、视觉层级和响应式布局；所有既有业务事件、API、请求参数和状态语义保持不变。管理端构建、admin-web 容器重建、1920/390 双视口溢出检查和四步骤点击 smoke 均通过。
