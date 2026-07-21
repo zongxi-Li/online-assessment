@@ -19,6 +19,8 @@
 | IQ-0005 | C3 | RESOLVED_WORD | IMAGE_TO_TEXT Word 导出已嵌入题干图片，PDF 导出仍未单独实现 | Phase C3 初始边界未做导出嵌图；后续补充 Word 导出从试卷快照 `question_image.storage_key` 读取稳定对象 bytes 并嵌入 docx | `paper_export_service.py::build_paper_docx()` 支持题干图片；导出接口不传/不写 presigned URL；新增导出回归测试 | 在线题库、试卷预览、考试下发、小程序展示和 Word 导出可展示图片；若后续新增 PDF 导出仍需适配嵌图 | 现有导出入口为 Word，已可使用；PDF 导出仍按后续独立能力处理 | 若新增 PDF 导出，应继续从 `question_image.storage_key` 读取 bytes，禁止使用或持久化 presigned URL |
 
 ## 2026-07-08 Notes
+- 2026-07-21 文本二选一答案位置随机与均衡修复：未新增开放问题。数据库确认 STANDARD A=109/B=3、EASY A=30/B=0；新生成链路已在持久化前重排并同步选项 key、正确标记和答案键，批量通过题目的 A/B 数量差不超过 1，repair 保留原位置。专项 23 passed，文本相关 78 passed，后端全量 311 passed、4 skipped；容器专项 22 passed、1 skipped，显式 Mock 的 Phase 2 回归 25 passed。容器首次合并运行时有 1 个四选二 Mock 前提用例因继承真实 Provider 而失败，明确 Mock 后通过，未登记为产品问题。无数据库迁移，按用户明确要求未创建 Git 提交。
+- 2026-07-21 文本二选一 STANDARD / EASY 难度选择：未新增开放问题。difficulty 复用候选题 metadata/validation_result，无数据库迁移；EASY Prompt、三条硬校验、repair/revalidate 保持、前后端覆盖隔离和管理端选择/显示已完成。专项本机 20 passed，API 容器 19 passed、1 个管理端源码契约测试因镜像不包含 `apps/admin` 明确 skip；该测试已在本机真实通过，管理端生产构建和运行镜像产物检查通过。后端全量 308 passed、4 skipped。按用户明确要求未创建 Git 提交。
 - 2026-07-21 考试下发随机设置透传修复：未新增开放问题。图片二选一生成服务本身已打乱并重标 A/B，现场未删除候选题分布为 A=3、B=8；实际断点是考试下发页面未展示或提交后端已有的 `shuffle_questions` / `shuffle_options`。审核工作台和考试下发均已默认开启，支持人工关闭并继承试卷配置；管理端构建、容器部署、运行产物与健康检查均通过。
 - 2026-07-15 管理端文件上传 413 修复：未新增开放问题。根因为 admin-web Nginx 未配置 `client_max_body_size`，超过默认约 1 MiB 的 multipart 请求在进入 API 前被拒绝；现已设为 105 MiB 以匹配后端 100 MB 文件上限，并防止两个上传入口的已提示异常继续上抛为整页错误。管理端构建、admin-web 重建、实际 5.13 MB 代理请求、API health 和相关后端 4 项测试均通过。
 - 2026-07-14 管理端双 API 独立配置：页面、双通道接口、加密保存、运行时加载、全量回归与容器构建已完成；浏览器自动化 runner 缺失按两次修复规则登记 `IQ-0007`，阶段状态为 `COMPLETED_WITH_KNOWN_ISSUES`，未伪造双视口通过。

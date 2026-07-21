@@ -1,5 +1,30 @@
 # AI 图片题系统验收矩阵
 
+## 2026-07-21 文本二选一答案位置随机与均衡修复
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| TXT-BAL-01 | Provider 正确答案语义与 A/B 展示位置解耦 | PASS | `_place_binary_correct_answer()` 单元测试验证内容、标记、答案键和来源同步 |
+| TXT-BAL-02 | STANDARD / EASY 批量二选一答案位置均衡 | PASS | 两种难度各生成 6 题，均为 A=3/B=3 |
+| TXT-BAL-03 | repair 不把已有 B 答案重置为 A | PASS | repair 集成测试断言修复前后答案位置一致 |
+| TXT-BAL-04 | 四选二、图片题和正式题判分不受影响 | PASS | 改动仅在 `TEXT_BINARY_SINGLE` 分支；文本相关 78 passed；后端全量 311 passed, 4 skipped |
+
+## 2026-07-21 文本二选一 STANDARD / EASY 难度选择
+
+| 编号 | 验收项 | 结果 | 证据 |
+|---|---|---|---|
+| TXT-DIFF-01 | 请求支持 STANDARD / EASY，缺省 STANDARD，非法值 422 | PASS | `QuestionGenerationDifficulty`；Schema/OpenAPI/endpoint tests |
+| TXT-DIFF-02 | EASY 仅用于 TEXT_BINARY_SINGLE，四选二自动/后端强制 STANDARD | PASS | Schema 422、管理端 watch 与专项测试 |
+| TXT-DIFF-03 | STANDARD Prompt 保持原规则，EASY 追加一线工人简单规则 | PASS | Mock/DeepSeek Provider tests；Prompt assertions |
+| TXT-DIFF-04 | EASY 25/26 CJK 字边界阻断 | PASS | `EASY_STEM_TOO_LONG` boundary tests |
+| TXT-DIFF-05 | EASY 来源知识块必须恰好一个 | PASS | `EASY_MULTIPLE_KNOWLEDGE_POINTS` single/multiple tests |
+| TXT-DIFF-06 | EASY 高置信双重否定阻断且不误伤并列禁止 | PASS | 六个短语 + 两个非误伤参数测试 |
+| TXT-DIFF-07 | metadata / validation_result 保存 difficulty，revalidate/repair 不丢失 | PASS | persistence and repair integration test |
+| TXT-DIFF-08 | 历史无 difficulty 按 STANDARD | PASS | historical candidate default test；管理端 fallback |
+| TXT-DIFF-09 | STANDARD / EASY 覆盖双向隔离 | PASS | 两种生成顺序参数化集成测试 |
+| TXT-DIFF-10 | 管理端可选择并显示难度，请求 payload 正确 | PASS | 前端源码契约测试、本地和容器生产构建 |
+| TXT-DIFF-11 | 无迁移且正式题、四选二、图片题、发布判分不受影响 | PASS | 无 Alembic/model/publish diff；相关 97 passed；全量 308 passed, 4 skipped |
+
 ## 2026-07-21 考试下发随机设置透传修复
 
 | 编号 | 验收项 | 结果 | 证据 |

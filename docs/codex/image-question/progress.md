@@ -1,5 +1,44 @@
 # AI 图片题系统任务进度
 
+## 2026-07-21 文本二选一答案位置随机与均衡修复
+- Status: COMPLETED
+- Migration: none。
+- Scope:
+  - 确认数据库现有 `TEXT_BINARY_SINGLE` 候选题答案分布严重偏向 A：STANDARD 为 A=109/B=3，EASY 为 A=30/B=0；根因是 Provider 输出顺序原样持久化，Mock 与真实 Provider schema 示例均把正确项放在首位。
+  - 在知识块文本候选题生成的可信边界内，将正确答案语义与 A/B 展示位置解耦；每组首次位置随机，后续优先选择较少位置，使通过校验的批量结果 A/B 数量差不超过 1。
+  - 重排时同步更新选项 key、`correct` 标记与 `correctAnswers`，不改变选项内容、解释、来源知识块或质量校验；Provider repair 保留候选题原有答案位置。
+  - 仅作用于 `TEXT_BINARY_SINGLE`，STANDARD/EASY 均生效；未修改四选二、图片题、历史候选题或正式题判分。
+- Verification:
+  - `tests/test_text_binary_difficulty.py`: 23 passed。
+  - 既有文本模式 + 难度专项：78 passed。
+  - 后端全量：311 passed, 4 skipped。
+  - `ruff check app tests alembic`: PASS；`python -m compileall app tests`: PASS。
+  - API/worker/admin-web 镜像已重建并启动，全部 Compose 服务运行且健康；容器内难度专项 22 passed, 1 skipped（API 镜像不含管理端源码），显式 Mock 的 Phase 2 回归 25 passed。
+  - 容器首次合并执行专项时，四选二 skip 用例因继承真实 Provider 配置出现 1 failure；按用例前提显式设置 Mock 后通过，未修改产品逻辑或测试断言。
+- Known issues: no new open issue.
+- Commit: not created，遵从用户此前“不要自动创建 Git 提交”的明确要求。
+
+## 2026-07-21 文本二选一 STANDARD / EASY 难度选择
+- Status: COMPLETED
+- Migration: none；difficulty 保存于候选题 `model_metadata` 和 `validation_result`，未修改正式题浮点难度。
+- Scope:
+  - 新增统一 `QuestionGenerationDifficulty`：`STANDARD` / `EASY`；知识块候选题请求默认 STANDARD，非法值和 `TEXT_FOUR_CHOOSE_TWO + EASY` 返回 422。
+  - `KnowledgeBlockCandidateGenerationService`、Mock/DeepSeek Provider、repair 与重新校验完整传递 difficulty；历史 metadata 无 difficulty 时按 STANDARD。
+  - EASY 二选一追加独立 Prompt：单知识块、25 汉字、口语、无双重否定/反向问法/复杂条件、优先现场处置、真实错误操作、不改变质量标准；STANDARD Prompt 规则保持原样。
+  - EASY 硬校验新增 `EASY_STEM_TOO_LONG`、`EASY_MULTIPLE_KNOWLEDGE_POINTS`、`EASY_DOUBLE_NEGATION`；仅统计 CJK，来源汇总全部 snake/camel/evidence/option 字段，双重否定只匹配高置信短语。
+  - 后端候选覆盖与失败候选替换按 `generation_mode + difficulty` 隔离；管理端覆盖统计使用相同规则。
+  - 管理端文本出题新增“标准 / 简单”，默认标准；四选二隐藏简单并自动恢复标准；候选题列表和追溯区显示难度，历史候选题显示标准。
+  - 未修改图片题、正式题 `Question.difficulty`、发布、判分或试卷快照。
+- Verification:
+  - 新增 `tests/test_text_binary_difficulty.py`：本机 20 passed；API 容器 19 passed, 1 skipped（容器按设计不复制管理端源码；同一前端契约测试已在本机真实通过）。
+  - 文本难度 + 既有文本模式 + 图片生成发布相关回归：97 passed。
+  - 后端全量：308 passed, 4 skipped。
+  - `ruff check app tests alembic`: PASS；`python -m compileall app tests`: PASS。
+  - `cd apps/admin; npm run build`: PASS，1823 modules transformed；仅保留既有 Rollup PURE annotation 与 chunk size warnings。
+  - API、document-worker、layout-worker、admin-web 镜像构建并替换成功；Compose 服务健康；OpenAPI difficulty default=`STANDARD`；Alembic 仍为 `0030 (head)`。
+- Known issues: no new open issue.
+- Commit: not created，遵从用户“不要自动创建 Git 提交”的明确要求。
+
 ## 2026-07-21 考试下发随机设置透传修复
 - Status: COMPLETED
 - Migration: none.
