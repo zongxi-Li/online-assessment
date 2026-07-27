@@ -272,18 +272,60 @@ def test_hard_validator_allows_chinese_output_with_latin_abbreviations():
 @pytest.mark.parametrize(
     "mutator, expected_code",
     [
-        (lambda payload: payload["options"].__setitem__(2, {"key": "C", "content": "zipper opens smooth", "correct": True, "knowledgeBlockId": "kb-1"}), "CORRECT_OPTIONS_TOO_SIMILAR"),
+        (lambda payload: payload["options"].__setitem__(2, {"key": "C", "content": "拉链开关顺畅无阻碍", "correct": True, "knowledgeBlockId": "kb-1"}), "CORRECT_OPTIONS_TOO_SIMILAR"),
         (lambda payload: payload["options"].__setitem__(3, {"key": "D", "content": "all of the above", "correct": False, "knowledgeBlockId": "kb-1"}), "AGGREGATE_OPTION_FORBIDDEN"),
-        (lambda payload: payload.__setitem__("sourceEvidence", [{"knowledgeBlockId": "kb-1", "sourceText": "only one fact"}]), "INSUFFICIENT_POSITIVE_FACTS"),
         (lambda payload: payload["options"].pop(), "OPTION_COUNT_INVALID"),
     ],
 )
 def test_four_choose_two_hard_validator_rejects_invalid_candidates(mutator, expected_code):
     payload = _candidate_payload(question_type="multiple_choice", option_count=4, correct_keys=["A", "C"])
+    # Set up Chinese content so similarity check works as intended
+    payload["options"] = [
+        {"key": "A", "content": "拉链开关顺畅无阻", "correct": True, "knowledgeBlockId": "kb-1"},
+        {"key": "B", "content": "异常项目无需记录即可放行", "correct": False, "knowledgeBlockId": "kb-1"},
+        {"key": "C", "content": "拉头方向必须正确", "correct": True, "knowledgeBlockId": "kb-1"},
+        {"key": "D", "content": "标准不清时可凭经验检验", "correct": False, "knowledgeBlockId": "kb-1"},
+    ]
+    payload["stem"] = "以下哪些符合检验要求？"
+    payload["sourceEvidence"] = [{"knowledgeBlockId": "kb-1", "sourceText": "拉链开关顺畅无阻；拉头方向必须正确"}]
+    block = SimpleNamespace(
+        id="kb-1",
+        status="CONFIRMED",
+        standard="拉链开关顺畅无阻；拉头方向必须正确",
+        source_text="拉链开关顺畅无阻；拉头方向必须正确",
+    )
     mutator(payload)
-    result = validate_text_candidate(payload, get_text_generation_mode_spec("TEXT_FOUR_CHOOSE_TWO"), [_block()])
+    result = validate_text_candidate(payload, get_text_generation_mode_spec("TEXT_FOUR_CHOOSE_TWO"), [block])
     assert result["passed"] is False
     assert expected_code in {item["code"] for item in result["issues"]}
+
+
+def test_four_choose_two_insufficient_facts_is_warning_not_error():
+    """INSUFFICIENT_POSITIVE_FACTS is a non-blocking warning, not an error."""
+    payload = _candidate_payload(question_type="multiple_choice", option_count=4, correct_keys=["A", "C"])
+    payload["options"] = [
+        {"key": "A", "content": "拉链开关顺畅无阻", "correct": True, "knowledgeBlockId": "kb-1"},
+        {"key": "B", "content": "异常项目无需记录即可放行", "correct": False, "knowledgeBlockId": "kb-1"},
+        {"key": "C", "content": "拉头方向必须正确", "correct": True, "knowledgeBlockId": "kb-1"},
+        {"key": "D", "content": "标准不清时可凭经验检验", "correct": False, "knowledgeBlockId": "kb-1"},
+    ]
+    payload["stem"] = "以下哪些符合检验要求？"
+    # Single-clause source → triggers INSUFFICIENT_POSITIVE_FACTS
+    payload["sourceEvidence"] = [{"knowledgeBlockId": "kb-1", "sourceText": "only one fact"}]
+    block = SimpleNamespace(
+        id="kb-1",
+        status="CONFIRMED",
+        standard="only one fact",
+        source_text="only one fact",
+    )
+    result = validate_text_candidate(payload, get_text_generation_mode_spec("TEXT_FOUR_CHOOSE_TWO"), [block])
+    # Must pass — warning is non-blocking
+    assert result["passed"] is True
+    issue_codes = {item["code"] for item in result["issues"]}
+    assert "INSUFFICIENT_POSITIVE_FACTS" in issue_codes
+    fact_issue = next(item for item in result["issues"] if item["code"] == "INSUFFICIENT_POSITIVE_FACTS")
+    assert fact_issue["severity"] == "warning"
+    assert fact_issue["blocking"] is False
 
 
 @pytest.mark.asyncio

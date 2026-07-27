@@ -53,6 +53,7 @@ export const uploadQuestionGenerationTaskDocument = (id, data) => request.post(`
 export const attachExistingQuestionGenerationTaskDocument = (id, data) => request.post(`/question-generation-tasks/${id}/documents/attach-existing`, data)
 export const listQuestionGenerationTaskDocuments = (id) => request.get(`/question-generation-tasks/${id}/documents`)
 export const parseQuestionGenerationTaskDocument = (taskId, documentId) => request.post(`/question-generation-tasks/${taskId}/documents/${documentId}/parse`, {}, { timeout: 180000 })
+export const importExcelKnowledgeBlocks = (taskId, documentId) => request.post(`/question-generation-tasks/${taskId}/documents/${documentId}/import-excel-blocks`, {}, { timeout: 120000 })
 export const listQuestionGenerationTaskDocumentPages = (taskId, documentId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages`)
 export const getQuestionGenerationTaskDocumentPage = (taskId, documentId, pageId) => request.get(`/question-generation-tasks/${taskId}/documents/${documentId}/pages/${pageId}`)
 export const parseSourceDocumentV2 = (documentId, data = {}) => request.post(`/source-documents/${documentId}/parse-v2`, data)

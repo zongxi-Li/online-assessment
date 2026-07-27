@@ -129,21 +129,23 @@
           </el-table>
           <el-empty v-if="!loadingDocuments && !taskDocuments.length" description="当前任务暂无资料" />
 
-          <div class="panel-title with-gap">
-            <span>PDF 原图资产</span>
-            <el-button size="small" :icon="Picture" :disabled="!selectedDocument" :loading="extractingImageAssets" @click="extractImageAssets">提取</el-button>
-          </div>
-          <div class="asset-scroll-region">
-            <div v-loading="loadingImageAssets" class="asset-strip">
-              <div v-for="asset in visibleImageAssets" :key="asset.id" class="asset-card">
-                <img v-if="asset.image_url" :src="asset.image_url" alt="PDF 原图" />
-                <div v-else class="asset-placeholder">暂无预览</div>
-                <span>第 {{ (asset.page_numbers || asset.pageNumbers || []).join('、') || '-' }} 页</span>
-                <small>{{ asset.width || '-' }} x {{ asset.height || '-' }} · {{ formatSize(asset.file_size || asset.fileSize) }}</small>
-              </div>
-              <el-empty v-if="selectedDocument && !visibleImageAssets.length && !loadingImageAssets" description="暂无原图资产" />
+          <template v-if="selectedDocument && (selectedDocument.document_type || selectedDocument.documentType) !== 'EXCEL'">
+            <div class="panel-title with-gap">
+              <span>PDF 原图资产</span>
+              <el-button size="small" :icon="Picture" :disabled="!selectedDocument" :loading="extractingImageAssets" @click="extractImageAssets">提取</el-button>
             </div>
-          </div>
+            <div class="asset-scroll-region">
+              <div v-loading="loadingImageAssets" class="asset-strip">
+                <div v-for="asset in visibleImageAssets" :key="asset.id" class="asset-card">
+                  <img v-if="asset.image_url" :src="asset.image_url" alt="PDF 原图" />
+                  <div v-else class="asset-placeholder">暂无预览</div>
+                  <span>第 {{ (asset.page_numbers || asset.pageNumbers || []).join('、') || '-' }} 页</span>
+                  <small>{{ asset.width || '-' }} x {{ asset.height || '-' }} · {{ formatSize(asset.file_size || asset.fileSize) }}</small>
+                </div>
+                <el-empty v-if="selectedDocument && !visibleImageAssets.length && !loadingImageAssets" description="暂无原图资产" />
+              </div>
+            </div>
+          </template>
           </div>
         </aside>
 
@@ -162,21 +164,26 @@
                 <el-select v-model="selectedDocumentId" placeholder="选择资料" @change="onDocumentIdChange">
                   <el-option v-for="item in taskDocuments" :key="item.id" :label="item.original_filename" :value="item.id" />
                 </el-select>
-                <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="onVisualPageChange">
-                  <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
-                </el-select>
-                <el-button type="primary" :icon="DataAnalysis" :disabled="!selectedDocument" :loading="parsingDocumentId === selectedDocument?.id" @click="parseSelectedDocument">视觉解析 V2</el-button>
-                <el-button :icon="Refresh" :disabled="!selectedDocument" @click="loadVisualResults">刷新解析结果</el-button>
-                <el-button
-                  v-if="isParseTaskRunning"
-                  type="danger"
-                  plain
-                  :icon="CircleClose"
-                  :loading="cancellingParseTask"
-                  @click="cancelVisualParseTask"
-                >
-                  停止解析
-                </el-button>
+                <template v-if="selectedDocument && (selectedDocument.document_type || selectedDocument.documentType) === 'EXCEL'">
+                  <el-button type="primary" :icon="Upload" :disabled="!selectedDocument" :loading="importingExcelBlocks" @click="importExcelBlocks">导入 Excel 知识块</el-button>
+                </template>
+                <template v-else>
+                  <el-select v-model="selectedVisualPageNumber" clearable placeholder="页码" @change="onVisualPageChange">
+                    <el-option v-for="page in visualPages" :key="page.id" :label="`第 ${page.page_number} 页`" :value="page.page_number" />
+                  </el-select>
+                  <el-button type="primary" :icon="DataAnalysis" :disabled="!selectedDocument" :loading="parsingDocumentId === selectedDocument?.id" @click="parseSelectedDocument">视觉解析 V2</el-button>
+                  <el-button :icon="Refresh" :disabled="!selectedDocument" @click="loadVisualResults">刷新解析结果</el-button>
+                  <el-button
+                    v-if="isParseTaskRunning"
+                    type="danger"
+                    plain
+                    :icon="CircleClose"
+                    :loading="cancellingParseTask"
+                    @click="cancelVisualParseTask"
+                  >
+                    停止解析
+                  </el-button>
+                </template>
               </div>
               <div v-if="visualParseTask" class="parse-progress-card">
                 <div class="parse-progress-head">
@@ -838,6 +845,7 @@ import {
   generateImageCandidatesFromAssets,
   generateFromKnowledgeBlocks,
   getQuestionGenerationTask,
+  importExcelKnowledgeBlocks,
   getSourceDocumentParseTask,
   listPositions,
   listQuestionGenerationTaskCandidates,
@@ -886,6 +894,7 @@ const normalizingQuestionStems = ref(false)
 const cancellingParseTask = ref(false)
 const parsingDocumentId = ref('')
 const uploadingDocument = ref(false)
+const importingExcelBlocks = ref(false)
 const attachingDocument = ref(false)
 const attachingDocumentId = ref('')
 const attachDocumentVisible = ref(false)
@@ -1886,6 +1895,25 @@ async function parseSelectedDocument() {
     await pollParseTask(res.data.taskId || res.data.task_id)
   } finally {
     parsingDocumentId.value = ''
+  }
+}
+
+async function importExcelBlocks() {
+  if (!selectedDocument.value || !selectedTask.value) return
+  await ElMessageBox.confirm('将从 Excel 文件导入知识块，已有 Excel 导入数据将被替换。确定开始？', '导入 Excel 知识块', { type: 'info' })
+  importingExcelBlocks.value = true
+  try {
+    const res = await importExcelKnowledgeBlocks(selectedTask.value.id, selectedDocument.value.id)
+    const data = res.data
+    ElMessage.success(
+      `Excel 导入完成：${data.sheets_processed} 个工作表，${data.rows_read} 行，${data.blocks_created} 个知识块` +
+      (data.rows_skipped ? `，跳过 ${data.rows_skipped} 行` : '') +
+      (data.duplicate_rows ? `，去重 ${data.duplicate_rows} 行` : ''),
+    )
+    await loadDocuments()
+    await loadKnowledgeBlocks()
+  } finally {
+    importingExcelBlocks.value = false
   }
 }
 

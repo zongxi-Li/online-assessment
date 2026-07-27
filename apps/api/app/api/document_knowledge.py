@@ -28,6 +28,7 @@ from app.services.document_knowledge_service import (
     source_document_out,
 )
 from app.services.document_parse_task_service import DocumentParseTaskService, parse_task_out
+from app.services.excel_knowledge_block_import_service import ExcelKnowledgeBlockImportService
 from app.services.storage_service import get_object
 
 router = APIRouter(prefix="/question-generation-tasks", tags=["文档解析与原子考点"])
@@ -316,6 +317,41 @@ async def parse_task_document(
         after={"status": document.status, "page_count": document.page_count, "error": document.error_message},
     )
     return success({"task_status": task.status, "document": payload})
+
+
+@router.post("/{task_id}/documents/{document_id}/import-excel-blocks")
+async def import_excel_knowledge_blocks(
+    task_id: str,
+    document_id: str,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("question.generate"))],
+    __: Annotated[User, Depends(require_roles("ADMIN", "WORKSHOP_MANAGER"))],
+):
+    task = await _get_task(db, user, task_id)
+    document = await _get_document(db, user, task, document_id)
+    if document.document_type != "EXCEL":
+        raise HTTPException(status_code=400, detail="仅支持 EXCEL 类型资料调用此端点")
+    service = ExcelKnowledgeBlockImportService()
+    try:
+        result = await service.import_from_document(db, document=document, user_id=user.id)
+    except Exception:
+        document.status = "FAILED"
+        document.error_message = "Excel 知识块导入失败"
+        await db.flush()
+        raise
+    if task.status == "UPLOADED" or task.stage == "uploaded":
+        task.status = "PENDING_REVIEW"
+        task.stage = "excel_imported"
+    add_audit_log(
+        db,
+        user,
+        "import_excel_blocks",
+        "source_document",
+        document.id,
+        after=result,
+    )
+    return success(result)
 
 
 @router.get("/{task_id}/documents/{document_id}/pages")

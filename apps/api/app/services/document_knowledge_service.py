@@ -25,11 +25,12 @@ from app.models.platform import FileRecord
 from app.models.question import QuestionGenerationTask
 from app.services.storage_service import get_object, presigned_get_object, put_object
 
-DOCUMENT_TYPES = {"PDF", "DOCX", "IMAGE"}
+DOCUMENT_TYPES = {"PDF", "DOCX", "IMAGE", "EXCEL"}
 DOCUMENT_STATUSES = {"UPLOADED", "PARSING", "PARSED", "FAILED"}
 KNOWLEDGE_POINT_STATUSES = {"AUTO_EXTRACTED", "CONFIRMED", "DISABLED"}
 ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_SOURCE_DOCUMENT_BYTES = settings.FILE_MAX_SIZE_MB * 1024 * 1024
+EXCEL_MAX_SIZE_BYTES = 10 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,8 @@ def _normalize_text(text: str | None) -> str:
 def _detect_upload_type(content: bytes, filename: str | None, content_type: str | None) -> tuple[str, str, str]:
     extension = Path(filename or "").suffix.lower().lstrip(".")
     mime_type = (content_type or "application/octet-stream").lower()
+    if extension == "xls":
+        raise ValueError("旧版 .xls 暂不支持，请另存为 .xlsx")
     if content.startswith(b"%PDF-"):
         detected = ("PDF", "pdf", "application/pdf")
     elif content.startswith(b"PK\x03\x04"):
@@ -74,8 +77,10 @@ def _detect_upload_type(content: bytes, filename: str | None, content_type: str 
             raise ValueError("Office 文件损坏或格式与扩展名不一致") from exc
         if any(name.startswith("word/") for name in names):
             detected = ("DOCX", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        elif any(name == "xl/workbook.xml" or name.startswith("xl/") for name in names):
+            detected = ("EXCEL", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         else:
-            raise ValueError("仅支持 DOCX 文档")
+            raise ValueError("仅支持 DOCX 和 XLSX 文档")
     elif content.startswith(b"\x89PNG\r\n\x1a\n"):
         detected = ("IMAGE", "png", "image/png")
     elif content.startswith(b"\xff\xd8\xff"):
@@ -106,6 +111,8 @@ def validate_upload_content(content: bytes, filename: str | None, content_type: 
     if len(content) > MAX_SOURCE_DOCUMENT_BYTES:
         raise ValueError(f"文件不能超过 {settings.FILE_MAX_SIZE_MB} MB")
     document_type, extension, detected_mime = _detect_upload_type(content, filename, content_type)
+    if document_type == "EXCEL" and len(content) > EXCEL_MAX_SIZE_BYTES:
+        raise ValueError("Excel 文件不能超过 10 MB")
     if document_type == "IMAGE":
         try:
             with Image.open(BytesIO(content)) as image:
@@ -471,6 +478,8 @@ async def parse_source_document(db: AsyncSession, *, task: QuestionGenerationTas
             page_count = await _parse_docx(db, document, content)
         elif document.document_type == "IMAGE":
             page_count = await _parse_image(db, document, content)
+        elif document.document_type == "EXCEL":
+            raise RuntimeError("Excel 资料请使用导入知识块端点")
         else:
             raise RuntimeError(f"不支持的资料类型: {document.document_type}")
         document.page_count = page_count

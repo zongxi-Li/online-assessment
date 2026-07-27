@@ -616,6 +616,8 @@ class KnowledgeBlockCandidateGenerationService:
                     if mode_spec.generation_mode == "TEXT_BINARY_SINGLE":
                         binary_answer_key = self._next_binary_answer_key(binary_answer_counts)
                         payload = self._place_binary_correct_answer(payload, binary_answer_key)
+                    elif mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO":
+                        payload = self._shuffle_four_choose_two_options(payload)
                     validation = self.validator.validate(payload, [block], mode_spec, difficulty=difficulty)
                     candidate = self._candidate_from_payload(
                         task,
@@ -890,6 +892,60 @@ class KnowledgeBlockCandidateGenerationService:
         if answer_counts["A"] == answer_counts["B"]:
             return ("A", "B")[secrets.randbelow(2)]
         return "A" if answer_counts["A"] < answer_counts["B"] else "B"
+
+    @staticmethod
+    def _shuffle_four_choose_two_options(payload: dict[str, Any]) -> dict[str, Any]:
+        """Randomise which two of the four slots carry the correct answers."""
+        options = payload.get("options") or []
+        correct_keys = {str(key).upper() for key in payload.get("correctAnswers") or []}
+        if len(options) != 4 or len(correct_keys) != 2:
+            return payload
+
+        correct_options = [
+            option
+            for option in options
+            if option.get("correct") is True or str(option.get("key") or "").upper() in correct_keys
+        ]
+        incorrect_options = [option for option in options if option not in correct_options]
+        if len(correct_options) != 2 or len(incorrect_options) != 2:
+            return payload
+
+        # Pick 2 random positions for correct answers
+        slots = ["A", "B", "C", "D"]
+        correct_positions = sorted(secrets.SystemRandom().sample(slots, 2))
+        incorrect_positions = [pos for pos in slots if pos not in correct_positions]
+
+        new_options: list[dict[str, Any]] = []
+        for pos in slots:
+            if pos in correct_positions:
+                opt = dict(correct_options[len([p for p in correct_positions if p < pos])])
+            else:
+                opt = dict(incorrect_options[len([p for p in incorrect_positions if p < pos])])
+            opt["key"] = pos
+            opt.pop("knowledgeBlockId", None)
+            new_options.append(opt)
+
+        # Restore knowledgeBlockId on correct options
+        for idx, pos in enumerate(correct_positions):
+            source_id = correct_options[0].get("knowledgeBlockId")
+            if source_id:
+                new_options[slots.index(pos)]["knowledgeBlockId"] = source_id
+            elif idx == 0 and correct_options[0].get("knowledgeBlockId"):
+                new_options[slots.index(pos)]["knowledgeBlockId"] = correct_options[0]["knowledgeBlockId"]
+
+        # Map knowledgeBlockIds: each correct option gets one source block ID
+        source_block_ids = list(dict.fromkeys(
+            opt.get("knowledgeBlockId")
+            for opt in correct_options
+            if opt.get("knowledgeBlockId")
+        ))
+        for idx, pos in enumerate(correct_positions):
+            if idx < len(source_block_ids) and source_block_ids[idx]:
+                new_options[slots.index(pos)]["knowledgeBlockId"] = source_block_ids[idx]
+
+        payload["options"] = new_options
+        payload["correctAnswers"] = correct_positions
+        return payload
 
     @staticmethod
     def _place_binary_correct_answer(payload: dict[str, Any], target_key: str) -> dict[str, Any]:

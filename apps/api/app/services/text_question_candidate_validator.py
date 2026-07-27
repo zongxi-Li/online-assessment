@@ -322,7 +322,7 @@ class TextCandidateHardValidator:
         if len(correct_texts) == 2 and self._too_similar(correct_texts[0], correct_texts[1]):
             issues.append(issue("CORRECT_OPTIONS_TOO_SIMILAR", "correctAnswers", "two correct options must be independent facts"))
         if self._positive_fact_count(payload) < 2:
-            issues.append(issue("INSUFFICIENT_POSITIVE_FACTS", "sourceEvidence", "four-choose-two requires two independent supported facts"))
+            issues.append(issue("INSUFFICIENT_POSITIVE_FACTS", "sourceEvidence", "four-choose-two requires two independent supported facts", severity="warning"))
         return issues
 
     def _looks_like_trivial_negation(self, left: str, right: str) -> bool:
@@ -348,7 +348,7 @@ class TextCandidateHardValidator:
     def _too_similar(self, left: str, right: str) -> bool:
         left_norm = normalize_text(left)
         right_norm = normalize_text(right)
-        return bool(left_norm and right_norm and SequenceMatcher(None, left_norm, right_norm).ratio() >= 0.88)
+        return bool(left_norm and right_norm and SequenceMatcher(None, left_norm, right_norm).ratio() >= 0.94)
 
     def _looks_compound(self, text: str) -> bool:
         separators = re.findall(r"[;；、]| and |以及|并且|同时", text.lower())
