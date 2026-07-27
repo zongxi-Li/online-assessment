@@ -164,6 +164,7 @@ class ImageKnowledgeCandidateGenerationRequest(BaseModel):
     image_reference_ids: list[str] | None = None
     option_count: int = 4
     generation_mode: str | None = None
+    difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD
     max_candidates: int = Field(default=20, ge=1, le=100)
 
     @field_validator("option_count")
@@ -177,15 +178,20 @@ class ImageKnowledgeCandidateGenerationRequest(BaseModel):
     def validate_generation_mode_compatibility(self):
         normalized = normalize_image_generation_mode(self.generation_mode)
         fields_set = self.model_fields_set
+        difficulty = normalize_question_generation_difficulty(self.difficulty)
         if normalized is not None:
             spec = get_image_generation_mode_spec(normalized)
             if "option_count" in fields_set and self.option_count != spec.option_count:
                 raise ValueError("option_count 与 generation_mode 不一致")
             self.generation_mode = spec.generation_mode
             self.option_count = spec.option_count
+            if difficulty == QuestionGenerationDifficulty.EASY and spec.generation_mode != "IMAGE_BINARY_SINGLE":
+                raise ValueError("EASY 难度当前仅支持 IMAGE_BINARY_SINGLE")
             return self
         if self.option_count != 4:
             raise ValueError("旧二选一生成链路已清理，option_count=2 必须显式使用 IMAGE_BINARY_SINGLE")
+        if difficulty == QuestionGenerationDifficulty.EASY:
+            raise ValueError("EASY 难度当前仅支持 IMAGE_BINARY_SINGLE")
         return self
 
 
@@ -997,6 +1003,7 @@ async def generate_generation_task_image_candidates_from_assets(
         image_reference_ids=payload.image_reference_ids,
         option_count=payload.option_count,
         generation_mode=payload.generation_mode,
+        difficulty=payload.difficulty,
         max_candidates=payload.max_candidates,
         created_by=user.id,
     )

@@ -22,6 +22,7 @@ from app.core.image_generation_modes import (
     get_legacy_image_single_four_spec,
     normalize_image_generation_mode,
 )
+from app.core.text_generation_modes import QuestionGenerationDifficulty, normalize_question_generation_difficulty
 from app.models.document_knowledge import DocumentKnowledgeBlock, SourceDocument
 from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTask
 from app.models.source_document_image import (
@@ -35,6 +36,12 @@ VALIDATOR_VERSION = "image-knowledge-validator-v2"
 IMAGE_QUESTION_MODE = "IMAGE_TO_TEXT"
 MIN_OPTION_CHARS = 2
 MAX_OPTION_CHARS = 48
+EASY_MAX_STEM_CJK_CHARS = 20
+EASY_MAX_OPTION_CJK_CHARS = 12
+EASY_FORBIDDEN_BINARY_OPTIONS = {"正确", "错误", "合格", "不合格", "是", "否"}
+CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+EASY_NON_VISUAL_KNOWLEDGE_TYPES = {"PERSONNEL_ENVIRONMENT_REQUIREMENT", "INSPECTION_WORKFLOW", "INSPECTION_PROCEDURE"}
+EASY_NON_VISUAL_TERMS = ("人员资质", "检验人员", "检验环境", "场地", "视力", "培训", "荧灯", "光照", "动作顺序", "检验顺序", "检验流程")
 WEAK_DISTRACTOR_TERMS = (
     "允许散口",
     "允许松线",
@@ -79,6 +86,34 @@ def has_blocking_issues(issues: list[dict[str, Any]]) -> bool:
     return any(item.get("severity") != "warning" for item in issues)
 
 
+def easy_focus_text(value: str | None) -> str:
+    focus = re.sub(r"[（(].*?[）)]", "", str(value or "")).strip(" \t\r\n，,。.;；")
+    result: list[str] = []
+    cjk_count = 0
+    for char in focus:
+        if CJK_RE.fullmatch(char):
+            if cjk_count >= 8:
+                break
+            cjk_count += 1
+        result.append(char)
+    return "".join(result).strip()
+
+
+def supports_easy_visual_source(
+    *,
+    knowledge_type: str | None,
+    inspection_object: str | None,
+    inspection_action: str | None,
+    standard: str | None,
+) -> bool:
+    if str(knowledge_type or "").strip().upper() in EASY_NON_VISUAL_KNOWLEDGE_TYPES:
+        return False
+    source = f"{inspection_object or ''} {inspection_action or ''} {standard or ''}"
+    if any(term.lower() in source.lower() for term in EASY_NON_VISUAL_TERMS):
+        return False
+    return not bool(re.search(r"(?:≥|≤|\d+(?:\.\d+)?\s*(?:lux|mm|cm|次|度|%))", source, re.IGNORECASE))
+
+
 @dataclass(frozen=True)
 class ImageReferenceBundle:
     reference: SourceDocumentImageReference
@@ -109,9 +144,17 @@ class ImageQuestionScope:
 class ImageKnowledgeCandidateValidationService:
     """Strict validation for generated image evidence candidates."""
 
-    def validate(self, payload: dict[str, Any], scope: ImageQuestionScope, spec: ImageGenerationModeSpec | None = None) -> dict[str, Any]:
+    def validate(
+        self,
+        payload: dict[str, Any],
+        scope: ImageQuestionScope,
+        spec: ImageGenerationModeSpec | None = None,
+        *,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
+    ) -> dict[str, Any]:
         issues: list[dict[str, Any]] = []
         spec = spec or self._spec_from_payload(payload)
+        difficulty = normalize_question_generation_difficulty(difficulty)
         metadata = payload.get("modelMetadata") or {}
         evidence = payload.get("sourceEvidence") or []
         evidence_item = evidence[0] if evidence else {}
@@ -203,7 +246,122 @@ class ImageKnowledgeCandidateValidationService:
                     )
                 )
 
+        if spec.generation_mode == "IMAGE_BINARY_SINGLE" and difficulty == QuestionGenerationDifficulty.EASY:
+            issues.extend(self._validate_easy(payload, options, keys))
+
         return {"passed": not has_blocking_issues(issues), "issues": issues, "validatorVersion": VALIDATOR_VERSION}
+
+    def _validate_easy(
+        self,
+        payload: dict[str, Any],
+        options: list[dict[str, Any]],
+        keys: list[str],
+    ) -> list[dict[str, Any]]:
+        issues: list[dict[str, Any]] = []
+        if len(CJK_RE.findall(str(payload.get("stem") or ""))) > EASY_MAX_STEM_CJK_CHARS:
+            issues.append(issue("EASY_IMAGE_STEM_TOO_LONG", "stem", "图片简单题题干最多包含 20 个汉字"))
+        for index, option in enumerate(options):
+            text = str(option.get("content") or "")
+            if len(CJK_RE.findall(text)) > EASY_MAX_OPTION_CJK_CHARS:
+                key = keys[index] if index < len(keys) and keys[index] else str(index)
+                issues.append(
+                    issue(
+                        "EASY_IMAGE_OPTION_TOO_LONG",
+                        f"options.{key}",
+                        "图片简单题每个选项最多包含 12 个汉字",
+                    )
+                )
+
+        metadata = payload.get("modelMetadata") or {}
+        evidence = payload.get("sourceEvidence") or []
+        occurrence_ids = self._source_ids(
+            metadata,
+            evidence,
+            singular=("sourceImageOccurrenceId", "source_image_occurrence_id"),
+            plural=("imageOccurrenceIds", "image_occurrence_ids"),
+        )
+        asset_ids = self._source_ids(
+            metadata,
+            evidence,
+            singular=("sourceImageAssetId", "source_image_asset_id"),
+            plural=("imageAssetIds", "image_asset_ids"),
+        )
+        block_ids = self._source_ids(
+            metadata,
+            evidence,
+            singular=("sourceKnowledgeBlockId", "source_knowledge_block_id", "knowledgeBlockId", "knowledge_block_id"),
+            plural=("sourceKnowledgeBlockIds", "source_knowledge_block_ids", "knowledgeBlockIds", "knowledge_block_ids"),
+        )
+        block_ids.update(
+            str(option.get("knowledgeBlockId") or option.get("knowledge_block_id"))
+            for option in options
+            if option.get("knowledgeBlockId") or option.get("knowledge_block_id")
+        )
+        valid_evidence = [
+            item
+            for item in evidence
+            if isinstance(item, dict)
+            and (item.get("sourceImageOccurrenceId") or item.get("source_image_occurrence_id"))
+            and (item.get("sourceImageAssetId") or item.get("source_image_asset_id"))
+            and (
+                item.get("sourceKnowledgeBlockId")
+                or item.get("source_knowledge_block_id")
+                or item.get("knowledgeBlockId")
+                or item.get("knowledge_block_id")
+            )
+        ]
+        if len(evidence) != 1 or len(valid_evidence) != 1 or len(occurrence_ids) != 1 or len(asset_ids) != 1 or len(block_ids) != 1:
+            issues.append(
+                issue(
+                    "EASY_IMAGE_MULTIPLE_SOURCE_BINDINGS",
+                    "sourceEvidence",
+                    "图片简单题必须且只能引用一个图片位置、图片资产和来源知识块",
+                )
+            )
+        evidence_item = valid_evidence[0] if valid_evidence else {}
+        inspection_object = evidence_item.get("inspectionObject") or evidence_item.get("inspection_object")
+        if not supports_easy_visual_source(
+            knowledge_type=evidence_item.get("knowledgeType") or evidence_item.get("knowledge_type"),
+            inspection_object=inspection_object,
+            inspection_action=evidence_item.get("inspectionAction") or evidence_item.get("inspection_action"),
+            standard=evidence_item.get("standard") or evidence_item.get("sourceText") or evidence_item.get("source_text"),
+        ):
+            issues.append(
+                issue(
+                    "EASY_IMAGE_SOURCE_NOT_VISUAL",
+                    "sourceEvidence",
+                    "图片简单题来源必须能够通过当前图片直接观察判断",
+                )
+            )
+        focus = easy_focus_text(inspection_object)
+        if not focus or normalize_text(focus) not in normalize_text(payload.get("stem")):
+            issues.append(
+                issue(
+                    "EASY_IMAGE_STEM_AMBIGUOUS",
+                    "stem",
+                    "图片简单题题干必须明确写出当前检验对象",
+                )
+            )
+        return issues
+
+    @staticmethod
+    def _source_ids(
+        metadata: dict[str, Any],
+        evidence: list[Any],
+        *,
+        singular: tuple[str, ...],
+        plural: tuple[str, ...],
+    ) -> set[str]:
+        values: set[str] = set()
+        for source in [metadata, *(item for item in evidence if isinstance(item, dict))]:
+            for field in singular:
+                if source.get(field):
+                    values.add(str(source[field]))
+            for field in plural:
+                raw = source.get(field) or []
+                raw_values = raw if isinstance(raw, list) else [raw]
+                values.update(str(item) for item in raw_values if item)
+        return values
 
     def _spec_from_payload(self, payload: dict[str, Any]) -> ImageGenerationModeSpec:
         metadata = payload.get("modelMetadata") or {}
@@ -246,10 +404,14 @@ class ImageKnowledgeCandidateGenerationService:
         image_reference_ids: list[str] | None = None,
         option_count: int = 4,
         generation_mode: str | None = None,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
         max_candidates: int = 20,
         created_by: str | None = None,
     ) -> dict[str, Any]:
         spec = self._resolve_generation_mode_spec(generation_mode, option_count)
+        difficulty = normalize_question_generation_difficulty(difficulty)
+        if difficulty == QuestionGenerationDifficulty.EASY and spec.generation_mode != "IMAGE_BINARY_SINGLE":
+            raise HTTPException(status_code=422, detail="EASY 难度当前仅支持 IMAGE_BINARY_SINGLE")
         max_candidates = max(1, min(int(max_candidates), 100))
         if document_id:
             await self._ensure_document_in_task(db, task, document_id)
@@ -280,6 +442,7 @@ class ImageKnowledgeCandidateGenerationService:
             "candidateIds": [],
             "imageScopeCount": len(scopes),
             "generationMode": spec.generation_mode if spec.persist_generation_mode else None,
+            "difficulty": difficulty.value,
             "optionCount": spec.option_count,
             "requiredSelectionCount": spec.required_selection_count if spec.persist_generation_mode else None,
         }
@@ -287,7 +450,7 @@ class ImageKnowledgeCandidateGenerationService:
         for scope in scopes:
             if len(created) >= max_candidates:
                 break
-            variants = self._scope_payloads(scope, spec)
+            variants = self._scope_payloads(scope, spec, difficulty=difficulty)
             if not variants:
                 stats["skippedInsufficientDistractors"] += 1
                 continue
@@ -298,7 +461,7 @@ class ImageKnowledgeCandidateGenerationService:
                 if variant_key in existing_variant_keys:
                     stats["skippedDuplicate"] += 1
                     continue
-                validation = self.validator.validate(payload, scope, spec)
+                validation = self.validator.validate(payload, scope, spec, difficulty=difficulty)
                 if not validation["passed"]:
                     stats["skippedValidationFailed"] += 1
                     continue
@@ -315,7 +478,12 @@ class ImageKnowledgeCandidateGenerationService:
                     required_selection_count=spec.required_selection_count if spec.persist_generation_mode else None,
                     status="PENDING_REVIEW",
                     validation_status="PASSED",
-                    validation_result=json_dumps({"imageKnowledgeCandidateValidation": validation}),
+                    validation_result=json_dumps(
+                        {
+                            "difficulty": difficulty.value,
+                            "imageKnowledgeCandidateValidation": validation,
+                        }
+                    ),
                     generation_attempts=1,
                     knowledge_point_ids="[]",
                     source_evidence=json_dumps(payload["sourceEvidence"]),
@@ -476,6 +644,7 @@ class ImageKnowledgeCandidateGenerationService:
             reference_id = metadata.get("sourceImageReferenceId") or metadata.get("source_image_reference_id")
             variant = metadata.get("imageQuestionVariant") or metadata.get("image_question_variant") or "standard_requirement"
             mode = row.generation_mode or metadata.get("generationMode") or metadata.get("generation_mode") or LEGACY_IMAGE_SINGLE_FOUR
+            difficulty = normalize_question_generation_difficulty(metadata.get("difficulty")).value
             unit_key = metadata.get("imageQuestionUnitKey") or metadata.get("image_question_unit_key")
             if not unit_key:
                 source_block_ids = metadata.get("sourceKnowledgeBlockIds") or metadata.get("knowledgeBlockIds") or []
@@ -483,7 +652,7 @@ class ImageKnowledgeCandidateGenerationService:
                     source_block_ids = [metadata["sourceKnowledgeBlockId"]]
                 unit_key = ":".join(sorted(str(item) for item in source_block_ids if item)) or reference_id
             if reference_id and unit_key:
-                variant_keys.add(f"{mode}:{reference_id}:{variant}:{unit_key}")
+                variant_keys.add(f"{mode}:{difficulty}:{reference_id}:{variant}:{unit_key}")
         return variant_keys
 
     def _group_image_scopes(self, bundles: list[ImageReferenceBundle]) -> list[ImageQuestionScope]:
@@ -492,10 +661,23 @@ class ImageKnowledgeCandidateGenerationService:
             grouped.setdefault(bundle.occurrence.id, []).append(bundle)
         return [ImageQuestionScope(tuple(group)) for group in grouped.values()]
 
-    def _scope_payloads(self, scope: ImageQuestionScope, spec: ImageGenerationModeSpec) -> list[dict[str, Any]]:
+    def _scope_payloads(
+        self,
+        scope: ImageQuestionScope,
+        spec: ImageGenerationModeSpec,
+        *,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
+    ) -> list[dict[str, Any]]:
         eligible: list[ImageReferenceBundle] = []
         seen_focuses: set[str] = set()
         for bundle in scope.bundles:
+            if difficulty == QuestionGenerationDifficulty.EASY and not supports_easy_visual_source(
+                knowledge_type=bundle.block.knowledge_type,
+                inspection_object=bundle.block.inspection_object,
+                inspection_action=bundle.block.inspection_action,
+                standard=bundle.block.standard or bundle.block.acceptance_criteria or bundle.block.source_text,
+            ):
+                continue
             correct_text = self._answer_text(bundle.block)
             focus = self._question_focus(bundle.block)
             focus_key = normalize_text(f"{focus}:{correct_text}")
@@ -505,19 +687,34 @@ class ImageKnowledgeCandidateGenerationService:
             eligible.append(bundle)
 
         if spec.correct_answer_count == 2:
-            return self._four_choose_two_scope_payloads(scope, eligible, spec)
+            return self._four_choose_two_scope_payloads(scope, eligible, spec, difficulty=difficulty)
 
         payloads: list[dict[str, Any]] = []
         for bundle in eligible[:3]:
             correct_text = self._answer_text(bundle.block)
+            if difficulty == QuestionGenerationDifficulty.EASY:
+                correct_text = self._easy_answer_text(bundle.block)
+                if not correct_text:
+                    continue
             distractors = self._focused_distractors(bundle.block, correct_text)
+            if difficulty == QuestionGenerationDifficulty.EASY:
+                distractors = [
+                    item
+                    for item in distractors
+                    if len(CJK_RE.findall(str(item["content"]))) <= EASY_MAX_OPTION_CJK_CHARS
+                    and normalize_text(str(item["content"])) not in EASY_FORBIDDEN_BINARY_OPTIONS
+                ]
             required_distractors = spec.option_count - spec.correct_answer_count
             if len(distractors) < required_distractors:
                 continue
             focus = self._question_focus(bundle.block)
             action = self._field_text(bundle.block.inspection_action)
             action_text = f"{action}时" if action else ""
-            stem = f"观察图片中的“{focus}”，{action_text}下列哪项符合检验要求？"
+            stem = (
+                self._easy_stem(bundle.block, correct_text)
+                if difficulty == QuestionGenerationDifficulty.EASY
+                else f"观察图片中的“{focus}”，{action_text}下列哪项符合检验要求？"
+            )
             payloads.append(
                 self._payload(
                     scope,
@@ -527,6 +724,7 @@ class ImageKnowledgeCandidateGenerationService:
                     distractors[:required_distractors],
                     variant="knowledge_focus",
                     stem=stem,
+                    difficulty=difficulty,
                 )
             )
         return payloads
@@ -536,6 +734,8 @@ class ImageKnowledgeCandidateGenerationService:
         scope: ImageQuestionScope,
         eligible: list[ImageReferenceBundle],
         spec: ImageGenerationModeSpec,
+        *,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> list[dict[str, Any]]:
         if len(eligible) < spec.correct_answer_count:
             return []
@@ -563,6 +763,7 @@ class ImageKnowledgeCandidateGenerationService:
                         distractors[: spec.option_count - spec.correct_answer_count],
                         variant="knowledge_focus",
                         stem=stem,
+                        difficulty=difficulty,
                     )
                 )
                 used_pairs.add(pair_key)
@@ -653,6 +854,7 @@ class ImageKnowledgeCandidateGenerationService:
         *,
         variant: str,
         stem: str,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> dict[str, Any]:
         options = [{"content": correct_text, "correct": True, "knowledgeBlockId": bundle.block.id}, *[
             {"content": item["content"], "correct": False, "knowledgeBlockId": item["knowledgeBlockId"]} for item in distractors
@@ -684,6 +886,7 @@ class ImageKnowledgeCandidateGenerationService:
             "sourcePage": bundle.occurrence.page_number,
             "bboxNorm": bbox_norm,
             "sourceText": bundle.block.source_text,
+            "knowledgeType": bundle.block.knowledge_type,
             "inspectionObject": bundle.block.inspection_object,
             "inspectionAction": bundle.block.inspection_action,
             "standard": bundle.block.standard,
@@ -723,6 +926,7 @@ class ImageKnowledgeCandidateGenerationService:
                 "optionSourceKnowledgeBlockIds": option_source_ids,
                 "provider": "rule_based",
                 "prompt_version": PROMPT_VERSION,
+                "difficulty": difficulty.value,
             },
         }
         if spec.persist_generation_mode:
@@ -742,6 +946,7 @@ class ImageKnowledgeCandidateGenerationService:
         *,
         variant: str,
         stem: str,
+        difficulty: QuestionGenerationDifficulty = QuestionGenerationDifficulty.STANDARD,
     ) -> dict[str, Any]:
         options = [
             {"content": text, "correct": True, "knowledgeBlockId": bundle.block.id}
@@ -788,6 +993,7 @@ class ImageKnowledgeCandidateGenerationService:
             "optionSourceKnowledgeBlockIds": option_source_ids,
             "provider": "rule_based",
             "prompt_version": PROMPT_VERSION,
+            "difficulty": difficulty.value,
         }
         payload = {
             "questionType": spec.question_type,
@@ -823,6 +1029,7 @@ class ImageKnowledgeCandidateGenerationService:
             "sourcePage": bundle.occurrence.page_number,
             "bboxNorm": bbox_norm,
             "sourceText": bundle.block.source_text,
+            "knowledgeType": bundle.block.knowledge_type,
             "inspectionObject": bundle.block.inspection_object,
             "inspectionAction": bundle.block.inspection_action,
             "standard": bundle.block.standard,
@@ -836,6 +1043,7 @@ class ImageKnowledgeCandidateGenerationService:
     def _variant_key(self, payload: dict[str, Any]) -> str:
         metadata = payload.get("modelMetadata") or {}
         mode = payload.get("generationMode") or metadata.get("generationMode") or metadata.get("generation_mode") or LEGACY_IMAGE_SINGLE_FOUR
+        difficulty = normalize_question_generation_difficulty(metadata.get("difficulty")).value
         unit_key = metadata.get("imageQuestionUnitKey") or metadata.get("image_question_unit_key")
         if not unit_key:
             source_block_ids = metadata.get("sourceKnowledgeBlockIds") or metadata.get("knowledgeBlockIds") or []
@@ -843,7 +1051,7 @@ class ImageKnowledgeCandidateGenerationService:
                 source_block_ids = [metadata["sourceKnowledgeBlockId"]]
             unit_key = ":".join(sorted(str(item) for item in source_block_ids if item))
         return (
-            f"{mode}:{metadata.get('sourceImageReferenceId')}:"
+            f"{mode}:{difficulty}:{metadata.get('sourceImageReferenceId')}:"
             f"{metadata.get('imageQuestionVariant') or 'standard_requirement'}:{unit_key}"
         )
 
@@ -855,6 +1063,25 @@ class ImageKnowledgeCandidateGenerationService:
         if len(normalize_text(text)) > MAX_OPTION_CHARS:
             text = self._shorten_option(text)
         return text.strip(" \t\r\n。.;；")
+
+    def _easy_answer_text(self, block: DocumentKnowledgeBlock) -> str:
+        raw = block.standard or block.acceptance_criteria or block.source_text or ""
+        text = re.sub(r"\s+", " ", str(raw)).strip(" \t\r\n。.;；")
+        text = re.sub(r"^(inspection requirement|standard|requirement|检验要求|标准要求)[:：]\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"^(第?\d+[.、]\s*)", "", text)
+        candidates = [text, *[part.strip() for part in re.split(r"[，,。；;\n]", text) if part.strip()]]
+        for candidate in candidates:
+            cjk_count = len(CJK_RE.findall(candidate))
+            if MIN_OPTION_CHARS <= cjk_count <= EASY_MAX_OPTION_CJK_CHARS:
+                return candidate
+        return ""
+
+    def _easy_stem(self, block: DocumentKnowledgeBlock, correct_text: str) -> str:
+        focus = easy_focus_text(self._question_focus(block)) or "这个部位"
+        action_markers = ("停止", "报告", "返工", "返修", "隔离", "更换", "修复", "处理", "整改")
+        if any(marker in correct_text for marker in action_markers):
+            return f"图中“{focus}”怎么处理？"
+        return f"图中“{focus}”有什么要求？"
 
     def _question_focus(self, block: DocumentKnowledgeBlock) -> str:
         focus = self._field_text(block.inspection_object)
@@ -920,6 +1147,11 @@ class ImageKnowledgeCandidateGenerationService:
         metadata = json_loads(candidate.model_metadata, {})
         return metadata.get("imageQuestionMode") == IMAGE_QUESTION_MODE
 
+    @classmethod
+    def _candidate_difficulty(cls, candidate: GeneratedQuestionCandidate) -> QuestionGenerationDifficulty:
+        metadata = json_loads(candidate.model_metadata, {})
+        return normalize_question_generation_difficulty(metadata.get("difficulty"))
+
     async def revalidate_candidate(
         self,
         db: AsyncSession,
@@ -929,6 +1161,7 @@ class ImageKnowledgeCandidateGenerationService:
         if not self.is_image_candidate(candidate):
             raise HTTPException(status_code=409, detail="候选题不是图片知识块候选题")
         metadata = json_loads(candidate.model_metadata, {})
+        difficulty = self._candidate_difficulty(candidate)
         reference_ids = [str(item) for item in metadata.get("imageScopeReferenceIds", []) if item]
         if not reference_ids and metadata.get("sourceImageReferenceId"):
             reference_ids = [str(metadata["sourceImageReferenceId"])]
@@ -954,14 +1187,22 @@ class ImageKnowledgeCandidateGenerationService:
             "sourceEvidence": json_loads(candidate.source_evidence, []),
             "modelMetadata": metadata,
         }
-        validation = self.validator.validate(payload, scopes[0])
-        candidate.validation_result = json_dumps({"imageKnowledgeCandidateValidation": validation})
+        validation = self.validator.validate(payload, scopes[0], difficulty=difficulty)
+        candidate.validation_result = json_dumps(
+            {
+                "difficulty": difficulty.value,
+                "imageKnowledgeCandidateValidation": validation,
+            }
+        )
         candidate.validated_at = datetime.now(UTC)
         candidate.validation_status = "PASSED" if validation["passed"] else "FAILED"
         candidate.status = "PENDING_REVIEW" if validation["passed"] else "FAILED"
         candidate.validated_content_hash = candidate.content_hash if validation["passed"] else None
         await self._recalculate_counts(db, task)
-        return {"imageKnowledgeCandidateValidation": validation}
+        return {
+            "difficulty": difficulty.value,
+            "imageKnowledgeCandidateValidation": validation,
+        }
 
     async def _recalculate_counts(self, db: AsyncSession, task: QuestionGenerationTask) -> None:
         total = await db.scalar(

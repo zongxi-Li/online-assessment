@@ -411,6 +411,12 @@
                         </el-radio-button>
                       </el-radio-group>
                       <span class="mode-description">{{ selectedImageGenerationSpec.description }}</span>
+                      <span class="question-count-label">出题难度</span>
+                      <el-radio-group v-model="imageGenerationForm.difficulty" size="small">
+                        <el-radio-button value="STANDARD">标准</el-radio-button>
+                        <el-radio-button v-if="imageGenerationForm.generationMode === 'IMAGE_BINARY_SINGLE'" value="EASY">简单</el-radio-button>
+                      </el-radio-group>
+                      <span v-if="imageGenerationForm.generationMode !== 'IMAGE_BINARY_SINGLE'" class="mode-description">简单模式当前仅支持图片二选一</span>
                       <span class="question-count-label">生成题数</span>
                       <el-input-number
                         v-model="imageGenerationForm.maxCandidates"
@@ -553,7 +559,7 @@
                       <el-descriptions :column="2" border>
                         <el-descriptions-item label="Provider">{{ candidateMetadata(row).provider || '-' }}</el-descriptions-item>
                         <el-descriptions-item label="Prompt">{{ row.generation_prompt_version || '-' }}</el-descriptions-item>
-                        <el-descriptions-item v-if="!isImageToTextCandidate(row)" label="出题难度">{{ questionGenerationDifficultyLabel(candidateGenerationDifficulty(row)) }}</el-descriptions-item>
+                        <el-descriptions-item label="出题难度">{{ questionGenerationDifficultyLabel(candidateGenerationDifficulty(row)) }}</el-descriptions-item>
                         <el-descriptions-item label="知识块" :span="2">{{ formatList(candidateMetadata(row).knowledgeBlockIds || candidateMetadata(row).knowledge_block_ids) }}</el-descriptions-item>
                       </el-descriptions>
                     </div>
@@ -565,6 +571,9 @@
                       <div class="candidate-title-tags" v-if="isImageToTextCandidate(row)">
                         <el-tag size="small" type="success" effect="plain">图片单选题</el-tag>
                         <el-tag size="small" type="info" effect="plain">看图选标准</el-tag>
+                        <el-tag size="small" :type="candidateGenerationDifficulty(row) === 'EASY' ? 'warning' : 'info'" effect="plain">
+                          {{ questionGenerationDifficultyLabel(candidateGenerationDifficulty(row)) }}
+                        </el-tag>
                       </div>
                       <div class="candidate-title-tags" v-else>
                         <el-tag size="small" type="primary" effect="plain">{{ candidateQuestionTypeText(row) }}</el-tag>
@@ -925,6 +934,7 @@ const imageGenerationModes = [
 ]
 const imageGenerationForm = reactive({
   generationMode: 'IMAGE_BINARY_SINGLE',
+  difficulty: 'STANDARD',
   maxCandidates: 10,
 })
 const lastTextGenerationSummary = ref(null)
@@ -1021,6 +1031,12 @@ watch(
   () => textGenerationForm.generationMode,
   generationMode => {
     if (generationMode !== 'TEXT_BINARY_SINGLE') textGenerationForm.difficulty = 'STANDARD'
+  },
+)
+watch(
+  () => imageGenerationForm.generationMode,
+  generationMode => {
+    if (generationMode !== 'IMAGE_BINARY_SINGLE') imageGenerationForm.difficulty = 'STANDARD'
   },
 )
 const coveredTextCandidateBlockIds = computed(() => {
@@ -1453,7 +1469,8 @@ function candidateIdentityKey(row) {
     const unitKey = metadata.imageQuestionUnitKey || metadata.image_question_unit_key
     const variant = metadata.imageQuestionVariant || metadata.image_question_variant
     const mode = candidateGenerationMode(row) || 'LEGACY_IMAGE_SINGLE_FOUR'
-    return 'image:' + mode + ':' + (unitKey || (referenceId || 'unknown') + ':' + (variant || blockKey || row.id))
+    const difficulty = candidateGenerationDifficulty(row)
+    return 'image:' + mode + ':' + difficulty + ':' + (unitKey || (referenceId || 'unknown') + ':' + (variant || blockKey || row.id))
   }
   return `text:${row.id || row.content_hash || row.contentHash || blockKey}`
 }
@@ -2124,6 +2141,7 @@ async function generateImageCandidatesFromBindings() {
       knowledge_block_ids: [...new Set(imageCandidateGenerationReferences.value.map(item => item.knowledgeBlockId))],
       image_reference_ids: imageCandidateGenerationReferences.value.map(item => item.referenceId),
       generation_mode: spec.value,
+      difficulty: imageGenerationForm.difficulty,
       option_count: spec.optionCount,
       max_candidates: imageGenerationTargetCount.value,
     })
