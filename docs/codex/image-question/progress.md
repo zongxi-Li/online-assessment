@@ -1,5 +1,27 @@
 # AI 图片题系统任务进度
 
+## 2026-08-04 EASY 二选一去模式化：反义选项 + 问法混合 + 频率约束
+- Status: COMPLETED
+- Migration: none。
+- Scope:
+  - 背景：EASY 40 题实测 27 题（67.5%）选项含“判定为不合格”，且几乎总是正确项，测试人员可按固定模式全对。
+  - 根因：EASY 提示词“优先生成发现问题后怎么办的现场动作题”把答案锁死在处置动作上，而标准处置多为“判定为不合格”；校验器只查题干规则，选项无模式约束。
+  - EASY 提示词改为三种问法混合（处置型/判定型/条件型），两个选项必须是同一判断维度的相反结论且措辞对称；错误项写成现场真实存在、看似合理但违背标准细节的判断（例“表面脏污不影响使用，可继续检验”），禁止明显违规操作（剪掉断线继续使用、砂纸打磨划痕）与荒谬选项；整批“判定为不合格”出现频率不得超过 25%，且可出现在正确项或错误项；同知识块多题必须使用不同结论。
+  - 校验器新增 warning 级 `EASY_WEAK_VERDICT_PATTERN`：检测“判定为不合格”类结论与明显违规操作配对（复用 EASY_VERDICT_TOKENS / EASY_OBVIOUS_WRONG_ACTION_TOKENS），标记人工复核，不阻断。
+  - 生成服务 EASY 二选一批量统计 `binary_verdict_stats`（total / with_verdict / verdict_as_correct / verdict_ratio / verdict_correct_ratio），经 `**last_stats` 自动进入生成接口响应，供验收与管理端展示，不做硬性重生成。
+  - Mock provider EASY 分支同步：三种问法模板 + 反义错误选项（“表面无异常即可放行”等），与真实链路行为一致。
+  - 未修改 STANDARD、四选二、图片题、正式题判分、试卷快照或答案位置均衡逻辑。
+- Verification:
+  - 专项新增 4 个测试（提示词新约束、`EASY_WEAK_VERDICT_PATTERN` 触发/不触发、`_binary_verdict_stats` 计数、生成接口暴露 stats），`tests/test_text_binary_difficulty.py`: 27 passed（本机）/ 26 passed, 1 skipped（API 容器，skip 为管理端源码契约用例按设计）。
+  - 文本模式回归：94 passed；后端全量：358 passed, 4 skipped。
+  - `ruff check app tests alembic`: PASS（顺带清理 `test_excel_knowledge_block_import.py` 3 个未使用 import，F401）；`python -m compileall app tests`: PASS。
+  - 真实链路 E2E（API + layout-worker 容器，测试样例01 PDF，20 个 V2 知识块确认后生成 40 题）：`binary_verdict_stats` = total 39, with_verdict 1, verdict_ratio 2.56% < 25%，验收 PASS；问法已混合（判定型/条件型/数值型/顺序型），错误项为合理但违背标准的判断。
+  - 两个依赖 Mock 输出的集成测试（`test_easy_generation_response_exposes_binary_verdict_stats`、`test_generated_binary_answer_positions_are_balanced`）显式 monkeypatch `create_question_generation_provider` 返回 Mock，与容器内真实 Provider 配置解耦（沿用仓库既有惯例）。
+  - 顺带修正演示数据缺口：`demo_seed` 未创建 `workshop_admin_scopes`，导致 demo_manager 车间列表为空；已直接向数据库补 1 条绑定（demo-manager-assembly → demo-workshop-assembly），未改产品代码。
+- Known issues:
+  - 容器内既有 7 个失败（`test_generate_from_knowledge_blocks.py` 5-6 个 + `test_text_generation_modes_phase2.py` 1-2 个）：这些测试依赖真实视觉解析产出质量 PASS/WARNING 的 V2 知识块，容器内 `VISUAL_MODEL_PROVIDER=minimax`（真实模型）下 `_confirmed_block` 取不到合格块而 StopIteration。已用 `git stash` 验证回到 010c443 同样失败（8 failed），与本次改动无关；本机 Mock 视觉配置下全量 358 passed。登记为既有环境依赖问题，未修。
+- Commit: not created，遵从用户“不要自动创建 Git 提交”的明确要求。
+
 ## 2026-07-21 文本二选一答案位置随机与均衡修复
 - Status: COMPLETED
 - Migration: none。

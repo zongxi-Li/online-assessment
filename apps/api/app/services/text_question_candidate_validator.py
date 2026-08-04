@@ -87,6 +87,21 @@ def validate_text_candidate(
 
 class TextCandidateHardValidator:
     EASY_DOUBLE_NEGATION_PATTERNS = ("不得不", "不能不", "不是不", "无不", "未尝不", "不无")
+    EASY_VERDICT_TOKENS = ("判定为不合格", "判为不合格", "按不合格处理")
+    EASY_OBVIOUS_WRONG_ACTION_TOKENS = (
+        "剪断",
+        "剪掉",
+        "砂纸",
+        "锉刀",
+        "磨掉",
+        "擦掉",
+        "抹布",
+        "加润滑油",
+        "继续拉",
+        "继续使用",
+        "熨斗",
+        "烫平",
+    )
 
     def __init__(
         self,
@@ -207,6 +222,28 @@ class TextCandidateHardValidator:
 
         if any(pattern in stem for pattern in self.EASY_DOUBLE_NEGATION_PATTERNS):
             issues.append(issue("EASY_DOUBLE_NEGATION", "stem", "简单题题干不得使用双重否定"))
+
+        option_texts = [str(option.get("content") or option.get("text") or "") for option in options]
+        verdict_indexes = [
+            index
+            for index, text in enumerate(option_texts)
+            if any(token in text for token in self.EASY_VERDICT_TOKENS)
+        ]
+        for verdict_index in verdict_indexes:
+            other_texts = [text for index, text in enumerate(option_texts) if index != verdict_index]
+            if any(
+                any(token in other for token in self.EASY_OBVIOUS_WRONG_ACTION_TOKENS)
+                for other in other_texts
+            ):
+                key = str(options[verdict_index].get("key") or "")
+                issues.append(
+                    issue(
+                        "EASY_WEAK_VERDICT_PATTERN",
+                        f"options.{key}",
+                        "‘判定为不合格’与明显违规操作配对，正确项可被推测，建议人工复核",
+                        severity="warning",
+                    )
+                )
         return issues
 
     def _validate_language(self, stem: str, option_texts: list[str], payload: dict[str, Any]) -> list[dict[str, Any]]:

@@ -3,15 +3,12 @@
 import io
 import json
 import zipfile
-from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.database import async_session_factory
 from app.models.document_knowledge import DocumentKnowledgeBlock, DocumentPage, SourceDocument
-from app.models.question import GeneratedQuestionCandidate
 from app.services.document_knowledge_service import _detect_upload_type, validate_upload_content
 from tests.test_pdf_visual_parse_v2 import _create_task
 

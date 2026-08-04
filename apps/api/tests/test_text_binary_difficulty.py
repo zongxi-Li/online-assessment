@@ -114,10 +114,21 @@ def test_easy_prompt_has_easy_rules_and_standard_prompt_is_unchanged():
     standard_prompt = provider._build_prompt(
         [_block()], mode_spec=spec, expected_count=1, difficulty=QuestionGenerationDifficulty.STANDARD
     )
-    for expected in ("简单出题模式", "25 个汉字", "双重否定", "以下哪项错误", "现场可能发生的错误操作"):
+    for expected in (
+        "简单出题模式",
+        "25 个汉字",
+        "双重否定",
+        "以下哪项错误",
+        "三种问法",
+        "同一判断维度的相反结论",
+        "判定为不合格",
+        "25%",
+        "剪掉断线继续使用",
+    ):
         assert expected in easy_prompt
     assert "简单出题模式" not in standard_prompt
     assert "25 个汉字" not in standard_prompt
+    assert "三种问法" not in standard_prompt
 
 
 @pytest.mark.asyncio
@@ -130,7 +141,7 @@ async def test_mock_provider_accepts_easy_and_standard_difficulty():
     standard = await provider.generate_questions(
         [_block()], mode_spec=spec, max_candidates=1, difficulty=QuestionGenerationDifficulty.STANDARD
     )
-    assert "发现问题怎么办" in easy.questions[0].question_text
+    assert "发现异常后正确的做法" in easy.questions[0].question_text
     assert "第 1 项要求" in standard.questions[0].question_text
 
 
@@ -255,6 +266,83 @@ def test_easy_double_negation_does_not_block_parallel_prohibitions(stem):
         difficulty=QuestionGenerationDifficulty.EASY,
     )
     assert "EASY_DOUBLE_NEGATION" not in {item["code"] for item in result["issues"]}
+
+
+def _binary_payload_with_options(stem: str, a_text: str, b_text: str, correct_key: str = "A") -> dict:
+    payload = _binary_payload(stem)
+    payload["options"] = [
+        {
+            "key": "A",
+            "content": a_text,
+            "correct": correct_key == "A",
+            "knowledgeBlockId": "kb-1",
+        },
+        {
+            "key": "B",
+            "content": b_text,
+            "correct": correct_key == "B",
+            "knowledgeBlockId": None,
+        },
+    ]
+    payload["correctAnswers"] = [correct_key]
+    return payload
+
+
+def test_easy_weak_verdict_pattern_is_warning_not_blocking():
+    spec = get_text_generation_mode_spec("TEXT_BINARY_SINGLE")
+    pattern = _binary_payload_with_options("发现异常怎么办", "判定为不合格", "剪掉断线继续使用")
+    result = validate_text_candidate(pattern, spec, [_block()], difficulty=QuestionGenerationDifficulty.EASY)
+    codes = {item["code"]: item for item in result["issues"]}
+    assert "EASY_WEAK_VERDICT_PATTERN" in codes
+    assert codes["EASY_WEAK_VERDICT_PATTERN"]["severity"] == "warning"
+    assert result["passed"] is True
+
+
+def test_easy_weak_verdict_pattern_not_triggered_by_plausible_pair():
+    spec = get_text_generation_mode_spec("TEXT_BINARY_SINGLE")
+    plausible = _binary_payload_with_options(
+        "发现异常怎么办", "判定为不合格", "表面脏污不影响使用，可继续检验"
+    )
+    result = validate_text_candidate(plausible, spec, [_block()], difficulty=QuestionGenerationDifficulty.EASY)
+    assert "EASY_WEAK_VERDICT_PATTERN" not in {item["code"] for item in result["issues"]}
+    assert result["passed"] is True
+
+
+def test_binary_verdict_stats_counts_passed_candidates_only():
+    service = KnowledgeBlockCandidateGenerationService()
+
+    def candidate(options: list[dict], correct: str, passed: bool = True) -> SimpleNamespace:
+        return SimpleNamespace(
+            validation_status="PASSED" if passed else "FAILED",
+            options=json.dumps(options, ensure_ascii=False),
+            correct_answers=json.dumps([correct]),
+        )
+
+    rows = [
+        candidate(
+            [{"key": "A", "content": "判定为不合格"}, {"key": "B", "content": "记录并继续检验"}],
+            "A",
+        ),
+        candidate(
+            [{"key": "A", "content": "记录并继续检验"}, {"key": "B", "content": "判定为不合格"}],
+            "A",
+        ),
+        candidate(
+            [{"key": "A", "content": "目视正常即可放行"}, {"key": "B", "content": "发现异常应停止作业"}],
+            "B",
+        ),
+        candidate(
+            [{"key": "A", "content": "判定为不合格"}, {"key": "B", "content": "剪掉断线继续使用"}],
+            "A",
+            passed=False,
+        ),
+    ]
+    stats = service._binary_verdict_stats(rows)
+    assert stats["total"] == 3
+    assert stats["with_verdict"] == 2
+    assert stats["verdict_as_correct"] == 1
+    assert stats["verdict_ratio"] == round(2 / 3, 4)
+    assert stats["verdict_correct_ratio"] == round(1 / 3, 4)
 
 
 def test_four_choose_two_never_runs_easy_hard_rules():
@@ -406,7 +494,12 @@ def test_binary_answer_position_remap_preserves_semantics():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("difficulty", ["STANDARD", "EASY"])
-async def test_generated_binary_answer_positions_are_balanced(auth_client, difficulty):
+async def test_generated_binary_answer_positions_are_balanced(auth_client, monkeypatch, difficulty):
+    # 用例前提为 Mock Provider 输出，避免继承真实模型配置导致生成不足 6 题
+    monkeypatch.setattr(
+        "app.services.knowledge_block_candidate_generation_service.create_question_generation_provider",
+        lambda: MockQuestionGenerationProvider(),
+    )
     task_id, block_id = await _create_task_and_block(auth_client)
     response = await auth_client.post(
         f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
@@ -431,6 +524,31 @@ async def test_generated_binary_answer_positions_are_balanced(auth_client, diffi
         correct_key = candidate["correct_answers"][0]
         marked_correct = [option["key"] for option in candidate["options"] if option["correct"]]
         assert marked_correct == [correct_key]
+
+
+@pytest.mark.asyncio
+async def test_easy_generation_response_exposes_binary_verdict_stats(auth_client, monkeypatch):
+    # 用例前提为 Mock Provider 输出，避免继承真实模型配置导致断言不确定
+    monkeypatch.setattr(
+        "app.services.knowledge_block_candidate_generation_service.create_question_generation_provider",
+        lambda: MockQuestionGenerationProvider(),
+    )
+    task_id, block_id = await _create_task_and_block(auth_client)
+    response = await auth_client.post(
+        f"/api/question-generation-tasks/{task_id}/generate-from-knowledge-blocks",
+        json={
+            "knowledge_block_ids": [block_id],
+            "generation_mode": "TEXT_BINARY_SINGLE",
+            "max_candidates": 3,
+            "difficulty": "EASY",
+        },
+    )
+    assert response.status_code == 200, response.text
+    stats = response.json()["data"]["binary_verdict_stats"]
+    assert stats["total"] >= 1
+    assert stats["with_verdict"] == 0
+    assert stats["verdict_ratio"] == 0.0
+    assert stats["verdict_correct_ratio"] == 0.0
 
 
 def test_admin_difficulty_controls_and_payload_contract_are_present():

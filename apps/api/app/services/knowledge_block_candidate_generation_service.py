@@ -26,7 +26,7 @@ from app.models.question import GeneratedQuestionCandidate, QuestionGenerationTa
 from app.services.model_providers.base import GeneratedQuestionDraft, ProviderResponseError
 from app.services.model_providers.provider_factory import create_question_generation_provider
 from app.services.question_text_normalization import normalize_public_question_stem
-from app.services.text_question_candidate_validator import validate_text_candidate
+from app.services.text_question_candidate_validator import TextCandidateHardValidator, validate_text_candidate
 
 PROMPT_VERSION = "knowledge-block-candidate-v2"
 VALIDATOR_VERSION = "knowledge-block-validator-v3"
@@ -677,6 +677,8 @@ class KnowledgeBlockCandidateGenerationService:
         await self._recalculate_counts(db, task)
         passed = [candidate for candidate in created if candidate.validation_status == "PASSED"]
         self.last_stats["generated_count"] = len(passed)
+        if difficulty == QuestionGenerationDifficulty.EASY and mode_spec.generation_mode == "TEXT_BINARY_SINGLE":
+            self.last_stats["binary_verdict_stats"] = self._binary_verdict_stats(created)
         task.status = "PENDING_REVIEW" if passed else "FAILED"
         task.stage = "pending_manual_review" if passed else "knowledge_block_candidate_generation_failed"
         task.error_message = None if passed else "未能从已确认知识块生成可审核候选题"
@@ -997,6 +999,34 @@ class KnowledgeBlockCandidateGenerationService:
             "requiredSelectionCount": mode_spec.required_selection_count,
             "knowledgeBlockIds": [block.id],
             "sourceEvidence": [self._evidence_for_block(block)],
+        }
+
+    def _binary_verdict_stats(self, candidates: list[GeneratedQuestionCandidate]) -> dict[str, Any]:
+        """EASY 二选一批量统计：'判定为不合格'类结论出现率（供验收与展示，不做硬校验）。"""
+        verdict_tokens = TextCandidateHardValidator.EASY_VERDICT_TOKENS
+        total = 0
+        with_verdict = 0
+        verdict_as_correct = 0
+        for candidate in candidates:
+            if candidate.validation_status != "PASSED":
+                continue
+            total += 1
+            options = json_loads(candidate.options, [])
+            correct_keys = {str(key).upper() for key in json_loads(candidate.correct_answers, [])}
+            for option in options:
+                text = str(option.get("content") or option.get("text") or "")
+                if not any(token in text for token in verdict_tokens):
+                    continue
+                with_verdict += 1
+                if str(option.get("key") or "").upper() in correct_keys:
+                    verdict_as_correct += 1
+                break
+        return {
+            "total": total,
+            "with_verdict": with_verdict,
+            "verdict_as_correct": verdict_as_correct,
+            "verdict_ratio": round(with_verdict / total, 4) if total else 0.0,
+            "verdict_correct_ratio": round(verdict_as_correct / total, 4) if total else 0.0,
         }
 
     def _increment_skip_reason(self, reason: str) -> None:

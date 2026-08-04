@@ -25,6 +25,17 @@ from app.services.model_providers.base import (
 )
 
 QUESTION_PROMPT_VERSION = "knowledge-block-question-json-v2"
+EASY_STEM_TEMPLATES = (
+    "{obj}发现异常后正确的做法是什么？",
+    "检查{obj}时以下哪种情况合格？",
+    "哪种情况应判为返工或报废？",
+)
+EASY_MOCK_WRONG_OPTIONS = (
+    "表面无异常即可放行",
+    "轻微问题不影响使用，可继续检验",
+    "记录后暂不处理",
+    "目视正常即可放行",
+)
 SUPPORTED_SKIP_REASONS = {
     "INSUFFICIENT_CONTRAST": "skipped_insufficient_contrast",
     "TRIVIAL_NEGATION": "skipped_trivial_negation",
@@ -233,10 +244,19 @@ class MockQuestionGenerationProvider:
                 continue
             correct_keys = ["A"]
             if mode_spec.option_count == 2:
-                options = [
-                    {"key": "A", "text": correct},
-                    {"key": "B", "text": f"{_compact(block.inspection_object, '检验对象')}未复检即可放行"},
-                ]
+                if difficulty == QuestionGenerationDifficulty.EASY:
+                    options = [
+                        {"key": "A", "text": correct},
+                        {
+                            "key": "B",
+                            "text": EASY_MOCK_WRONG_OPTIONS[index % len(EASY_MOCK_WRONG_OPTIONS)],
+                        },
+                    ]
+                else:
+                    options = [
+                        {"key": "A", "text": correct},
+                        {"key": "B", "text": f"{_compact(block.inspection_object, '检验对象')}未复检即可放行"},
+                    ]
             elif mode_spec.correct_answer_count == 2:
                 second_correct = _answer_label(clauses[(index + 1) % len(clauses)])
                 options = [
@@ -247,7 +267,9 @@ class MockQuestionGenerationProvider:
                 ]
                 correct_keys = ["A", "C"]
             easy_stem = (
-                f"{_compact(block.inspection_object, '现场')[:10]}发现问题怎么办？"
+                EASY_STEM_TEMPLATES[index % len(EASY_STEM_TEMPLATES)].format(
+                    obj=_compact(block.inspection_object, "现场")[:10]
+                )
                 if difficulty == QuestionGenerationDifficulty.EASY and mode_spec.generation_mode == "TEXT_BINARY_SINGLE"
                 else None
             )
@@ -450,8 +472,18 @@ def prompt_rules_for_mode(
             " 当前为简单出题模式，面向阅读能力较弱的一线工人。"
             "每道题只考一个知识点，只能引用一个来源知识块；题干使用简短、直接、口语化的中文，最多 25 个汉字；"
             "不使用双重否定，不使用‘以下哪项错误’或‘以下哪项不正确’等反向提问，不设置多个前置条件；"
-            "优先生成发现问题后应该怎么办的现场动作题；"
-            "错误选项必须是现场可能发生的错误操作，不得生成荒谬选项或简单正反义选项；"
+            "三种问法必须混合生成、交替使用，禁止整卷使用同一问法："
+            "（一）处置型，如‘发现XX后正确的做法是什么？’；"
+            "（二）判定型，如‘检查XX时以下哪种情况合格？’；"
+            "（三）条件型，如‘哪种情况应判为返工或报废？’。"
+            "两个选项必须是同一判断维度的相反结论（如合格与不合格、允许与不允许、返工与继续使用、"
+            "必须报告与自行处理），选项措辞尽量对称、长度相近；"
+            "错误项要写成现场真实存在、看起来合理但违背标准细节的判断，例如‘表面脏污不影响使用，可继续检验’、"
+            "‘轻微划痕无碍功能，放行即可’，"
+            "禁止生成明显违规操作（如剪掉断线继续使用、砂纸打磨划痕、继续拉直到不暴边）和荒谬选项，"
+            "不得让选项复制题干措辞；"
+            "‘判定为不合格’类结论可以出现在正确项或错误项，但整批试卷中作为选项的‘判定为不合格’出现频率"
+            "不得超过 25%，且不得总与明显违规操作配对，同一知识块的多道题必须使用不同结论；"
             "不得改变、降低或虚构原始质量标准；如果来源无法生成符合要求的简单题则返回 SKIPPED。"
         )
     if mode_spec.generation_mode == "TEXT_FOUR_CHOOSE_TWO":
